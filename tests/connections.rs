@@ -291,6 +291,50 @@ void f(bool ready, QNetworkAccessManager *m, const QString &host) {
 }
 
 #[test]
+fn qt_manager_guard_comparison() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+void f(bool ready, QNetworkAccessManager *m, QNetworkAccessManager *expected, const QString &host) {
+    if (ready && m == expected) m->connectToHostEncrypted(host);
+    if (ready && m) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}
+",
+        &[3, 4, 5],
+    );
+}
+
+#[test]
+fn qt_manager_const_pointers() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+void f(QNetworkAccessManager * const param, QNetworkAccessManager *pointer, const QString &host) {
+    param->connectToHostEncrypted(host);
+    QNetworkAccessManager * const local = pointer;
+    local->connectToHostEncrypted(host);
+    pointer->connectToHostEncrypted(host);
+}
+",
+        &[3, 5, 6],
+    );
+}
+
+#[test]
+fn qt_manager_declarations_and_uses() {
+    qt_manager_lines(
+        "void f(bool ready, QNetworkAccessManager *m, Plain *p, const QString &host) {
+    bool ok = ready && m != nullptr;
+    if (ok && m != nullptr) m->connectToHostEncrypted(host);
+    { Plain * const m = p; m->connectToHostEncrypted(host); }
+    if (Plain * const m = p; ready && m != nullptr) m->connectToHostEncrypted(host);
+    if (bool same = ready && m == nullptr; !same) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[5, 8, 9],
+    );
+}
+
+#[test]
 fn qt_manager_condition_scope() {
     qt_source_lines(
         "#include <QNetworkAccessManager>

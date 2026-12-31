@@ -837,6 +837,7 @@ impl<'a> Reader<'a, '_> {
         let mut hidden_body = false;
         let mut ambiguous_body = false;
         let mut head = 0;
+        let mut qt_declaration = None;
         // Whether there was a `=` since then.
         let mut is_value = false;
         // The brackets that are open outside of functions, and whether there are
@@ -845,6 +846,12 @@ impl<'a> Reader<'a, '_> {
         let mut at = 0;
         while at < self.all.len() {
             let token = &self.all[at];
+            if self.clients.qt && around.as_ref().is_some_and(|s| s.function.is_some()) {
+                if matches!(token.kind, Word(_)) {
+                    self.leave_client_scopes(at);
+                }
+                self.qt_local(at, head, &mut qt_declaration)?;
+            }
             match &token.kind {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
@@ -951,7 +958,7 @@ impl<'a> Reader<'a, '_> {
                     let function = around.as_ref().and_then(|inside| inside.function.clone());
                     let scope = match function {
                         Some(_) => Scope::Other,
-                        None => self.opens(&self.all[head..at], &around)?,
+                        None => self.opens(head, at, &around)?,
                     };
                     // Each use inside of it gets a copy.
                     let short = |name: Rc<str>| match name.len() {
@@ -964,13 +971,7 @@ impl<'a> Reader<'a, '_> {
                         scope => scope,
                     };
                     if matches!(scope, Scope::Function(_)) {
-                        for index in head..at {
-                            self.file.budget.spend(1)?;
-                            if matches!(self.all[index].kind,Word(ty) if self.clients.receiver(ty))
-                            {
-                                self.client_receiver(index, depth + 1)?;
-                            }
-                        }
+                        qt_declaration = None;
                     }
                     around = Some(Rc::new(Inside {
                         depth: depth + 1,
@@ -1308,7 +1309,8 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// What a brace opens, by what stands before it.
-    fn opens(&mut self, head: &[Token], around: &Around) -> Option<Scope> {
+    fn opens(&mut self, start: usize, end: usize, around: &Around) -> Option<Scope> {
+        let head = &self.all[start..end];
         self.file.budget.spend(head.len() + 1)?;
         let words = || {
             head.iter().filter_map(|token| match token.kind {
@@ -1365,6 +1367,14 @@ impl<'a> Reader<'a, '_> {
                 _ => at += 1,
             }
         }
+        let method = matches!(
+            head.first().map(|first| &first.kind),
+            Some(Sign(b'-' | b'+'))
+        );
+        if at < head.len() || method {
+            let depth = around.as_ref().map_or(1, |inside| inside.depth + 1);
+            self.client_parameters(start..end, start + at, depth)?;
+        }
         if at < head.len() {
             let mut parts = Vec::new();
             let mut end = at;
@@ -1401,10 +1411,7 @@ impl<'a> Reader<'a, '_> {
             return Some(Scope::Function(whole.into()));
         }
         // - (void)name
-        if matches!(
-            head.first().map(|first| &first.kind),
-            Some(Sign(b'-' | b'+'))
-        ) {
+        if method {
             return Some(Scope::Function(
                 words().next_back().unwrap_or_default().into(),
             ));
@@ -1442,21 +1449,7 @@ impl<'a> Reader<'a, '_> {
             && self.cpp_depth != 0
             && word == "QSslSocket"
             && previous(1) == Some(&Word("new"));
-        if self.clients.qt && caller.is_some() {
-            self.leave_client_scopes(at);
-            // Function parameters are collected when the body opens. A bare
-            // name before ')' here is a use, as in if (ready && manager).
-            if matches!(
-                next,
-                Some(Sign(b';' | b'=' | b'(' | b'{' | b',' | b':' | b'['))
-            ) {
-                self.qt_binding(at, word)?;
-            }
-        }
-        if self.clients.receiver(word)
-            && word != "QNetworkAccessManager"
-            && (caller.is_some() || allocated_socket)
-        {
+        if self.clients.receiver(word) && (caller.is_some() || allocated_socket) {
             self.client_receiver(at, self.cpp_depth)?;
         }
         let qualified = next == Some(&Sign(b':'))
@@ -2324,14 +2317,8 @@ impl<'a> Reader<'a, '_> {
         };
         if let (Word(ty), Some(Word(name))) = (&self.all[at].kind, name) {
             let mut end = self.all.len();
-            if self.clients.qt {
-                let (start, qualified) = self.client_type(at)?;
-                if qualified && *ty == "QNetworkAccessManager" {
-                    return Some(());
-                }
-                if depth == self.cpp_depth {
-                    end = self.client_scope_end(start)?;
-                }
+            if self.clients.qt && depth == self.cpp_depth {
+                end = self.client_scope_end(self.client_type(at)?)?;
             }
             self.bind_client(name, ty, depth, end);
         }

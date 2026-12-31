@@ -1,6 +1,6 @@
 //! Direct client constructors, address arguments and explicit TLS settings.
 //! Match a library's header and receiver or namespace together.
-use super::{place, Checks, Evidence, Kind::*, Reader, Value, ADDRESS};
+use super::{place, Checks, Evidence, Kind, Kind::*, Reader, Value, ADDRESS, MAX_HEAD};
 
 const UNCLEAR_RECEIVER: &str = "calls connectToHostEncrypted on a receiver whose type is unclear";
 
@@ -58,7 +58,6 @@ impl Headers {
 
     pub(super) fn receiver(&self, word: &str) -> bool {
         match word {
-            "QNetworkAccessManager" => self.qt,
             "QSslSocket" => self.socket,
             "QWebSocket" => self.web,
             "websocket_client" => self.rest,
@@ -85,6 +84,89 @@ pub(super) struct Receiver<'a> {
     // Only the first intervening declaration matters. A new client gets its
     // own slot, even if it reuses a name hidden in an enclosing block.
     hidden: Option<(Scope, bool)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Local {
+    Manager,
+    Other,
+    Inferred,
+}
+
+// Only top-level commas introduce another name of this type. Bind it when
+// we reach that comma, after calls in the preceding initializer.
+pub(super) struct Declaration {
+    start: usize,
+    ty: Local,
+    groups: usize,
+    end: Option<usize>,
+}
+
+// Read a simple named type and one declarator from a declaration boundary.
+// Later declarators share the type but have their own pointer and qualifiers.
+fn declarator<'a>(
+    tokens: &mut impl Iterator<Item = &'a Kind<'a>>,
+    previous: Option<Local>,
+    parameter: bool,
+) -> Option<(Local, &'a str)> {
+    let mut kind = tokens.next()?;
+    let ty = if let Some(ty) = previous {
+        ty
+    } else {
+        while matches!(
+            kind,
+            Word("static" | "constexpr" | "extern" | "thread_local" | "const" | "volatile")
+        ) {
+            kind = tokens.next()?;
+        }
+        // Leading :: names the global type. A named namespace may supply
+        // a different class with the same name.
+        if kind == &Sign(b':') && tokens.next()? == &Sign(b':') {
+            kind = tokens.next()?;
+        }
+        let mut qualified = false;
+        loop {
+            let Word(class) = *kind else {
+                return None;
+            };
+            if super::STATEMENTS.contains(&class) {
+                return None;
+            }
+            kind = tokens.next()?;
+            if kind != &Sign(b':') {
+                break match class {
+                    "QNetworkAccessManager" if !qualified => Local::Manager,
+                    "auto" => Local::Inferred,
+                    _ => Local::Other,
+                };
+            }
+            if tokens.next()? != &Sign(b':') {
+                return None;
+            }
+            qualified = true;
+            kind = tokens.next()?;
+        }
+    };
+    while matches!(kind, Word("const" | "volatile")) {
+        kind = tokens.next()?;
+    }
+    if matches!(kind, Sign(b'*' | b'&')) {
+        kind = tokens.next()?;
+        while matches!(kind, Word("const" | "volatile")) {
+            kind = tokens.next()?;
+        }
+    }
+    let Word(name) = *kind else {
+        return None;
+    };
+    match tokens.next()? {
+        Sign(b',' | b'[') => {}
+        Sign(b')') if parameter => {}
+        Sign(b';' | b'(' | b'{' | b':') if !parameter => {}
+        Sign(b'=') if tokens.next()? != &Sign(b'=') => {}
+        _ => return None,
+    }
+    Some((ty, name))
 }
 
 impl<'a> Reader<'a, '_> {
@@ -124,97 +206,121 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    // Look for a local declaration at the name, so initializers before a later
-    // declarator still see the outer binding. Skip commas inside nested groups.
-    pub(super) fn qt_binding(&mut self, at: usize, name: &'a str) -> Option<()> {
-        let kind = |i: usize| &self.all[i].kind;
-        let mut start = at;
-        while start > 0
-            && matches!(
-                kind(start - 1),
-                Sign(b'*' | b'&') | Word("const" | "volatile")
-            )
-        {
+    // Keep the shared receiver slots in source order. For a manager, only
+    // read top-level parameters of the list identified by the function reader.
+    pub(super) fn client_parameters(
+        &mut self,
+        head: std::ops::Range<usize>,
+        open: usize,
+        depth: usize,
+    ) -> Option<()> {
+        let (mut start, mut groups) = (open + 1, 0_usize);
+        for at in head {
             self.file.budget.spend(1)?;
-            start -= 1;
-        }
-        if start == 0 {
-            return Some(());
-        }
-        let mut scope = Scope {
-            depth: self.cpp_depth,
-            end: self.all.len(),
-        };
-        let mut ty = start - 1;
-        if kind(ty) == &Sign(b',') {
-            let mut groups = 0;
-            while ty > 0 {
-                self.file.budget.spend(1)?;
-                if at - ty > super::MAX_HEAD {
-                    self.hide_manager(name, scope, true);
-                    return Some(());
+            let kind = &self.all[at].kind;
+            if matches!(kind, Word(ty) if self.clients.receiver(ty)) {
+                self.client_receiver(at, depth)?;
+            }
+            if !self.clients.qt || at < start {
+                continue;
+            }
+            match kind {
+                Sign(b',' | b')') if groups == 0 => {
+                    let parameter = &self.all[start..=at];
+                    self.file.budget.spend(parameter.len().min(MAX_HEAD))?;
+                    let mut kinds = parameter.iter().take(MAX_HEAD).map(|t| &t.kind);
+                    if let Some((Local::Manager, name)) = declarator(&mut kinds, None, true) {
+                        self.bind_client(name, "QNetworkAccessManager", depth, self.all.len());
+                    }
+                    start = if kind == &Sign(b')') {
+                        self.all.len()
+                    } else {
+                        at + 1
+                    };
                 }
-                match kind(ty - 1) {
-                    Sign(b')' | b']' | b'}') => groups += 1,
-                    Sign(b'(' | b'[' | b'{') if groups > 0 => groups -= 1,
-                    Sign(b';' | b'{' | b'(') if groups == 0 => break,
-                    _ => {}
-                }
-                ty -= 1;
+                Sign(b'(' | b'[' | b'{') => groups += 1,
+                Sign(b')' | b']' | b'}') => groups = groups.saturating_sub(1),
+                _ => {}
             }
-            while ty < start && matches!(kind(ty), Word("const" | "volatile" | "static")) {
-                self.file.budget.spend(1)?;
-                ty += 1;
-            }
-            while ty + 3 < start && kind(ty + 1) == &Sign(b':') && kind(ty + 2) == &Sign(b':') {
-                self.file.budget.spend(3)?;
-                ty += 3;
-            }
-            if !matches!(kind(ty + 1), Word(_) | Sign(b'*' | b'&')) {
-                return Some(());
-            }
-        }
-        let Word(class) = kind(ty) else {
-            return Some(());
-        };
-        if super::STATEMENTS.contains(class)
-            || *class != "QNetworkAccessManager"
-                && !self
-                    .client_receivers
-                    .iter()
-                    .any(|r| r.name == name && r.ty == "QNetworkAccessManager")
-        {
-            return Some(());
-        }
-        let (start, qualified) = self.client_type(ty)?;
-        let manager = *class == "QNetworkAccessManager" && !qualified;
-        // Only a declaration can hide a manager. Preserve direct manager
-        // declarations with storage specifiers, but skip call arguments.
-        if start > 0 && !self.in_control(start) {
-            let previous = kind(start - 1);
-            if previous == &Sign(b'(')
-                || !manager
-                    && !matches!(
-                        previous,
-                        Sign(b';' | b'{' | b'}' | b')' | b':') | Word("else" | "do")
-                    )
-            {
-                return Some(());
-            }
-        }
-        scope.end = self.client_scope_end(start)?;
-        if manager {
-            self.bind_client(name, class, scope.depth, scope.end);
-        } else {
-            self.hide_manager(name, scope, *class == "auto");
         }
         Some(())
     }
 
-    // Locals and parameters use the same type spelling. A leading :: names
-    // the global type, while a named namespace can supply a different class.
-    pub(super) fn client_type(&self, mut at: usize) -> Option<(usize, bool)> {
-        let mut qualified = false;
+    pub(super) fn qt_local(
+        &mut self,
+        at: usize,
+        head: usize,
+        current: &mut Option<Declaration>,
+    ) -> Option<()> {
+        let kind = &self.all[at].kind;
+        let first = match current {
+            Some(decl) if decl.groups == 0 && kind == &Sign(b',') => at + 1,
+            Some(decl) => {
+                match kind {
+                    Sign(b';' | b')' | b'}') if decl.groups == 0 => *current = None,
+                    Sign(b'(' | b'[' | b'{') => decl.groups += 1,
+                    Sign(b')' | b']' | b'}') => decl.groups = decl.groups.saturating_sub(1),
+                    _ => {}
+                }
+                return Some(());
+            }
+            None => {
+                if !matches!(kind, Word(_) | Sign(b':'))
+                    || at != head
+                        && !self.in_control(at)
+                        && !matches!(self.all[at - 1].kind, Sign(b')') | Word("else" | "do"))
+                {
+                    return Some(());
+                }
+                at
+            }
+        };
+
+        let mut kinds = self.all[first..].iter().take(MAX_HEAD).map(|t| &t.kind);
+        let before = kinds.len();
+        let catch = self.in_control(at) && self.all[at - 2].kind == Word("catch");
+        let binding = declarator(&mut kinds, current.as_ref().map(|d| d.ty), catch);
+        self.file.budget.spend(before - kinds.len())?;
+        let Some((ty, name)) = binding else {
+            *current = None;
+            return Some(());
+        };
+        self.file.budget.spend(self.client_receivers.len())?;
+        if !matches!(kind, Word(_)) {
+            self.leave_client_scopes(at);
+        }
+        let decl = current.get_or_insert(Declaration {
+            start: first,
+            ty,
+            groups: 0,
+            end: None,
+        });
+        let uncertain = ty == Local::Inferred || first - decl.start > MAX_HEAD;
+        let manager = ty == Local::Manager && !uncertain;
+        if !manager
+            && !self
+                .client_receivers
+                .iter()
+                .any(|r| r.name == name && r.ty == "QNetworkAccessManager")
+        {
+            return Some(());
+        }
+        let end = match decl.end {
+            Some(end) => end,
+            None => *decl.end.insert(self.client_scope_end(decl.start)?),
+        };
+        let depth = self.cpp_depth;
+        if manager {
+            self.bind_client(name, "QNetworkAccessManager", depth, end);
+        } else {
+            self.hide_manager(name, Scope { depth, end }, uncertain);
+        }
+        Some(())
+    }
+
+    // Other client types still bind at the class name. Find their scope
+    // before any namespace and storage qualifiers.
+    pub(super) fn client_type(&self, mut at: usize) -> Option<usize> {
         while at >= 2 && self.all[at - 1].kind == Sign(b':') && self.all[at - 2].kind == Sign(b':')
         {
             self.file.budget.spend(2)?;
@@ -225,14 +331,13 @@ impl<'a> Reader<'a, '_> {
                 break;
             }
             self.file.budget.spend(1)?;
-            qualified = true;
             at -= 1;
         }
         while at > 0 && matches!(self.all[at - 1].kind, Word("const" | "volatile" | "static")) {
             self.file.budget.spend(1)?;
             at -= 1;
         }
-        Some((at, qualified))
+        Some(at)
     }
 
     fn in_control(&self, ty: usize) -> bool {
