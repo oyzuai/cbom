@@ -10,6 +10,7 @@ fail() { echo "::error::$1"; exit 1; }
 released() {
   local list=$HERE/action/release.txt system chip end name url file
   local version current= code status
+  local base=${RELEASES:-https://github.com/oyzuai/cbom/releases/download}
   [ -f "$list" ] || fail "oyzu-cbom has no release yet. Give the input program one that you built."
   case ${RUNNER_OS:?} in
     Linux) system=linux end=tar.gz ;;
@@ -29,7 +30,7 @@ released() {
       echo "::warning::v$current was not found. Trying v$version instead."
     fi
     name=oyzu-cbom-$version-$chip-$system
-    url=${RELEASES:-https://github.com/oyzuai/cbom/releases/download}/v$version/$name.$end
+    url=$base/v$version/$name.$end
     file=$work/$name.$end
     if code=$(curl --fail --silent --show-error --location --retry 3 --output "$file" --write-out '%{http_code}' "$url"); then
       break
@@ -40,6 +41,12 @@ released() {
     # Try only the one older list checked in beside this one.
     [ "$status" = 22 ] && [ "$code" = 404 ] && [ -z "$current" ] &&
       [ -f "$HERE/action/previous.txt" ] || fail "$url can't be fetched."
+    # A published release can have a missing asset. Check its tag page
+    # independently before using the previous list. A failed probe stops here.
+    code=$(curl --silent --show-error --location --retry 3 --output /dev/null \
+      --write-out '%{http_code}' "${base%/download}/tag/v$version") ||
+      fail "$url can't be fetched. Could not check publication of v$version."
+    [ "$code" = 404 ] || fail "$url can't be fetched."
     current=$version
   done
   # The one line for this file, and it must be there.

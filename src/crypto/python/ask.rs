@@ -1119,53 +1119,92 @@ impl Asker<'_, '_> {
 
     // Accept one literal keyword, including an unmodified ** dictionary.
     // A runtime key could override an earlier value.
-    fn hash_keyword(&mut self, (module, number): (u32, u32), wanted: &str) -> Option<Node> {
+    fn hash_keyword(&mut self, call: (u32, u32), wanted: &str) -> Option<Node> {
+        match self.read_hash_keyword(call, wanted) {
+            Ok(value) => value,
+            Err(()) => {
+                self.missed("has hashlib keyword arguments that could not be resolved");
+                None
+            }
+        }
+    }
+
+    fn read_hash_keyword(
+        &mut self,
+        (module, number): (u32, u32),
+        wanted: &str,
+    ) -> Result<Option<Node>, ()> {
         let modules = self.program.modules;
         let here = &modules[module as usize];
         let mut found = None;
         for (pass, value) in &here.calls[number as usize].args {
             self.program.steps = self.program.steps.saturating_sub(1);
             if self.program.steps == 0 {
-                return None;
+                return Err(());
             }
             match pass {
                 Pass::Name(key) if self.program.names.text(*key) == wanted => {
                     if found.replace(here.nodes[*value as usize]).is_some() {
-                        return None;
+                        return Err(());
                     }
                 }
                 Pass::Keywords => {
+                    // A fresh dict made entirely from keyword arguments has
+                    // no positional mapping or later mutations to account for.
+                    if let Node::Call(index) = here.nodes[*value as usize] {
+                        let call = &here.calls[index as usize];
+                        let target = self.program.terms(module, call.function);
+                        if matches!(target.as_slice(), [Term::Library { path, .. }]
+                            if self.program.names.text(*path) == "builtins.dict")
+                        {
+                            for (pass, at) in &call.args {
+                                self.program.steps = self.program.steps.saturating_sub(1);
+                                if self.program.steps == 0 {
+                                    return Err(());
+                                }
+                                let Pass::Name(key) = pass else {
+                                    return Err(());
+                                };
+                                if self.program.names.text(*key) == wanted
+                                    && found.replace(here.nodes[*at as usize]).is_some()
+                                {
+                                    return Err(());
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let terms = self.program.terms(module, *value);
                     let [Term::Many(m, at)] = terms.as_slice() else {
-                        return None;
+                        return Err(());
                     };
                     let whole = self.program.whole(*m, *at);
                     if !whole.is_all || whole.parts.len() != 1 {
-                        return None;
+                        return Err(());
                     }
                     let dict = &modules[*m as usize];
                     let Node::Dict(from, count) = dict.nodes[*at as usize] else {
-                        return None;
+                        return Err(());
                     };
                     for [key, value] in dict.part(from, count).as_chunks::<2>().0 {
                         self.program.steps = self.program.steps.saturating_sub(1);
                         if self.program.steps == 0 {
-                            return None;
+                            return Err(());
                         }
                         let Node::Text(key) = dict.nodes[*key as usize] else {
-                            return None;
+                            return Err(());
                         };
                         if self.program.names.text(key) == wanted
                             && found.replace(dict.nodes[*value as usize]).is_some()
                         {
-                            return None;
+                            return Err(());
                         }
                     }
                 }
                 _ => {}
             }
         }
-        found
+        Ok(found)
     }
 
     fn declared_hash(&mut self, algorithm: Algorithm, function: Option<&'static str>, path: &str) {

@@ -789,7 +789,7 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             // The symbol is part of the comparison key, like the location.
             let mut occurrence = json!({"location": place["location"],
-                "symbol": place["symbol"], "additionalContext": crate::printable(&context)});
+                "symbol": place["symbol"], "additionalContext": crate::terminal_name(&context)});
             if artifact.answer.get("unread_paths").is_some() {
                 occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
             }

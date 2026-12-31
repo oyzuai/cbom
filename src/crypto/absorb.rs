@@ -121,7 +121,7 @@ pub(super) mod defaults {
 
 impl Cryptography {
     pub(crate) fn for_layer(&self) -> Option<Self> {
-        (!self.is_source).then(|| Self {
+        (!self.is_source && self.sidecars.empty()).then(|| Self {
             packages: self.packages.clone(),
             names_all: self.names_all,
             unread_paths: self
@@ -148,6 +148,7 @@ impl Cryptography {
     pub(crate) fn cacheable(&self) -> bool {
         !self.is_source
             && self.policies.is_empty()
+            && self.sidecars.empty()
             && !self.is_full
             && !self.unread.has(MORE_AOT_PLACES)
             && self.dotnet.cacheable()
@@ -186,6 +187,7 @@ impl Cryptography {
             unread_paths,
             go,
             dotnet,
+            sidecars,
             shared,
             kernel_sources,
             unread,
@@ -196,6 +198,8 @@ impl Cryptography {
         } = other;
         if is_source
             || !policies.is_empty()
+            || !sidecars.empty()
+            || !self.sidecars.empty()
             || self.is_full
             || is_full
             || self.is_source

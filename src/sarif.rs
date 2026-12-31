@@ -486,7 +486,7 @@ fn location(path: &str, absolute: bool) -> Value {
 /// A text that shows as it is: brackets would make a link of it (SARIF 3.11.6)
 /// and braces a gap to fill in (3.11.5), and names in it come from the artifact.
 fn plain(text: &str) -> String {
-    crate::printable(text)
+    crate::terminal_name(text)
         .chars()
         .fold(String::new(), |mut out, letter| {
             match letter {

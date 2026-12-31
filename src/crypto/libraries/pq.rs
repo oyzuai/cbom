@@ -37,7 +37,13 @@ pub(super) fn annotate(claim: &Claim, component: &mut Value) {
     let Some((row, checked)) = reviewed(project, version) else {
         return;
     };
-    let mut detail = json!({"project":project,"scope":row["scope"],"sources":row["sources"]});
+    // Keep the references for the original release and just the matching
+    // version. Other reviewed releases can carry different provider defaults.
+    let mut sources = row["sources"].as_array().cloned().unwrap_or_default();
+    if let Some(evidence) = row["releaseSources"][version].as_array() {
+        sources.extend_from_slice(evidence);
+    }
+    let mut detail = json!({"project":project,"scope":row["scope"],"sources":sources});
     for key in ["first", "defaults"] {
         let Some(facts) = row[key].as_object() else {
             return;

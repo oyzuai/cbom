@@ -224,7 +224,11 @@ impl Header {
         out.pay(bytes.len() + 1)?;
         if !bytes.is_empty() {
             let name = format!("(signature)/{name}");
-            out.missed(&name, super::SIGNATURE);
+            if matches!(tag, 266 | 267 | 268 | 278 | 1002 | 1005 | 1006) {
+                out.file(&name, &mut &bytes[..]);
+            } else {
+                out.missed(&name, super::SIGNATURE);
+            }
         }
         Ok(())
     }
@@ -287,7 +291,7 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
         out.missed("(files)", compress::TOO_MUCH);
         return Ok(());
     };
-    out.hold(compress::needs(kind, &head))?;
+    out.hold(compress::reservation(kind, &head, out.memory()))?;
     let mut files = files.with_aside();
     payload(&header, &mut files, out)?;
     super::aside(&files.aside(), "", out);

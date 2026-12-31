@@ -113,6 +113,13 @@ fn every_form_of_an_image_is_read() {
     }
 }
 
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// An image is read in place, and still has the digest of the whole file.
 #[test]
 fn an_image_has_its_digest() {
@@ -121,10 +128,6 @@ fn an_image_has_its_digest() {
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let names = ["planted.iso", "planted.qcow2", "planted.AppImage"];
-    let digest = |bytes: &[u8]| -> String {
-        let digest = Sha256::digest(bytes);
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
     let files = names.map(built);
     for (name, bytes) in names.iter().zip(&files) {
         fs::write(folder.join(name), bytes).unwrap();
@@ -395,6 +398,78 @@ impl Detector for Meddler<'_> {
     }
 }
 
+/// Exercise the CLI's fallback digest for a plain file and the in-place
+/// digest of a folder image. Neither may open around a conflicting writer.
+#[test]
+fn the_cli_reads_and_hashes_a_file_and_a_folder_image() {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-handles-{}", std::process::id()));
+    let folder = root.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let file = root.join("hash.py");
+    let source = b"import hashlib\nhashlib.sha256(b'example')\n";
+    fs::write(&file, source).unwrap();
+    let path = folder.join("app.iso");
+    let iso = built("planted.iso");
+    fs::write(&path, &iso).unwrap();
+    let scan = |input: &Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("scan")
+            .arg(input)
+            .output()
+            .unwrap()
+    };
+    let report = |input: &Path| {
+        let output = scan(input);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    #[cfg(windows)]
+    {
+        // The writers share reads. It is the scanner's own sharing mode
+        // that must refuse to coexist with them.
+        let writer = |p: &Path| fs::OpenOptions::new().write(true).open(p).unwrap();
+        let _file = writer(&file);
+        let _image = writer(&path);
+        let blocked = scan(&file);
+        assert!(!blocked.status.success());
+        assert!(blocked.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("os error 32"));
+        let blocked = report(&folder);
+        let artifact = &blocked["components"][0];
+        assert!(artifact["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "oyzu-cbom:unread-path" && p["value"] == "folder/app.iso"));
+        assert!(artifact["components"].is_null());
+    }
+
+    let single = report(&file);
+    let hash = |bytes: &[u8]| {
+        serde_json::json!([{
+            "alg": "SHA-256", "content": digest(bytes)
+        }])
+    };
+    assert_eq!(single["components"][0]["hashes"], hash(source));
+    assert!(single["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "SHA-256" && c["type"] == "cryptographic-asset"));
+    let tree = report(&folder);
+    let image = &tree["components"][0]["components"][0];
+    assert_eq!(image["name"], "folder/app.iso");
+    assert_eq!(image["hashes"], hash(&iso));
+    assert!(image.to_string().contains("Planted.dll"));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(windows)]
 fn assert_writes_denied(path: &Path) {
     let error = fs::OpenOptions::new().write(true).open(path).unwrap_err();
@@ -533,7 +608,53 @@ fn a_disk_that_needs_another_file_says_so() {
 }
 
 #[test]
-fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
+fn a_vhdx_uses_the_newest_header_with_a_valid_sum_in_either_slot() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
+
+    // Give the newer header a pending log and a matching CRC-32C. The log
+    // must stop a read only while that header is valid (MS-VHDX 2.2.2).
+    let first = 64 << 10;
+    let second = 128 << 10;
+    let header = &mut disk[second..second + 4096];
+    header[48] = 1;
+    header[4..8].fill(0);
+    let mut sum = u32::MAX;
+    for &byte in header.iter() {
+        sum ^= u32::from(byte);
+        for _ in 0..8 {
+            sum = (sum >> 1) ^ if sum & 1 == 1 { 0x82f6_3b78 } else { 0 };
+        }
+    }
+    header[4..8].copy_from_slice(&(!sum).to_le_bytes());
+    for newest in [second, first] {
+        is_reported(name, &disk, "changes that were not written");
+        disk[newest + 4] ^= 1;
+        assert_eq!(scan(name, &disk)["findings"], expected);
+        disk[newest + 4] ^= 1;
+        let (left, right) = disk.split_at_mut(second);
+        left[first..first + 4096].swap_with_slice(&mut right[..4096]);
+    }
+}
+
+#[test]
+fn a_vhdx_requires_a_unique_current_header() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    // Both checksums still match, but neither sequence number is greater.
+    disk.copy_within((64 << 10)..(68 << 10), 128 << 10);
+    is_reported(name, &disk, "damaged");
+    // A tie with an invalid header does not disqualify the good one.
+    disk[(64 << 10) + 4] ^= 1;
+    assert!(scan(name, &disk)["findings"]
+        .to_string()
+        .contains("cert.pem"));
+}
+
+#[test]
+fn a_vhdx_rejects_two_damaged_headers() {
     let name = "dynamic.vhdx";
     let mut disk = image(name);
     let expected = scan(name, &disk)["findings"].clone();
@@ -545,8 +666,14 @@ fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
     // Even the last byte of the other header is covered by its sum.
     disk[(68 << 10) - 1] ^= 1;
     is_reported(name, &disk, "damaged");
+}
 
+#[test]
+fn a_vhdx_uses_the_region_table_copy_only_if_its_sum_checks() {
+    let name = "dynamic.vhdx";
     let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
     // Leave the signature intact but move the allocation table.
     disk[(192 << 10) + 34] ^= 0x20;
     assert_eq!(scan(name, &disk)["findings"], expected);
@@ -642,6 +769,32 @@ fn extended_attributes_are_read() {
     let inode = inode(&sealed, b"a.txt");
     sealed[inode + 34] |= 0x10;
     is_reported("a.img", &sealed, "a.txt (attribute fs-verity)");
+}
+
+#[test]
+fn extended_attributes_check_the_whole_external_block_when_enabled() {
+    let mut apart = image("apart.ext4");
+    let block = little(&apart, inode(&apart, b"a.txt") + 104) * 4096;
+    assert_eq!(little(&apart, block), 0xea02_0000);
+    let broken = "a.txt (attributes): is damaged";
+    let place = "a.txt (attribute user.cert)";
+    has_certificate("a.img", &apart, place);
+    for at in [block + 16, block + 4095] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+        assert!(!scan("a.img", &bad)["findings"].to_string().contains(place));
+    }
+    // Without metadata_csum the header checksum is unused. The block
+    // count and the external value's own entry hash are still mandatory.
+    apart[1024 + 101] &= !4;
+    apart[block + 16] ^= 1;
+    has_certificate("a.img", &apart, place);
+    for at in [block + 8, position(&apart, b"cert") - 4] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+    }
 }
 
 #[test]

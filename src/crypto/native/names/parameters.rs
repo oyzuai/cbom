@@ -476,110 +476,71 @@ fn select(family: &str, text: &str, number: Option<i64>) -> Option<Algorithm> {
         ("ML-DSA", "WC_ML_DSA_44", _) | ("ML-DSA", _, Some(2)) => "ML-DSA-44",
         ("ML-DSA", "WC_ML_DSA_65", _) | ("ML-DSA", _, Some(3)) => "ML-DSA-65",
         ("ML-DSA", "WC_ML_DSA_87", _) | ("ML-DSA", _, Some(5)) => "ML-DSA-87",
-        ("LMS", "WC_LMS_PARM_L1_H5_W1", _) | ("LMS", _, Some(1)) => {
-            return Some(named("LMS")?.with(Some("L1_H5_W1")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H5_W2", _) | ("LMS", _, Some(2)) => {
-            return Some(named("LMS")?.with(Some("L1_H5_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H5_W4", _) | ("LMS", _, Some(3)) => {
-            return Some(named("LMS")?.with(Some("L1_H5_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H5_W8", _) | ("LMS", _, Some(4)) => {
-            return Some(named("LMS")?.with(Some("L1_H5_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H10_W2", _) | ("LMS", _, Some(5)) => {
-            return Some(named("LMS")?.with(Some("L1_H10_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H10_W4", _) | ("LMS", _, Some(6)) => {
-            return Some(named("LMS")?.with(Some("L1_H10_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H10_W8", _) | ("LMS", _, Some(7)) => {
-            return Some(named("LMS")?.with(Some("L1_H10_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H15_W2", _) | ("LMS", _, Some(8)) => {
-            return Some(named("LMS")?.with(Some("L1_H15_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H15_W4", _) | ("LMS", _, Some(9)) => {
-            return Some(named("LMS")?.with(Some("L1_H15_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H15_W8", _) | ("LMS", _, Some(10)) => {
-            return Some(named("LMS")?.with(Some("L1_H15_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H20_W2", _) | ("LMS", _, Some(11)) => {
-            return Some(named("LMS")?.with(Some("L1_H20_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H20_W4", _) | ("LMS", _, Some(12)) => {
-            return Some(named("LMS")?.with(Some("L1_H20_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L1_H20_W8", _) | ("LMS", _, Some(13)) => {
-            return Some(named("LMS")?.with(Some("L1_H20_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H5_W2", _) | ("LMS", _, Some(14)) => {
-            return Some(named("LMS")?.with(Some("L2_H5_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H5_W4", _) | ("LMS", _, Some(15)) => {
-            return Some(named("LMS")?.with(Some("L2_H5_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H5_W8", _) | ("LMS", _, Some(16)) => {
-            return Some(named("LMS")?.with(Some("L2_H5_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H10_W2", _) | ("LMS", _, Some(17)) => {
-            return Some(named("LMS")?.with(Some("L2_H10_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H10_W4", _) | ("LMS", _, Some(18)) => {
-            return Some(named("LMS")?.with(Some("L2_H10_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H10_W8", _) | ("LMS", _, Some(19)) => {
-            return Some(named("LMS")?.with(Some("L2_H10_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H15_W2", _) | ("LMS", _, Some(20)) => {
-            return Some(named("LMS")?.with(Some("L2_H15_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H15_W4", _) | ("LMS", _, Some(21)) => {
-            return Some(named("LMS")?.with(Some("L2_H15_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H15_W8", _) | ("LMS", _, Some(22)) => {
-            return Some(named("LMS")?.with(Some("L2_H15_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H20_W2", _) | ("LMS", _, Some(23)) => {
-            return Some(named("LMS")?.with(Some("L2_H20_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H20_W4", _) | ("LMS", _, Some(24)) => {
-            return Some(named("LMS")?.with(Some("L2_H20_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L2_H20_W8", _) | ("LMS", _, Some(25)) => {
-            return Some(named("LMS")?.with(Some("L2_H20_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L3_H5_W2", _) | ("LMS", _, Some(26)) => {
-            return Some(named("LMS")?.with(Some("L3_H5_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L3_H5_W4", _) | ("LMS", _, Some(27)) => {
-            return Some(named("LMS")?.with(Some("L3_H5_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L3_H5_W8", _) | ("LMS", _, Some(28)) => {
-            return Some(named("LMS")?.with(Some("L3_H5_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L3_H10_W4", _) | ("LMS", _, Some(29)) => {
-            return Some(named("LMS")?.with(Some("L3_H10_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L3_H10_W8", _) | ("LMS", _, Some(30)) => {
-            return Some(named("LMS")?.with(Some("L3_H10_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L4_H5_W2", _) | ("LMS", _, Some(31)) => {
-            return Some(named("LMS")?.with(Some("L4_H5_W2")))
-        }
-        ("LMS", "WC_LMS_PARM_L4_H5_W4", _) | ("LMS", _, Some(32)) => {
-            return Some(named("LMS")?.with(Some("L4_H5_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L4_H5_W8", _) | ("LMS", _, Some(33)) => {
-            return Some(named("LMS")?.with(Some("L4_H5_W8")))
-        }
-        ("LMS", "WC_LMS_PARM_L4_H10_W4", _) | ("LMS", _, Some(34)) => {
-            return Some(named("LMS")?.with(Some("L4_H10_W4")))
-        }
-        ("LMS", "WC_LMS_PARM_L4_H10_W8", _) | ("LMS", _, Some(35)) => {
-            return Some(named("LMS")?.with(Some("L4_H10_W8")))
+        ("LMS", _, id) => {
+            // wc_LmsParm in wolfSSL lms.h. Zero is NONE. The header lists
+            // 53–55 before 45, so keep explicit values beside each label.
+            const SETS: &[(i64, &str)] = &[
+                (1, "L1_H5_W1"),
+                (2, "L1_H5_W2"),
+                (3, "L1_H5_W4"),
+                (4, "L1_H5_W8"),
+                (5, "L1_H10_W2"),
+                (6, "L1_H10_W4"),
+                (7, "L1_H10_W8"),
+                (8, "L1_H15_W2"),
+                (9, "L1_H15_W4"),
+                (10, "L1_H15_W8"),
+                (11, "L1_H20_W2"),
+                (12, "L1_H20_W4"),
+                (13, "L1_H20_W8"),
+                (14, "L2_H5_W2"),
+                (15, "L2_H5_W4"),
+                (16, "L2_H5_W8"),
+                (17, "L2_H10_W2"),
+                (18, "L2_H10_W4"),
+                (19, "L2_H10_W8"),
+                (20, "L2_H15_W2"),
+                (21, "L2_H15_W4"),
+                (22, "L2_H15_W8"),
+                (23, "L2_H20_W2"),
+                (24, "L2_H20_W4"),
+                (25, "L2_H20_W8"),
+                (26, "L3_H5_W2"),
+                (27, "L3_H5_W4"),
+                (28, "L3_H5_W8"),
+                (29, "L3_H10_W4"),
+                (30, "L3_H10_W8"),
+                (31, "L4_H5_W2"),
+                (32, "L4_H5_W4"),
+                (33, "L4_H5_W8"),
+                (34, "L4_H10_W4"),
+                (35, "L4_H10_W8"),
+                (36, "SHA256_192_L1_H5_W1"),
+                (37, "SHA256_192_L1_H5_W2"),
+                (38, "SHA256_192_L1_H5_W4"),
+                (39, "SHA256_192_L1_H5_W8"),
+                (40, "SHA256_192_L1_H10_W2"),
+                (41, "SHA256_192_L1_H10_W4"),
+                (42, "SHA256_192_L1_H10_W8"),
+                (43, "SHA256_192_L1_H15_W2"),
+                (44, "SHA256_192_L1_H15_W4"),
+                (45, "SHA256_192_L2_H10_W2"),
+                (46, "SHA256_192_L2_H10_W4"),
+                (47, "SHA256_192_L2_H10_W8"),
+                (48, "SHA256_192_L3_H5_W2"),
+                (49, "SHA256_192_L3_H5_W4"),
+                (50, "SHA256_192_L3_H5_W8"),
+                (51, "SHA256_192_L3_H10_W4"),
+                (52, "SHA256_192_L4_H5_W8"),
+                (53, "SHA256_192_L1_H20_W2"),
+                (54, "SHA256_192_L1_H20_W4"),
+                (55, "SHA256_192_L1_H20_W8"),
+            ];
+            let label = text.strip_prefix("WC_LMS_PARM_");
+            let &(_, set) = SETS
+                .iter()
+                .find(|&(value, name)| Some(*value) == id || Some(*name) == label)?;
+            return Some(named("LMS")?.with(Some(set)));
         }
         ("XMSS", name, _) if name.starts_with("XMSS") => {
             return named(name).or_else(|| select("OQS_SIG_STFL", name, None))

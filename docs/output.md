@@ -22,6 +22,46 @@ document itself) and a `message`. Diagnostics omit the offending value.
 Schema validation checks document structure. It cannot confirm that the
 reported cryptography is present in software or that signatures are authentic.
 
+## Portable PDB source locations
+
+Pass a symbol file or package as an input alongside the assembly, in either order.
+
+```sh
+oyzu-cbom scan app.dll app.pdb
+oyzu-cbom scan app.dll symbols.snupkg
+```
+
+The reader also checks embedded Portable PDBs. It matches the build identifier
+before adding a source file name and line to a managed call. A missing or
+mismatched file leaves the method location unchanged. The scanner never opens
+a path from a debug record or automatically adds a sibling of a file argument.
+When a separate symbol file is supplied, the scan skips layer cache reuse.
+A damaged or oversized embedded symbol payload leaves the assembly findings
+intact and reports the unreadable symbols. A different build identifier
+simply leaves the method location unchanged.
+
+HTML, CSV and Markdown retain the assembly location alongside the source file
+and line. The source name omits directory components. Hidden sequence points
+keep the method location. The older Windows PDB format is reported as unread.
+
+## Paths into archives
+
+Below the artifact root, a recorded path uses `!/` to enter an archive. For example,
+`app/code.zip!/task.py` names an entry in `code.zip`. The same file name
+under a literal directory called `code.zip!` appears as
+`app/code.zip!~/task.py`. A directory ending in `!` followed by any number
+of tildes gains one tilde before the slash. This also applies to directory
+names inside archives. The artifact root, file names and
+ordinary directory names are unchanged.
+
+This spelling distinguishes inventory locations. To recover a literal
+directory name in that form, remove one trailing tilde. Reports made before
+this distinction can show fewer places or different paths for such inputs.
+SARIF uses the same inventory spelling relative to the working directory
+when possible, with URI escaping. For the affected directory names, the
+result is a logical location and may not open a file directly. Terminal
+summaries can shorten long locations.
+
 ## Spreadsheets and Markdown
 
 ```sh
@@ -31,10 +71,14 @@ oyzu-cbom scan --format markdown --output inventory.md ./server
 
 Artifact summaries and unread parts come before the findings. Each recorded
 place gets a row with the asset name, location, line, caller and evidence.
+When a finding has no direct line, the Line column uses the line from its
+source mapping. The Location column still includes the original artifact.
 The UTF-8 CSV quotes every cell, prefixes possible spreadsheet formulas with
 an apostrophe and stops with an error above 64 MiB. The Markdown table fits
 in 64 KiB and counts the omitted rows by kind. With `--baseline`, Markdown
-continues to show the comparison.
+continues to show the comparison. CSV and HTML reject `--baseline`.
+CSV, HTML and plain scan Markdown request all recorded occurrences, including
+when scanning an artifact without a source checkout.
 
 ## CycloneDX 1.6
 
@@ -116,10 +160,19 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
 
-Invisible letters and characters that change text direction appear as numbers
-in names and unread messages. JSON uses Unicode escapes for the exact paths
-and references used by comparison tools. Parsing those fields restores the
-original characters.
+In display text, including CycloneDX occurrence descriptions and SARIF
+messages, invisible characters appear as numeric escapes. Literal backslashes
+are doubled so a file named `\u{1b}` displays as `\\u{1b}`, distinct from
+an escape character. SARIF also escapes punctuation for its message syntax.
+CycloneDX locations and occurrence references retain the original strings.
+SARIF uses URI encoding for paths relative to the scan directory when possible.
+
+In a paged `scan --format json` inventory, `location` and `line` refer to the
+scanned file. When a reader maps a compiled call to source, the optional
+`source_location` field holds the file name and any mapped line, for example
+`Hash.cs:4`. JSON decoding restores the original characters in these fields
+and in `caller`. A row marked `shortened` has at least one string shortened to
+fit the 384-byte field limit.
 
 ## Comparing scans
 

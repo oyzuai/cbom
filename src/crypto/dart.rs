@@ -452,10 +452,16 @@ fn packages(
             modes.push(("AES-CTR", path));
             continue;
         }
-        if folder == "block" {
-            ciphers.insert(name.split('_').next().unwrap_or(name));
+        let item = holds(folder, name);
+        // PointyCastle's desede_engine imports this helper. Unknown block
+        // files still preclude a unique match, even with a familiar prefix.
+        if folder == "block" && !(package == "pointycastle" && name == "des_base") {
+            ciphers.insert(match &item {
+                Holds::Algorithm(algorithm) => algorithm.family,
+                _ => None,
+            });
         }
-        match holds(folder, name) {
+        match item {
             Holds::Algorithm(algorithm) => add(algorithm, path),
             Holds::Mode(mode) => modes.push((mode, path)),
             Holds::Nothing => {}
@@ -468,7 +474,7 @@ fn packages(
     // is one.
     let triple_des = match modes.first() {
         Some((mode, path))
-            if ciphers.iter().eq(["desede"].iter())
+            if ciphers.iter().copied().eq([Some("3DES")])
                 && modes.iter().all(|(other, _)| mode == other) =>
         {
             let mode = named(mode).and_then(|it| it.mode);
@@ -477,7 +483,7 @@ fn packages(
         }
         _ => None,
     };
-    if ciphers.iter().eq(["aes"].iter()) {
+    if ciphers.iter().copied().eq([Some("AES")]) {
         for (mode, path) in modes {
             named(mode).into_iter().for_each(|it| add(it, path));
         }

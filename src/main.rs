@@ -1,6 +1,6 @@
 use oyzu_cbom::{
     compare,
-    crypto::Cryptography,
+    crypto::{Cryptography, Symbols},
     cyclonedx::{self, encode as json_bytes, Artifact},
     html, join, path_text, printable,
     rules::{Date, Rules},
@@ -31,6 +31,7 @@ struct Options {
     kept: Option<PathBuf>,
     baseline: Option<PathBuf>,
     format: Option<Format>,
+    json_offset: Option<usize>,
     version_16: Option<bool>,
     output: Option<PathBuf>,
 }
@@ -80,6 +81,8 @@ check --show NAME prints a built-in set in rules-file format.
 it the rules use a fixed baseline. Exit 3 means a rule was broken.
 --strict also exits 4 for unknown answers on rules in force or unread parts.
 With rules, --format json writes the rules report.
+For a plain scan, --format json writes at most 16 KiB. If next is a number,
+repeat the same scan with --json-offset NUMBER to read the next records.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
 people and jobs whose results you trust. The scanner treats damaged entries as
@@ -119,6 +122,7 @@ fn options() -> Result<Option<Options>, String> {
         kept: None,
         baseline: None,
         format: None,
+        json_offset: None,
         version_16: None,
         output: None,
     };
@@ -136,6 +140,14 @@ fn options() -> Result<Option<Options>, String> {
                         _ => return Err("--spec-version takes 1.6 or 1.7".to_owned()),
                     });
             }
+            Some("--json-offset") if !diff && !check && !validate => {
+                options.json_offset = Some(
+                    arguments
+                        .next()
+                        .and_then(|arg| arg.to_str()?.parse().ok())
+                        .ok_or("--json-offset takes a nonnegative integer")?,
+                );
+            }
             Some("--format") => {
                 let format = arguments.next();
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
@@ -152,7 +164,7 @@ fn options() -> Result<Option<Options>, String> {
                     }
                     _ => {
                         return Err(
-                            "--format takes cyclonedx, csv, html, markdown, sarif, text, reports or json with --baseline or --rules"
+                            "--format takes cyclonedx, csv, html, markdown, sarif, text, reports or json"
                                 .to_owned(),
                         )
                     }
@@ -275,6 +287,9 @@ fn options() -> Result<Option<Options>, String> {
         }
         return Ok(Some(options));
     }
+    if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
+        return Err("CSV and HTML need a scan without --baseline".into());
+    }
     if options.rules.is_some() && options.baseline.is_some() {
         return Err("--rules and --baseline select different reports".to_owned());
     }
@@ -289,12 +304,14 @@ fn options() -> Result<Option<Options>, String> {
     if diff && options.paths.len() != 2 {
         return Err("diff takes two CycloneDX files, OLD and NEW".to_owned());
     }
-    if !diff
-        && options.baseline.is_none()
-        && options.format == Some(Format::Json)
-        && options.rules.is_none()
+    if options.json_offset.is_some()
+        && (options.format != Some(Format::Json)
+            || options.baseline.is_some()
+            || options.rules.is_some())
     {
-        return Err("json needs --rules or --baseline".to_owned());
+        return Err(
+            "--json-offset requires scan --format json without --baseline or --rules".to_owned(),
+        );
     }
     if options.version_16.is_some() {
         match options.format {
@@ -534,9 +551,10 @@ fn run(options: &Options) -> Result<u8, String> {
             report.text(format == Format::Markdown).into_bytes()
         }
         (Format::Json, Some(report)) => json_bytes(&report.json())?,
-        (Format::Json, None) => {
-            json_bytes(checked.as_ref().ok_or("json needs --rules or --baseline")?)?
-        }
+        (Format::Json, None) => match &checked {
+            Some(result) => json_bytes(result)?,
+            None => inventory_page(&artifacts, options.json_offset.unwrap_or(0))?,
+        },
         (Format::Markdown, None) => table::report(&artifacts, true)?.into_bytes(),
         (Format::Csv, _) => table::report(&artifacts, false)?.into_bytes(),
         (Format::Text, None) => {
@@ -619,11 +637,34 @@ fn write_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
-    let mut scanned: Vec<Scanned> = Vec::new();
-    let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
+    // Visit explicitly supplied symbol files once, before assemblies. Never
+    // discover paths in a debug record. Keep the caller's output order.
+    let mut symbols = Symbols::default();
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
-    for (path, is_source) in source.chain(paths) {
+    let mut inputs: Vec<_> = source
+        .chain(paths)
+        .enumerate()
+        .map(|(index, (path, source))| {
+            let sidecar = !source
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("pdb") || ext.eq_ignore_ascii_case("snupkg")
+                    });
+            (index, path, source, sidecar)
+        })
+        .collect();
+    inputs.sort_by_key(|entry| !entry.3);
+    // Cached layer findings cannot depend on a separately supplied symbol file.
+    let cache = if inputs.first().is_some_and(|entry| entry.3) {
+        None
+    } else {
+        options.kept.as_deref().and_then(walk::LayerCache::open)
+    };
+    let mut ordered = Vec::new();
+    for (index, path, is_source, sidecar) in inputs {
         let failed = |error: io::Error| format!("{}: {error}", path_text(path));
         // A link that is asked for by name means what it leads to.
         let path = path.canonicalize().map_err(failed)?;
@@ -641,13 +682,20 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
+        if !sidecar && !is_source {
+            detector = detector.with_symbols(&symbols);
+        }
         let track = options.baseline.is_some()
             || options.rules.is_some()
             || matches!(format, Format::CycloneDx | Format::Reports);
         if track {
             detector = detector.tracking_paths();
         }
-        if options.source.is_some() {
+        if options.source.is_some()
+            || (format == Format::Json && !track)
+            || (options.baseline.is_none()
+                && matches!(format, Format::Csv | Format::Html | Format::Markdown))
+        {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();
@@ -692,17 +740,31 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         }
         if is_text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else if options.baseline.is_none() && (options.rules.is_none() || format == Format::Json)
-        {
-            summary(&name, &answer);
         }
-        scanned.push(Scanned {
-            is_source,
-            path: from_here(&path),
-            name,
-            answer,
-            reused,
-        });
+        if sidecar && file.is_some() {
+            detector.collect_symbols(&mut symbols);
+        }
+        ordered.push((
+            index,
+            Scanned {
+                is_source,
+                path: from_here(&path),
+                name,
+                answer,
+                reused,
+            },
+        ));
+    }
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    let mut scanned: Vec<_> = ordered.into_iter().map(|(_, item)| item).collect();
+    if options.baseline.is_none()
+        && format != Format::Text
+        && (format != Format::Json || options.rules.is_some())
+        && (options.rules.is_none() || format == Format::Json)
+    {
+        for item in &scanned {
+            summary(&item.name, &item.answer);
+        }
     }
     if let Some((source, built)) = scanned
         .split_first_mut()
@@ -771,6 +833,94 @@ fn digest(file: &mut File) -> io::Result<String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// One coverage row per input, then unread reasons and individual places.
+/// Only materialize one bounded page, including JSON escaping and punctuation.
+fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, String> {
+    const LIMIT: usize = 16 * 1024;
+    fn short(s: &str) -> &str {
+        &s[..s.floor_char_boundary(384)]
+    }
+    let mut out = br#"{"records":["#.to_vec();
+    let mut index = 0;
+    let mut next = None;
+    'inputs: for artifact in artifacts {
+        let detector = &artifact.answer["detectors"][0];
+        let artifact_name = short(artifact.name);
+        let coverage = std::iter::once_with(
+            || json!({"coverage":detector["state"],"source":artifact.is_source}),
+        );
+        let reasons = detector["reason"]
+            .as_str()
+            .into_iter()
+            .map(|s| ("note", s))
+            .chain(
+                detector["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|s| ("unread", s)),
+            )
+            .map(|(kind, s)| json!({(kind):short(s),"shortened":short(s)!=s}));
+        let places = artifact.answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|finding| {
+                let name = finding["name"].as_str().unwrap_or_default();
+                finding["occurrences"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |place| {
+                        let location = place["location"].as_str().unwrap_or_default();
+                        let caller = place["caller"].as_str().unwrap_or_default();
+                        let source = place["source"].as_str().unwrap_or_default();
+                        let mut row = json!({
+                            "name": short(name),
+                            "location": short(location),
+                            "line": place["line"],
+                            "usedforsecurity": place["usedforsecurity"],
+                            "caller": short(caller),
+                            "evidence": place["evidence"],
+                            "shortened": ([name, location, caller, source].iter().any(|s| short(s) != *s))
+                        });
+                        if !source.is_empty() {
+                            row["source_location"] = json!(short(source));
+                        }
+                        row
+                    })
+            });
+        for mut row in coverage.chain(reasons).chain(places) {
+            if index < offset {
+                index += 1;
+                continue;
+            }
+            row["artifact"] = json!(artifact_name);
+            if artifact_name != artifact.name {
+                row["shortened"] = json!(true)
+            }
+            let bytes = json_bytes(&row)?;
+            // A row contains at most five shortened strings. Leave space for
+            // the closing bracket, next offset (at most 20 digits) and newline.
+            if out.len() + bytes.len() + 40 > LIMIT {
+                next = Some(index);
+                break 'inputs;
+            }
+            if index > offset {
+                out.push(b',')
+            }
+            out.extend_from_slice(&bytes);
+            index += 1;
+        }
+    }
+    if index < offset {
+        return Err("--json-offset exceeds the number of records".to_owned());
+    }
+    writeln!(out, "],\"next\":{}}}", json!(next)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 fn summary(name: &str, answer: &Value) {
     let record = &answer["detectors"][0];
     let findings = answer["findings"]["cryptography"].as_array();
@@ -797,6 +947,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inventory_pages_preserve_names_and_bound_source_locations() {
+        let path = r"C:\tmp\file";
+        let names = [r"\u001b", r"\u{1b}", "\x1b"];
+        let long = "\x01".repeat(385);
+        let places: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "location":path, "caller":name, "source":format!("{path}{name}:7")
+                })
+            })
+            .chain((0..10).map(|_| json!({"location":path,"source":long})))
+            .collect();
+        let answer = json!({"detectors":[{"state":"covered"}],
+            "findings":{"cryptography":[{"name":"SHA-256","occurrences":places}]}});
+        let input = [Artifact {
+            name: path,
+            answer: &answer,
+            is_source: false,
+            sha256: None,
+        }];
+        let mut rows = Vec::new();
+        loop {
+            let bytes = inventory_page(&input, rows.len()).unwrap();
+            assert!(bytes.len() <= 16384);
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            let records = page["records"].as_array().unwrap();
+            assert!(!records.is_empty());
+            rows.extend_from_slice(records);
+            if page["next"].is_null() {
+                break;
+            }
+            assert_eq!(page["next"], rows.len());
+        }
+        assert_eq!(rows.len(), 14);
+        for (row, name) in rows[1..4].iter().zip(names) {
+            assert_eq!(row["location"], path);
+            assert_eq!(row["caller"], name);
+            assert_eq!(row["source_location"], format!("{path}{name}:7"));
+            assert_eq!(row["shortened"], false);
+        }
+        for row in &rows[4..] {
+            assert_eq!(row["shortened"], true);
+            assert_eq!(row["source_location"], &long[..384]);
+        }
+    }
+
+    #[test]
     fn gate_formats_scan_the_same_inventory_as_the_export() {
         let options = Options {
             validate: false,
@@ -813,6 +1011,7 @@ mod tests {
             kept: None,
             baseline: None,
             format: None,
+            json_offset: None,
             version_16: None,
             output: None,
         };

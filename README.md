@@ -47,6 +47,9 @@ We live in an unprecedented time, and security is everything. We all share the
 responsibility to make our software safer, and the first step is knowing what cryptography
 your app actually supports.
 
+For coding agents, the [inventory skill](skills/oyzu-cbom/SKILL.md) covers
+release verification, short scan pages, evidence, rules and comparisons.
+
 ## Quick start
 
 On Linux or macOS, download it and put it on your path:
