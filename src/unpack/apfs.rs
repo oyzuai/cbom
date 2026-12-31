@@ -213,7 +213,7 @@ impl<'a> Container<'a> {
             for (from, to) in used {
                 let gap = node.get(at..from).unwrap_or_default();
                 let start = place * self.block + at as u64;
-                self.rest.borrow_mut().add(start, gap)?;
+                self.rest.borrow_mut().free(start, gap)?;
                 at = at.max(to);
             }
         }

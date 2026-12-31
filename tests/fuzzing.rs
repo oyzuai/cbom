@@ -15,7 +15,15 @@ fn every_reader_is_in_a_target() {
         .collect();
 
     // What only writes, puts the others together or starts them.
-    const NO_READER: &[&str] = &["lib", "main", "crypto", "cyclonedx", "sarif"];
+    const NO_READER: &[&str] = &[
+        "lib",
+        "main",
+        "crypto",
+        "cyclonedx",
+        "sarif",
+        "html",
+        "table",
+    ];
     let mut there = BTreeSet::new();
     for (folder, start) in [
         ("src", ""),
