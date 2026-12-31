@@ -3,7 +3,7 @@
 
 mod addresses;
 mod api;
-mod basic;
+pub(super) mod basic;
 mod checks;
 mod commands;
 mod declare;
@@ -11,7 +11,7 @@ mod derives;
 pub(super) mod fsharp;
 mod libraries;
 mod numbers;
-mod pages;
+pub(super) mod pages;
 mod portable;
 mod runtime;
 pub(super) mod sidecar;

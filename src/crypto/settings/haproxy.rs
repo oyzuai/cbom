@@ -408,6 +408,7 @@ fn directive(
             });
         }
         _ if HOW.iter().any(|start| name.starts_with(start)) => {}
+        _ if reader.go_curves(name, &values.join(" "), name, line) => {}
         _ if names_any(name) => reader.missed(name, line, UNKNOWN),
         _ => {}
     }

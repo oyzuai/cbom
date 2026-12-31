@@ -1,0 +1,8 @@
+name: planted
+publish_to: none
+environment:
+  sdk: ^3.0.0
+dependencies:
+  crypto: ^3.0.0
+  cryptography: ^2.7.0
+  pointycastle: ^4.0.0

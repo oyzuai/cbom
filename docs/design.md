@@ -256,12 +256,22 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  Postfix reads logical `main.cf` assignments and `master.cf` service overrides
+  with a shared table for TLS settings. Unbraced and braced overrides use the
+  final value in their own service. Whole parameter references resolve once
+  within that scope. Missing, nested and conditional references, unknown TLS
+  parameters and values, and malformed override syntax leave unread reasons.
+  The stunnel reader uses each service's effective settings, starting with
+  the global defaults. Includes
+  and unfamiliar OpenSSL commands leave unread reasons. Secret settings
+  supply a fixed label without their value.
   The Caddyfile reader walks logical lines and directive blocks with a bounded
-  stack. It reads explicit site and HTTP transport TLS settings, certificate
-  key types, HTTPS upstreams and password hash schemes in the supported scopes
-  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
-  unsupported block layouts, unresolved imports and named route invocations,
-  dynamic directives or TLS choices, and the TLS options it leaves open.
+  stack. It reads site addresses and TLS blocks, HTTPS upstreams, HTTP
+  transport settings, certificate authorities, ECH settings and password
+  hashes. Imports and named route invocations, dynamic directives and values,
+  unsupported block layouts, client certificate policies, ECH publication modules
+  and other TLS options leave unread reasons. Settings from reusable blocks are only active at a
+  use of the block.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
@@ -325,6 +335,13 @@ The findings keep the kernel name alongside the algorithm names used in the bill
 - Python follows the family given to `socket.socket` and the address tuple passed
   to `bind` on the same socket. An unresolved address or a socket whose bind
   could not be followed is reported as partially read.
+- Visual Basic and C# source follow their own string and comment rules. C#
+  interpolation expressions and code from possible conditional branches are
+  searched. In Razor and Web Forms, the same check reads the page's code.
+  Where the boundary between code and text is uncertain, the check searches
+  the whole file and reports partial coverage. A socket whose Linux family is
+  visible and whose algorithm depends on the address passed at run time is
+  reported as partially read.
 - ELF data can contain a populated `sockaddr_alg`. The reader checks the address
   family and the positions of the type and name in the Linux UAPI layout. A call
   to `socket` and separate strings naming a compatible type and algorithm also
@@ -765,9 +782,11 @@ refer to the named evidence in the table, rather than to application calls.
   Known support shims for data, diagnostics and resource lifetime do not add
   an unread report.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
-  On Windows, the native reader can name a CNG algorithm when it recovers the
-  provider argument. Names in a frozen object region remain candidates until
-  the reader can tie them to a provider call.
+  On Windows, the native reader can name a CNG algorithm at a call when it
+  recovers the provider argument. A named CNG import can also give `library-name`
+  evidence from complete strings in PE data and length-prefixed Native AOT
+  frozen strings. The reader reports unread provider arguments, including arguments
+  to selectors reached through saved addresses or delay imports, and unread data sections.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
   distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.
@@ -1172,8 +1191,11 @@ file identifies its own SunJSSE list. With several JDKs, the finding says
 that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
-`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
-reader or reports that the program's choice was not followed.
+`jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
+accepts Java version prefixes in VM options and quoted or continued arguments
+in launcher files up to the class, JAR or module entry point. Java launch
+settings include coverage reasons for unresolved arguments. The launcher does
+not recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
 crate evidence can identify ring or AWS-LC. The reader follows an implicit

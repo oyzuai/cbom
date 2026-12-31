@@ -9,7 +9,7 @@ use crate::{
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
-const MAX_TOKENS: usize = 4 << 20;
+pub(super) const MAX_TOKENS: usize = 4 << 20;
 /// Texts with code in them, which have texts with code in them.
 const MAX_INNER: usize = 32;
 const MAX_BRANCHES: usize = 64;
@@ -266,6 +266,29 @@ enum Mark {
     End,
 }
 
+struct Branch {
+    // A build symbol may decide whether the branch is active or another can follow it.
+    active: Option<bool>,
+    remaining: Option<bool>,
+    seen_else: bool,
+}
+
+fn both(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+    match (left, right) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), value) | (value, Some(true)) => value,
+        _ => None,
+    }
+}
+
+fn directive_parts(text: &str) -> (&str, &str) {
+    let text = csharp_trim(text);
+    let end = text
+        .find(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .unwrap_or(text.len());
+    text.split_at(end)
+}
+
 struct Scanner<'a, 'b> {
     text: &'a str,
     bytes: &'a [u8],
@@ -274,6 +297,8 @@ struct Scanner<'a, 'b> {
     out: Vec<Token>,
     marks: Vec<(usize, Mark)>,
     words: &'b mut Words,
+    branches: Vec<Branch>,
+    for_kernel: bool,
 }
 
 /// The tokens of a file, and why some of them were left out.
@@ -283,21 +308,19 @@ pub(super) fn tokens(
     budget: &Budget,
 ) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
     let text = text.trim_start_matches('\u{feff}');
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-        line: 1,
-        out: Vec::new(),
-        marks: Vec::new(),
-        words,
-    };
+    let mut scanner = Scanner::new(text, 1, words, false);
     scanner.run(None, 0, None)?;
     let Scanner { out, marks, .. } = scanner;
     if marks.is_empty() {
         return Ok((out, None));
     }
     together(&out, &marks, words, budget)
+}
+
+pub(super) fn for_kernel(text: &str, words: &mut Words) -> (Vec<Token>, bool) {
+    let mut scanner = Scanner::new(text.trim_start_matches('\u{feff}'), 1, words, true);
+    let whole = scanner.run(None, 0, None).is_ok() && scanner.conditions_closed();
+    (scanner.out, whole)
 }
 
 /// Read Razor code up to its closing bracket. Literals and comments may contain
@@ -308,17 +331,19 @@ pub(super) fn fenced(
     end: u8,
     words: &mut Words,
     budget: &Budget,
+    for_kernel: bool,
 ) -> Result<(usize, Vec<Token>, Option<&'static str>), &'static str> {
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-        line,
-        out: Vec::new(),
-        marks: Vec::new(),
-        words,
-    };
-    scanner.run(None, 0, Some((end, budget)))?;
+    let mut scanner = Scanner::new(text, line, words, for_kernel);
+    let read = scanner.run(None, 0, Some((end, budget)));
+    if for_kernel {
+        if read == Err(crate::SPENT) {
+            return Err(crate::SPENT);
+        }
+        let whole = read.is_ok() && scanner.conditions_closed();
+        let end = if whole { scanner.at } else { text.len() };
+        return Ok((end, scanner.out, (!whole).then_some(NOT_WHOLE)));
+    }
+    read?;
     let Scanner { at, out, marks, .. } = scanner;
     let (out, left_out) = if marks.is_empty() {
         (out, None)
@@ -430,7 +455,43 @@ fn is_whole(before: Option<What>, part: &[Token]) -> bool {
         }
 }
 
-impl<'a> Scanner<'a, '_> {
+impl<'a, 'b> Scanner<'a, 'b> {
+    fn new(text: &'a str, line: u32, words: &'b mut Words, for_kernel: bool) -> Self {
+        Self {
+            text,
+            bytes: text.as_bytes(),
+            at: 0,
+            line,
+            out: Vec::new(),
+            marks: Vec::new(),
+            words,
+            branches: Vec::new(),
+            for_kernel,
+        }
+    }
+
+    fn conditions_closed(&self) -> bool {
+        self.branches.is_empty()
+    }
+
+    fn check_text_boundary(&self, start: usize) -> Result<(), &'static str> {
+        if self.for_kernel
+            && self
+                .branches
+                .last()
+                .is_some_and(|branch| branch.active.is_none())
+            && self.text[start..self.at].lines().skip(1).any(|line| {
+                line.trim_start().strip_prefix('#').is_some_and(|rest| {
+                    let (word, _) = directive_parts(rest);
+                    matches!(word, "elif" | "else" | "endif")
+                })
+            })
+        {
+            return Err(NOT_WHOLE);
+        }
+        Ok(())
+    }
+
     fn rest(&self) -> &'a [u8] {
         &self.bytes[self.at.min(self.bytes.len())..]
     }
@@ -495,8 +556,10 @@ impl<'a> Scanner<'a, '_> {
                     continue;
                 }
                 b'/' if self.peek(1) == b'*' => {
+                    let start = self.at;
                     let end = self.text[self.at + 2..].find("*/").ok_or(NOT_WHOLE)?;
                     self.skip(end + 4);
+                    self.check_text_boundary(start)?;
                     continue;
                 }
                 b'#' if is_first && inner.is_none() => {
@@ -519,8 +582,11 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             match byte {
-                b'"' | b'$' => self.text(depth)?,
-                b'@' if matches!(self.peek(1), b'"' | b'$') => self.text(depth)?,
+                b'"' | b'$' | b'@' if byte != b'@' || matches!(self.peek(1), b'"' | b'$') => {
+                    let start = self.at;
+                    self.text(depth)?;
+                    self.check_text_boundary(start)?;
+                }
                 b'\'' => {
                     self.at += 1;
                     let start = self.at;
@@ -595,18 +661,69 @@ impl<'a> Scanner<'a, '_> {
     fn directive(&mut self) -> Result<(), &'static str> {
         let (word, rest) = self.after_hash();
         let condition = rest.split("//").next().unwrap_or_default().trim();
-        let is_never = condition == "false";
-        let mark = match word {
-            "if" => Mark::If(holds(condition)),
-            "elif" => Mark::Else(holds(condition)),
-            "else" => Mark::Else(true),
-            "endif" => Mark::End,
+        if !self.for_kernel {
+            let mark = match word {
+                "if" => Mark::If(holds(condition)),
+                "elif" => Mark::Else(holds(condition)),
+                "else" => Mark::Else(true),
+                "endif" => Mark::End,
+                _ => return Ok(()),
+            };
+            self.marks.push((self.out.len(), mark));
+        }
+        self.conditional(word, condition)
+    }
+
+    fn conditional(&mut self, word: &str, condition: &str) -> Result<(), &'static str> {
+        let branches = &mut self.branches;
+        let condition = match condition {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+        let active = match word {
+            "if" if branches.len() < MAX_BRANCHES => {
+                let outer = branches.last().map_or(Some(true), |branch| branch.active);
+                let active = both(outer, condition);
+                branches.push(Branch {
+                    active,
+                    remaining: both(outer, condition.map(|value| !value)),
+                    seen_else: false,
+                });
+                active
+            }
+            "elif" | "else" => {
+                let branch = branches
+                    .last_mut()
+                    .filter(|branch| !branch.seen_else)
+                    .ok_or(NOT_WHOLE)?;
+                branch.seen_else = word == "else";
+                let condition = if branch.seen_else {
+                    Some(true)
+                } else {
+                    condition
+                };
+                branch.active = both(branch.remaining, condition);
+                branch.remaining = both(branch.remaining, condition.map(|value| !value));
+                branch.active
+            }
+            "endif" => {
+                branches.pop().ok_or(NOT_WHOLE)?;
+                Some(true)
+            }
+            "if" => return Err(NOT_WHOLE),
             _ => return Ok(()),
         };
-        self.marks.push((self.out.len(), mark));
-        if word == "endif" || !is_never {
-            return Ok(());
+        if self.for_kernel {
+            self.push(What::End, self.line)?;
         }
+        if active == Some(false) {
+            self.inactive()?;
+        }
+        Ok(())
+    }
+
+    fn inactive(&mut self) -> Result<(), &'static str> {
         // On to the line that ends this part, which is read like any other.
         let mut inner = 0_usize;
         loop {
@@ -641,9 +758,7 @@ impl<'a> Scanner<'a, '_> {
         // A line starts and ends with a whole character.
         let line = text.get(self.at..self.at + end).unwrap_or_default();
         self.at += end;
-        let line = csharp_trim(csharp_trim(line).trim_start_matches('#'));
-        let length = line.bytes().take_while(u8::is_ascii_alphabetic).count();
-        line.split_at(length)
+        directive_parts(csharp_trim(line).trim_start_matches('#'))
     }
 
     fn number(&mut self) -> What {

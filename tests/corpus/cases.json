@@ -1436,6 +1436,13 @@
         "evidence": "config"
       }
     ],
+    "postfix-main": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"}
+    ],
+    "postfix-master": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
     "stunnel": [
       {
         "name": "TLS",
@@ -3891,6 +3898,74 @@
       {
         "name": "PBKDF2",
         "kind": "password"
+      }
+    ],
+    "dart-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      },
+      {
+        "name": "MD4",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "swift-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
       }
     ]
   },
@@ -6659,13 +6734,21 @@
       ]
     },
     {
+      "artifact": "postfix.tar.gz",
+      "stack": "Postfix settings",
+      "shape": "main.cf and master.cf",
+      "planted": ["postfix-main@main.cf", "postfix-master@master.cf"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "stunnel.conf",
       "stack": "stunnel settings",
       "shape": "Groups and cipher suites",
       "planted": [
         "stunnel"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["uses stunnel protocol versions that depend on the runtime"]
     },
     {
       "artifact": "stunnel-clean.conf",
@@ -7702,6 +7785,26 @@
       }
     },
     {
+      "artifact": "dart-source.tar.gz",
+      "stack": "Dart",
+      "shape": "Checkout of source",
+      "planted": [
+        "dart-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "swift-source.tar.gz",
+      "stack": "Swift",
+      "shape": "Checkout of source",
+      "planted": [
+        "swift-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
       "artifact": "android-connects.zip",
       "stack": "Android",
       "shape": "App that connects with OkHttp, made smaller together, beside its mapping file",
@@ -7819,7 +7922,7 @@
       "artifact": "aot-layout-dotnet-windows.exe",
       "stack": "Compiled ahead",
       "shape": "Native AOT PE layout model with a CNG import and a frozen string",
-      "planted": [],
+      "planted": ["aot-library-name"],
       "coverage": "partial",
       "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
     },
