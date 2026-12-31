@@ -754,6 +754,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   there can be more. A module in a script is found in base64, hex, a list of
   numbers or the bytes themselves, also compressed as zlib or gzip. One that was
   packed in another way is only told by the code that runs it.
+- Native symbol names share a 128 MiB allowance for retained entries in each
+  object. A Windows import can be kept both as a call and in the library index.
+  A report that exceeds this allowance names the program as incompletely read.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
