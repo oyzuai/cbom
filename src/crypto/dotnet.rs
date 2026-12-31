@@ -2133,6 +2133,7 @@ mod tests {
                 arguments: Some(5),
                 ends_with_choice: false,
                 takes_value_type: true,
+                protocol_argument: None,
                 library_options_known: false,
             };
             assert!(takes_signature_hash(&member), "{name}");
