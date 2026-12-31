@@ -187,6 +187,7 @@ fn number(bytes: &[u8], at: usize) -> usize {
 fn what_a_file_system_has_besides_files_is_shown() {
     const HEAD: usize = 1024;
     const BLOCK: usize = 4096;
+    let left = "may contain what is left of entries that were moved or deleted";
     let secret = &[7; 8];
     let find = |bytes: &[u8], what: &[u8]| {
         let found = bytes.windows(what.len()).position(|window| window == what);
@@ -217,6 +218,11 @@ fn what_a_file_system_has_besides_files_is_shown() {
         assert!(!before.contains(place), "{place}: {before}");
         is_reported("a.hfs", &changed(hfs.clone(), at, secret), place);
     }
+    let gap = changed(hfs.clone(), leaf + BLOCK - 2 * count - 2 - 8, secret);
+    is_reported("a.hfs", &gap, left);
+    let mixed = changed(gap, catalog + 60, secret);
+    assert!(!unread(&scan("a.hfs", &mixed)).contains(left));
+    is_reported("(catalog) (unused)", secret, "its format is not known");
     // One that says of itself that it has more than fits in it.
     let broken = changed(hfs.clone(), catalog + 10, &[7, 7]);
     is_reported("a.hfs", &broken, "(catalog) (unused)");
@@ -246,6 +252,8 @@ fn what_a_file_system_has_besides_files_is_shown() {
     let (count, table) = (short(leaf + 36), leaf + 56);
     let values = (0..count).map(|row| short(table + 8 * row + 4)).max();
     let free = leaf + BLOCK - values.unwrap() - 16;
+    let gap = summed(changed(apfs.clone(), free, secret), free);
+    is_reported("a.apfs", &gap, left);
     let text = |kind: u8| [&910_u64.to_le_bytes()[..7], &[kind << 4]].concat();
     for (at, to, place) in [
         (free, &secret[..], "(records) (unused)"),
@@ -458,6 +466,35 @@ fn summed(bytes: Vec<u8>, at: usize) -> Vec<u8> {
     let low = 0xffff_ffff - (one + two) % 0xffff_ffff;
     let high = 0xffff_ffff - (one + low) % 0xffff_ffff;
     changed(bytes, start, &(high << 32 | low).to_le_bytes())
+}
+
+#[test]
+fn apfs_change_allowance_is_shared_but_excludes_file_dates() {
+    let original = image("links.apfs");
+    let key = [2_u64.to_le_bytes(), 912_u64.to_le_bytes()].concat();
+    let inode = original.windows(key.len()).position(|w| w == key).unwrap();
+    let disk = |newest: u64, date: u64| {
+        let head = 2 * 4096;
+        let bytes = changed(original.clone(), head + 16, &newest.to_le_bytes());
+        let bytes = changed(bytes, head + 96, &(newest + 1).to_le_bytes());
+        let mut bytes = summed(bytes, head);
+        for n in 0..4 {
+            let time = date + n as u64 * 1_000_000_000;
+            bytes = changed(bytes, inode + 16 + n * 8, &time.to_le_bytes());
+        }
+        summed(bytes, inode)
+    };
+    // Two runs per container (newest, then eleven copies of 5).
+    // A 60-bit newest and 4-bit count cost 128 bits per container.
+    let first = disk(1 << 59, 1_700_000_000_000_000_000);
+    let both = |newest| {
+        let second = disk(newest, 1_750_000_000_000_000_000);
+        made::zip(&[("one.apfs", &first), ("two.apfs", &second)])
+    };
+    let at_limit = unread(&scan("both.zip", &both((1 << 60) - 1)));
+    assert!(!at_limit.contains("(changes)"), "{at_limit}");
+    assert!(!at_limit.contains("(records)"), "{at_limit}");
+    is_reported("both.zip", &both(1 << 60), "two.apfs!/(changes)");
 }
 
 /// What each node of a tree says of itself, and what an entry says again of others.

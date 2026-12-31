@@ -2,7 +2,7 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, u16_at, u32_at, Disk, Pieces, Runs},
+    disk::{array, bytes, crc32c, u16_at, u32_at, Disk, Pieces, Runs},
     tree::{self, Node, Tree},
     Meter, Out, MAX_LINK,
 };
@@ -80,6 +80,8 @@ struct Ext<'a> {
     inode: u64,
     descriptor: u64,
     form: u32,
+    checksum_seed: u32,
+    metadata_csum: bool,
     /// The group from which on the descriptors are in the groups themselves.
     meta_groups: u64,
     blocks_per_group: u64,
@@ -133,6 +135,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             _ => u16_at(&head, 254).max(32).into(),
         },
         form,
+        metadata_csum: !old && u32_at(&head, 100) & 0x400 != 0,
+        checksum_seed: if form & form::SUM_SEED != 0 {
+            u32_at(&head, 0x270)
+        } else {
+            crc32c(u32::MAX, &head[104..120])
+        },
         meta_groups: u32_at(&head, 260).into(),
         blocks_per_group: u32_at(&head, 32).into(),
     };
@@ -206,11 +214,22 @@ impl Ext<'_> {
             // Places count from the first of them on.
             self.named(inside, 0, &mut all)?;
         }
-        let block = self.attribute_block(inode);
-        if block != 0 {
-            let block = bytes(self.disk, self.at(block)?, self.block, &self.meter)?;
-            if u32_at(&block, 0) != ATTRIBUTES {
+        let number = self.attribute_block(inode);
+        if number != 0 {
+            let mut block = bytes(self.disk, self.at(number)?, self.block, &self.meter)?;
+            if u32_at(&block, 0) != ATTRIBUTES || u32_at(&block, 8) != 1 {
                 return Err(damaged());
+            }
+            if self.metadata_csum {
+                // Linux ext4_xattr_block_csum includes the physical block
+                // number, then the entire block with h_checksum zeroed.
+                self.meter.pay(8 * block.len())?;
+                let expected = u32_at(&block, 16);
+                block[16..20].fill(0);
+                let seed = crc32c(self.checksum_seed, &number.to_le_bytes());
+                if crc32c(seed, &block) != expected {
+                    return Err(damaged());
+                }
             }
             self.named(&block, 32, &mut all)?;
         }
@@ -242,7 +261,7 @@ impl Ext<'_> {
             self.meter.pay(tree::LISTED)?;
             let entry = area.get(at..at + 16).ok_or_else(damaged)?;
             let length = usize::from(entry[0]);
-            let name = area.get(at + 16..at + 16 + length).ok_or_else(damaged)?;
+            let raw_name = area.get(at + 16..at + 16 + length).ok_or_else(damaged)?;
             let space = match entry[1] {
                 1 => "user.",
                 2 => "system.posix_acl_access",
@@ -253,7 +272,7 @@ impl Ext<'_> {
                 8 => "system.richacl",
                 _ => "(other).",
             };
-            let name = format!("{space}{}", String::from_utf8_lossy(name));
+            let name = format!("{space}{}", String::from_utf8_lossy(raw_name));
             let count = u32_at(entry, 8) as usize;
             left = left.checked_sub(count).ok_or_else(damaged)?;
             // Many files can have the same one, and it's looked at again for each.
@@ -266,7 +285,7 @@ impl Ext<'_> {
                 }
                 // The contents of a file never are in another one.
                 _ if name == DATA => return Err(damaged()),
-                number => self.value(number, count as u64)?,
+                number => self.value(number, count as u64, raw_name, u32_at(entry, 12))?,
             };
             all.push((name, value));
             at = (at + 16 + length).next_multiple_of(4);
@@ -275,14 +294,45 @@ impl Ext<'_> {
     }
 
     /// A value that is so long that it is a file of its own, which no folder has.
-    fn value(&self, number: u32, size: u64) -> io::Result<Vec<u8>> {
+    fn value(&self, number: u32, size: u64, name: &[u8], expected: u32) -> io::Result<Vec<u8>> {
         let inode = self.inode(number)?;
         let is_value = inode.flags & IS_VALUE != 0 && inode.flags & HAS_INLINE == 0;
-        if !is_value || inode.size != size {
+        // The reference count occupies the change time and version fields.
+        let referenced = u32_at(&inode.raw, 12) != 0 || u32_at(&inode.raw, 36) != 0;
+        if self.form & form::LARGE_ATTRIBUTES == 0
+            || !is_value
+            || inode.size != size
+            || inode.mode() != 0x8000
+            || u16_at(&inode.raw, 26) != 1
+            || u32_at(&inode.raw, 20) != 0
+            || !referenced
+        {
             return Err(damaged());
         }
-        let content = Pieces::new(self.disk, self.pieces(&inode)?, size);
-        super::exactly(&mut { content }, size)
+        let mut content = Pieces::new(self.disk, self.pieces(&inode)?, size);
+        let value = super::exactly(&mut content, size)?;
+        // The value hash is stored in the access time. The attribute entry
+        // combines it with the original name, without the namespace prefix.
+        let hash = crc32c(self.checksum_seed, &value);
+        if hash != u32_at(&inode.raw, 8) {
+            return Err(damaged());
+        }
+        // Linux also accepts names hashed with signed bytes by older writers.
+        let entry_hash = |signed: bool| {
+            let name_hash = name.iter().fold(0_u32, |sum, &byte| {
+                let byte = if signed {
+                    byte as i8 as u32
+                } else {
+                    u32::from(byte)
+                };
+                sum.rotate_left(5) ^ byte
+            });
+            name_hash.rotate_left(16) ^ hash
+        };
+        if expected != entry_hash(false) && expected != entry_hash(true) {
+            return Err(damaged());
+        }
+        Ok(value)
     }
 
     /// What is written into the inode itself: some of it where the places of the

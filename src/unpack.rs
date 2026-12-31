@@ -29,7 +29,7 @@ mod ole;
 mod parts;
 pub mod program;
 pub mod rpm;
-mod sevenz;
+pub mod sevenz;
 mod signature;
 mod squashfs;
 mod tree;
@@ -62,8 +62,13 @@ impl Meter {
 
 /// Where the files of a package go.
 pub trait Out {
+    fn encryption(&mut self, format: &'static str, header: &[u8]);
+    /// A package or file-system digest, identified by its metadata field.
+    fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str);
     /// A file in it, with its name from the top of the package on.
     fn file(&mut self, name: &str, content: &mut dyn Read);
+    /// Unused space in a tree, which may hold entries that were moved or deleted.
+    fn remnants(&mut self, name: &str, content: &mut dyn Read);
     /// A file in it that can't be read, and why.
     fn missed(&mut self, name: &str, reason: &'static str);
     /// A folder, or something else that is there and has nothing to read.
@@ -75,6 +80,12 @@ pub trait Out {
     /// A disk or a part of one, whatever is on it. Without a name it is what this
     /// file is.
     fn disk(&mut self, name: &str, disk: &dyn Disk);
+    /// An archive that a program carries at its own level.
+    fn attached(&mut self, name: &str, bytes: &[u8]);
+    /// The largest file that can be read whole.
+    fn whole_limit(&self) -> u64;
+    /// A nested 7z that must be unpacked again to seek backwards.
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64, rewinds: u64) -> bool;
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
     fn pay(&mut self, work: usize) -> io::Result<()>;
@@ -104,7 +115,7 @@ impl Room {
 
 const ATTRIBUTES: &str = "are extended attributes, which are not read yet";
 
-fn attribute_name(file: &str, name: &str) -> String {
+pub(crate) fn attribute_name(file: &str, name: &str) -> String {
     match (file, name) {
         ("", name) => format!("(attribute {name})"),
         (file, "") => format!("{file} (attributes)"),
@@ -113,11 +124,12 @@ fn attribute_name(file: &str, name: &str) -> String {
 }
 
 /// Give out what is known of an extended attribute by its value.
-fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut dyn Out) {
+pub(crate) fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut dyn Out) {
     let path = attribute_name(file, name);
     match attribute::<()>(name, value) {
         tree::Node::Unread(reason) => out.missed(&path, reason),
         tree::Node::Bytes(bytes) => out.file(&path, &mut &bytes[..]),
+        tree::Node::Checksum(algorithm, purpose) => out.checksum(&path, algorithm, purpose),
         _ => {}
     }
 }
@@ -131,8 +143,26 @@ fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
         ("security.ima", [3 | 6, ..]) | ("security.evm", [3 | 5, ..]) => {
             tree::Node::Unread(SIGNATURE)
         }
-        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => tree::Node::Nothing,
-        ("security.evm", [2, ..]) if value.len() == 1 + 20 => tree::Node::Nothing,
+        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => match ima(&value) {
+            Some(algorithm) => tree::Node::Checksum(algorithm, "Linux IMA file digest"),
+            None => tree::Node::Unread(BAD_SUM),
+        },
+        ("security.evm", [2, ..]) if value.len() == 1 + 20 => {
+            tree::Node::Checksum("HMAC-SHA-1", "Linux EVM metadata authentication")
+        }
+        (key, bytes) if key.starts_with("APK-TOOLS.checksum.") => {
+            let algorithm = match key {
+                "APK-TOOLS.checksum.SHA1" => Some(("SHA-1", 40)),
+                "APK-TOOLS.checksum.SHA256" => Some(("SHA-256", 64)),
+                _ => None,
+            };
+            match algorithm {
+                Some((algorithm, size)) if hex_sum(bytes, size) => {
+                    tree::Node::Checksum(algorithm, "Alpine file checksum")
+                }
+                _ => tree::Node::Unread(BAD_SUM),
+            }
+        }
         // Of a program that has no place for one in itself.
         ("com.apple.cs.CodeSignature", _) => tree::Node::Unread(SIGNATURE),
         // How the Finder shows it, and where.
@@ -142,6 +172,47 @@ fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
             tree::Node::Nothing
         }
         _ => tree::Node::Bytes(value),
+    }
+}
+
+const BAD_SUM: &str = "has an unknown or malformed checksum";
+
+fn hex_sum(bytes: &[u8], digits: usize) -> bool {
+    bytes.len() == digits && bytes.iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Linux security/integrity/ima/ima_appraise.c and uapi/linux/hash_info.h.
+/// A legacy MD5 value can be padded to the length of a SHA-1 digest.
+fn ima(value: &[u8]) -> Option<&'static str> {
+    match value {
+        [1, hash @ ..] if hash.len() == 16 || hash.len() == 20 && hash.ends_with(&[0; 4]) => {
+            Some("MD5")
+        }
+        [1, hash @ ..] if hash.len() == 20 => Some("SHA-1"),
+        [4, id, hash @ ..] => {
+            let (name, size) = match id {
+                0 => ("MD4", 16),
+                1 => ("MD5", 16),
+                2 => ("SHA-1", 20),
+                3 => ("RIPEMD-160", 20),
+                4 => ("SHA-256", 32),
+                5 => ("SHA-384", 48),
+                6 => ("SHA-512", 64),
+                7 => ("SHA-224", 28),
+                8 => ("RIPEMD-128", 16),
+                9 => ("RIPEMD-256", 32),
+                10 => ("RIPEMD-320", 40),
+                13 => ("Whirlpool", 64),
+                16 => ("Tiger", 24),
+                17 => ("SM3", 32),
+                20 => ("SHA3-256", 32),
+                21 => ("SHA3-384", 48),
+                22 => ("SHA3-512", 64),
+                _ => return None,
+            };
+            (hash.len() == size).then_some(name)
+        }
+        _ => None,
     }
 }
 
@@ -178,12 +249,11 @@ pub fn damaged() -> io::Error {
 /// What is known by how it begins, and can't be read.
 pub fn unknown(head: &[u8]) -> Option<&'static str> {
     const PACKED: &str = "is compressed in a way that is not read yet";
-    const KNOWN: [(&[u8], &str); 14] = [
-        // compress, pack, lzop, lzip and lrzip.
+    const KNOWN: [(&[u8], &str); 13] = [
+        // compress, pack, lzop and lrzip.
         (b"\x1f\x9d", PACKED),
         (b"\x1f\x1e", PACKED),
         (b"\x89LZO\0\r\n\x1a\n", PACKED),
-        (b"LZIP", PACKED),
         (b"LRZI", PACKED),
         // LZFSE, and archives of Apple with it.
         (b"bvx2", PACKED),
@@ -248,6 +318,28 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
     if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
         return Some(Box::new(read));
     }
+    if disk::has(disk, 0, b"LUKS\xba\xbe") {
+        return Some(Box::new(|disk, out| {
+            let size = disk.size().min(1 << 20);
+            let first = disk::bytes(disk, 0, size.min(16), &out.meter())?;
+            let wanted = match first.get(6..8) {
+                Some([0, 1]) => 592,
+                Some([0, 2]) if first.len() == 16 => {
+                    u64::from_be_bytes(first[8..].try_into().unwrap())
+                }
+                _ => 0,
+            };
+            if (16..=size).contains(&wanted) {
+                out.hold(wanted)?;
+                let header = disk::bytes(disk, 0, wanted, &out.meter())?;
+                out.encryption("LUKS", &header);
+            } else if wanted > 0 {
+                out.encryption("LUKS", &first);
+            }
+            out.missed("(files)", "is encrypted with LUKS");
+            Ok(())
+        }));
+    }
     let known = UNREAD
         .iter()
         .find(|(at, mark, _)| disk::has(disk, *at, mark));
@@ -261,7 +353,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 13] = [
+const UNREAD: [(u64, &[u8], &str); 12] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -299,7 +391,6 @@ const UNREAD: [(u64, &[u8], &str); 13] = [
         "is an exFAT file system, which is not read yet",
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
-    (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,
         b"LABELONE",
@@ -388,6 +479,12 @@ const SHORT: usize = 1 << 10;
 
 /// What a stream says besides what is packed in it. `file` is what the whole is called.
 pub fn aside(aside: &compress::Aside, file: &str, out: &mut dyn Out) {
+    if aside.wrong_checksum {
+        out.missed("(aside)", "has a wrong checksum");
+    }
+    if aside.unusual_gzip {
+        out.missed("(aside)", "has unusual or varying gzip header fields");
+    }
     // The usual name is that of the file before it was packed.
     let file = file.rsplit('/').next().unwrap_or_default();
     let before = file.rsplit_once('.').map_or(file, |(name, _)| name);

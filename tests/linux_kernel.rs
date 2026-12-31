@@ -186,3 +186,26 @@ fn a_large_script_that_names_a_socket_is_still_read() {
         "{answer}"
     );
 }
+
+#[test]
+fn linux_kernel_module_relocations_bind_the_named_argument() {
+    let mut detector = Cryptography::new([]);
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/kernel-module.ko"),
+        "kernel-module.ko",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = findings
+        .iter()
+        .map(|one| one["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["AES-CBC", "HMAC-SHA-256"], "{answer}");
+    assert!(answer
+        .to_string()
+        .contains("crypto_alloc_skcipher: cbc(aes)"));
+    assert!(answer
+        .to_string()
+        .contains("crypto_alloc_shash: hmac(sha256)"));
+}

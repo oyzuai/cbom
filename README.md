@@ -47,6 +47,9 @@ We live in an unprecedented time, and security is everything. We all share the
 responsibility to make our software safer, and the first step is knowing what cryptography
 your app actually supports.
 
+For coding agents, the [inventory skill](skills/oyzu-cbom/SKILL.md) covers
+release verification, short scan pages, evidence, rules and comparisons.
+
 ## Quick start
 
 On Linux or macOS, download it and put it on your path:
@@ -181,6 +184,7 @@ is the better choice.
 | [Settings and scripts](docs/settings.md) | How configuration files are read |
 | [Source and builds](docs/source.md) | How source is matched to what ships |
 | [GitHub and Dependency-Track](docs/tools.md) | Where the results can go |
+| [Pre-commit and GitLab](docs/integrations.md) | Show new findings and keep reports when a rule fails |
 | [Staying current](docs/staying-current.md) | How new releases of crypto libraries are followed |
 | [Building it](docs/building.md) | Programs for every system, and the test artifacts |
 
