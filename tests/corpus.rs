@@ -2263,6 +2263,10 @@ the lists under the table say what is known to go wrong.
          \x20 file system attributes. SCHILY values are raw and LIBARCHIVE values are\n\
          \x20 base64. Matching consecutive LIBARCHIVE and SCHILY records in one header\n\
          \x20 count once. Standalone SCHILY names decode only GNU tar’s %25 and %3D.\n\
+         - Lzip members can change dictionaries within one compressed archive. The\n\
+         \x20 reader reserves the first dictionary plus overhead, or up to 65 MiB\n\
+         \x20 within half the available memory, whichever is larger. A larger later\n\
+         \x20 member starts a separate stream and can interrupt a split file.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
