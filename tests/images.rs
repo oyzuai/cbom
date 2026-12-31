@@ -113,6 +113,13 @@ fn every_form_of_an_image_is_read() {
     }
 }
 
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// An image is read in place, and still has the digest of the whole file.
 #[test]
 fn an_image_has_its_digest() {
@@ -121,10 +128,6 @@ fn an_image_has_its_digest() {
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let names = ["planted.iso", "planted.qcow2", "planted.AppImage"];
-    let digest = |bytes: &[u8]| -> String {
-        let digest = Sha256::digest(bytes);
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
     let files = names.map(built);
     for (name, bytes) in names.iter().zip(&files) {
         fs::write(folder.join(name), bytes).unwrap();
@@ -393,6 +396,78 @@ impl Detector for Meddler<'_> {
             findings: Vec::new(),
         }
     }
+}
+
+/// Exercise the CLI's fallback digest for a plain file and the in-place
+/// digest of a folder image. Neither may open around a conflicting writer.
+#[test]
+fn the_cli_reads_and_hashes_a_file_and_a_folder_image() {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-handles-{}", std::process::id()));
+    let folder = root.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let file = root.join("hash.py");
+    let source = b"import hashlib\nhashlib.sha256(b'example')\n";
+    fs::write(&file, source).unwrap();
+    let path = folder.join("app.iso");
+    let iso = built("planted.iso");
+    fs::write(&path, &iso).unwrap();
+    let scan = |input: &Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("scan")
+            .arg(input)
+            .output()
+            .unwrap()
+    };
+    let report = |input: &Path| {
+        let output = scan(input);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    #[cfg(windows)]
+    {
+        // The writers share reads. It is the scanner's own sharing mode
+        // that must refuse to coexist with them.
+        let writer = |p: &Path| fs::OpenOptions::new().write(true).open(p).unwrap();
+        let _file = writer(&file);
+        let _image = writer(&path);
+        let blocked = scan(&file);
+        assert!(!blocked.status.success());
+        assert!(blocked.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("os error 32"));
+        let blocked = report(&folder);
+        let artifact = &blocked["components"][0];
+        assert!(artifact["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "oyzu-cbom:unread-path" && p["value"] == "folder/app.iso"));
+        assert!(artifact["components"].is_null());
+    }
+
+    let single = report(&file);
+    let hash = |bytes: &[u8]| {
+        serde_json::json!([{
+            "alg": "SHA-256", "content": digest(bytes)
+        }])
+    };
+    assert_eq!(single["components"][0]["hashes"], hash(source));
+    assert!(single["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "SHA-256" && c["type"] == "cryptographic-asset"));
+    let tree = report(&folder);
+    let image = &tree["components"][0]["components"][0];
+    assert_eq!(image["name"], "folder/app.iso");
+    assert_eq!(image["hashes"], hash(&iso));
+    assert!(image.to_string().contains("Planted.dll"));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
