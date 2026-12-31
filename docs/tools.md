@@ -20,14 +20,21 @@ steps:
 ```
 
 It needs nothing else: it fetches the one program for the system it runs on and compares
-it with the digest in `action/release.txt`, which is a part of the action itself. A job
-that names the action by its commit gets the very same program each time. With `program` it
+it with the digest in `action/release.txt`, which is a part of the action itself. If GitHub
+returns 404 before publication, the action logs both versions and tries the release
+pinned in `action/previous.txt` once. Either download must match its own digest. With `program` it
 takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
 does.
 
+Set `rules: broken-today` or give the action the path to [a rules file](rules.md).
+It uploads the CBOM and SARIF as workflow artifacts, uploads SARIF to code scanning
+when requested, then returns the rules exit code. Use an action release that supports
+the `rules` input or supply a program built with this feature.
+
 What GitHub's code scanning wants of SARIF, and gets:
 
-- Each result has the level `note`. SARIF has a kind for what only informs, but its level
+- A finding has level `note`, or `error` when it breaks a rule the caller gave the scan.
+  SARIF has a kind for what only informs, but its level
   is `none`, which isn't one of those that GitHub knows.
 - Each has a line. Where none is known, as in most programs, it is 1 and the result has
   the property `line` with the value `unknown`.

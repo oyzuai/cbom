@@ -491,7 +491,11 @@ fn report(
     function: Option<&'static str>,
     place: Occurrence,
 ) {
-    // A digest in a signature only digests.
+    let algorithm = if matches!(function, Some("sign" | "verify")) {
+        algorithm.for_signature()
+    } else {
+        algorithm
+    };
     let own = algorithm.only_function();
     into.found(algorithm, own.or(function), place);
 }
@@ -1478,7 +1482,13 @@ impl Reader<'_, '_> {
                 }
             }
             Ask::Hidden => self.into.missed(self.path, HIDDEN),
-            Ask::Compiled => self.into.missed(self.path, COMPILED),
+            Ask::Compiled => {
+                if self.program.language == Language::Php && found.name.eq_ignore_ascii_case("cdef")
+                {
+                    self.php_openssl(found);
+                }
+                self.into.missed(self.path, COMPILED)
+            }
             Ask::CompiledByName => {
                 if table::is_compiled(&found.name) {
                     self.into.missed(self.path, COMPILED);
@@ -1533,6 +1543,61 @@ impl Reader<'_, '_> {
                 }
             }
         }
+    }
+
+    fn php_openssl(&mut self, found: &Use) {
+        // Only an immediate FFI::cdef(..., "libcrypto.so.3")->EVP_*_fetch(...)
+        // identifies both the provider and the operation in this expression.
+        let program = &self.program;
+        let Some(&(library, end)) = found.arguments.get(1) else {
+            return;
+        };
+        if program.next(library) != end
+            || !matches!(
+                program.fixed(library),
+                Some(
+                    "libcrypto.so.3" | "libcrypto.so" | "libcrypto.3.dylib" | "libcrypto-3-x64.dll"
+                )
+            )
+        {
+            return;
+        }
+        let open = found.last + 1;
+        if !program.is_open(open, b"(") {
+            return;
+        }
+        let arrow = program.next(open);
+        if program.text(arrow) != b"->" || !program.is_open(arrow + 2, b"(") {
+            return;
+        }
+        let api = match program.text(arrow + 1) {
+            b"EVP_KEM_fetch" => "EVP_KEM_fetch",
+            b"EVP_SIGNATURE_fetch" => "EVP_SIGNATURE_fetch",
+            b"EVP_KEYMGMT_fetch" => "EVP_KEYMGMT_fetch",
+            b"EVP_PKEY_CTX_new_from_name" => "EVP_PKEY_CTX_new_from_name",
+            _ => return,
+        };
+        let args = program.parts(arrow + 3, program.pair(arrow + 2));
+        let Some(&(at, end)) = args.get(1) else {
+            return;
+        };
+        if program.next(at) != end {
+            return;
+        }
+        let Some(name) = program.fixed(at).filter(|name| name.len() <= 48) else {
+            return;
+        };
+        let Some(algorithm) = super::algorithms::newer_name(name) else {
+            return;
+        };
+        if !matches!(algorithm.family, Some("ML-KEM" | "ML-DSA" | "SLH-DSA"))
+            || api == "EVP_KEM_fetch" && algorithm.family != Some("ML-KEM")
+            || api == "EVP_SIGNATURE_fetch" && algorithm.family == Some("ML-KEM")
+        {
+            return;
+        }
+        let place = self.place(arrow + 1, api.to_owned());
+        self.into.found(algorithm, None, place);
     }
 
     /// A program that is run, by its whole command or by its words.
@@ -1836,12 +1901,12 @@ impl Reader<'_, '_> {
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let position = |index, key| {
+        let position = |index: usize, key| {
             found
                 .arguments
                 .get(index + skip)
                 .copied()
-                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .filter(|&(from, _)| self.program.text(from + 1_u32) != b":")
                 .or_else(|| self.argument(Given::Key(key), found, skip))
         };
         let range = match given {

@@ -173,7 +173,10 @@ pub(super) fn token(name: &str) -> Meaning {
     }
     for (start, signature) in [("RS", "RSASSA-PKCS1"), ("PS", "RSASSA-PSS")] {
         if let Some(bits) = bits(start) {
-            return Some(vec![named(signature)?, hash(&format!("SHA{bits}"))?]);
+            return Some(vec![
+                named(signature)?.for_signature(),
+                hash(&format!("SHA{bits}"))?.for_signature(),
+            ]);
         }
     }
     if let Some(bits) = bits("ES") {
@@ -183,13 +186,16 @@ pub(super) fn token(name: &str) -> Meaning {
             &format!("P-{bits}")
         };
         return Some(vec![
-            named("ECDSA")?.with(curve(on)),
-            hash(&format!("SHA{bits}"))?,
+            named("ECDSA")?.with(curve(on)).for_signature(),
+            hash(&format!("SHA{bits}"))?.for_signature(),
         ]);
     }
     let sized = |name: &str, bits: i32| Some(vec![named(name)?.with(size(bits))]);
     match &*upper {
-        "ES256K" => Some(vec![named("ECDSA-secp256k1")?, named("SHA-256")?]),
+        "ES256K" => Some(vec![
+            named("ECDSA-secp256k1")?.for_signature(),
+            named("SHA-256")?.for_signature(),
+        ]),
         "EDDSA" => one("EdDSA"),
         "ED25519" => one("Ed25519"),
         "NONE" => Some(Vec::new()),
@@ -229,6 +235,9 @@ pub(super) fn password(name: &str) -> Meaning {
 /// The kind of a key: `RSA`, `ED25519`.
 pub(super) fn key(name: &str) -> Meaning {
     let upper = last(name).to_ascii_uppercase();
+    if upper.starts_with("SLH-DSA-") {
+        return Some(vec![crate::crypto::algorithms::newer_name(&upper)?]);
+    }
     let known = match &*upper {
         "RSA" => "RSA",
         "RSA-PSS" | "RSASSA-PSS" => "RSASSA-PSS",

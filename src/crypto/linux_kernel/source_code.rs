@@ -1,11 +1,16 @@
 //! Source evidence for Linux socket addresses.
 
 use super::{checksum, class, CHOSEN, FAMILY};
-use crate::crypto::dotnet::{basic, pages, DotnetSource};
-use crate::crypto::{name, Cryptography, File, MORE_PLACES};
+use crate::crypto::{
+    dotnet::{basic, pages, starts_xml, xml_literal, DotnetSource},
+    name, Cryptography, File, MORE_PLACES,
+};
 use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
-use std::{cell::Cell, collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::LazyLock,
+};
 
 /// As many as any of the readers of source takes.
 const MAX_TOKENS: usize = 12_000_000;
@@ -95,77 +100,105 @@ pub(in crate::crypto) fn look<'a>(
 }
 
 pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    if !interested(file.bytes) {
+    let file_name = file.name().to_ascii_lowercase();
+    let file_name = file_name.trim_end_matches(".gz").trim_end_matches(".zst");
+    let extension = file_name
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension);
+    let conditional_text = extension == "cs"
+        && file.bytes.contains(&b'#')
+        && (crate::contains(file.bytes, b"\"\"\"") || crate::contains(file.bytes, b"@\""));
+    if !conditional_text && !interested(file.bytes) {
         return Ok(());
     }
     let text = String::from_utf8_lossy(file.bytes);
     file.budget.spend(text.len()).ok_or(SPENT)?;
-    let name = file.name().to_ascii_lowercase();
-    let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let source = DotnetSource::of(name);
-    let text = if source.is_some() || matches!(extension, "vbs" | "bas") {
-        text.trim_start_matches('\u{feff}')
-    } else {
-        text.as_ref()
-    };
-    let read = match source {
+    let text = text.trim_start_matches('\u{feff}');
+    let complete = match DotnetSource::of(file_name) {
         Some(page @ (DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor)) => {
             pages::kernel(into, file, text, page)?
         }
         Some(DotnetSource::Csharp) => pages::kernel_csharp(into, file, [text])?,
         Some(DotnetSource::OtherPage) => false,
-        _ => look_text(into, file, [text], Some(extension))?,
+        _ => scan_raw(
+            into,
+            file,
+            text,
+            Some(extension),
+            &mut TextReadings::default(),
+        )?,
     };
-    if !read {
+    if complete {
+        return Ok(());
+    }
+    into.missed(
+        file.path,
+        "has .NET source whose code boundaries could not be read",
+    );
+    // Recover from an uncertain page boundary by reading possible C# arms
+    // and looking once without treating comments or quotes as delimiters.
+    file.budget.spend(text.len()).ok_or(SPENT)?;
+    scan_raw(into, file, text, None, &mut TextReadings::default())?;
+    file.budget.spend(text.len()).ok_or(SPENT)?;
+    let mut readings = TextReadings::default();
+    let result = (|| {
+        loop {
+            scan_raw(into, file, text, Some("cs"), &mut readings)?;
+            if readings.pending.is_empty() || into.kernel_sources.contains(&name(file.path)) {
+                break;
+            }
+            readings.path = readings.pending.pop_front().unwrap_or_default();
+            readings.at = 0;
+            file.budget.spend(text.len()).ok_or(SPENT)?;
+        }
+        Ok(())
+    })();
+    if readings.uncertain {
         into.missed(
             file.path,
-            "has .NET source whose code boundaries could not be read",
+            "has conditional C# text that could not be read completely",
         );
-        for extension in [Some("cs"), None] {
-            file.budget.spend(text.len()).ok_or(SPENT)?;
-            look_text(into, file, [text], extension)?;
-        }
     }
-    Ok(())
+    result
 }
 
-pub(in crate::crypto) fn look_text<'a>(
+pub(in crate::crypto) fn basic_pieces<'a>(
     into: &mut Cryptography,
     file: &File,
     pieces: impl IntoIterator<Item = &'a str>,
-    extension: Option<&str>,
 ) -> Result<bool, &'static str> {
-    let status = Cell::new(Ok(true));
-    let tokens = pieces.into_iter().enumerate().flat_map(|(index, piece)| {
-        (index != 0).then_some(End).into_iter().chain(text_tokens(
-            piece,
-            extension,
-            file.budget,
-            &status,
-        ))
-    });
-    look(into, file, tokens, 0)?;
-    status.into_inner()
+    let mut text = String::new();
+    for piece in pieces {
+        file.budget.spend(piece.len() + 1).ok_or(SPENT)?;
+        text.push_str(piece);
+        text.push('\n');
+    }
+    scan_raw(into, file, &text, Some("vb"), &mut TextReadings::default())
 }
 
-fn text_tokens<'a, 'b>(
-    text: &'a str,
+fn scan_raw(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
     extension: Option<&str>,
-    budget: &'b Budget,
-    status: &'b Cell<Result<bool, &'static str>>,
-) -> impl Iterator<Item = Token<'a>> + 'b
-where
-    'a: 'b,
-{
+    readings: &mut TextReadings,
+) -> Result<bool, &'static str> {
     let unmasked = extension.is_none();
     let extension = extension.unwrap_or_default();
+    let mut complete = true;
     let rust = extension == "rs";
-    let visual_basic = matches!(extension, "vb" | "vbs" | "bas");
-    let shell = matches!(
-        extension,
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
-    ) || !unmasked && !visual_basic && text.starts_with("#!");
+    let csharp = extension == "cs";
+    let lines = match extension {
+        "cs" => LineEnds::Csharp,
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => LineEnds::JavaScript,
+        _ => LineEnds::Ascii,
+    };
+    let basic = matches!(extension, "vb" | "vbs" | "bas");
+    let shell =
+        matches!(
+            extension,
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
+        ) || !unmasked && !basic && matches!(lines, LineEnds::Ascii) && text.starts_with("#!");
     let sql = extension == "sql";
     // In these a quote closes on its own line. In the others a text can go on.
     let one_line = matches!(
@@ -198,74 +231,176 @@ where
             | "py"
             | "lua"
     );
-    let mut rest = text;
-    std::iter::from_fn(move || loop {
-        if status.get() != Ok(true) {
-            return None;
-        }
+    let mut spent = false;
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if matches!(lines, LineEnds::JavaScript) && rest.starts_with("#!") {
+        rest = &rest[lines.offset(rest.as_bytes())..];
+    }
+    let mut line_start = true;
+    let mut starts_value = false;
+    let mut conditional: Vec<Conditional> = Vec::new();
+    let mut symbols = HashMap::new();
+    let tokens = std::iter::from_fn(|| loop {
         let bytes = rest.as_bytes();
         let byte = *bytes.first()?;
-        if matches!(byte, b'\n' | b'\r') {
-            rest = &rest[1..];
+        let line = lines.width(bytes);
+        if line != 0 {
+            rest = &rest[line..];
+            line_start = true;
             return Some(End);
         }
         if byte.is_ascii_whitespace() {
             rest = &rest[1..];
             continue;
         }
-        if !unmasked && !visual_basic {
-            if let Some(after) = rest
-                .strip_prefix("\\\r\n")
-                .or_else(|| rest.strip_prefix("\\\n"))
-            {
-                rest = after;
+        if csharp {
+            let space = csharp_space(bytes);
+            if space != 0 {
+                rest = &rest[space..];
                 continue;
             }
         }
-        if !unmasked
-            && (rest.starts_with("//") && !shell && !visual_basic
-                || rest.starts_with("--") && sql
-                || byte == b'#' && shell
-                || visual_basic && rest.starts_with(basic::APOSTROPHES))
+        if let Some(after) = rest
+            .strip_prefix("\\\r\n")
+            .or_else(|| rest.strip_prefix("\\\n"))
+            .filter(|_| !basic && !unmasked)
         {
-            rest = end_of_line(rest);
+            rest = after;
+            line_start = true;
             continue;
         }
-        if let Some(body) = rest
-            .strip_prefix("/*")
-            .filter(|_| !unmasked && !shell && !visual_basic)
-        {
-            rest = after_comment(body, rust);
-            continue;
-        }
-        if !unmasked && !visual_basic {
-            if let Some(after) = raw_text(rest, rust) {
-                rest = after;
-                return Some(Other);
+        if csharp && line_start {
+            if let Some((directive, tail)) = csharp_directive(rest) {
+                let after = lines.offset(tail.as_bytes());
+                match directive {
+                    "if" => {
+                        let parent = conditional.last().map_or(Some(true), |arm| arm.active);
+                        let mut arm = Conditional {
+                            active: None,
+                            remaining: parent,
+                        };
+                        arm.choose(csharp_condition(&tail[..after], &symbols));
+                        conditional.push(arm);
+                    }
+                    "else" | "elif" => {
+                        if let Some(arm) = conditional.last_mut() {
+                            arm.choose(if directive == "else" {
+                                Some(true)
+                            } else {
+                                csharp_condition(&tail[..after], &symbols)
+                            });
+                        }
+                    }
+                    "endif" => {
+                        conditional.pop();
+                    }
+                    "define" | "undef" => {
+                        let symbol = csharp_argument(&tail[..after]);
+                        if symbol.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                            && symbol.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        {
+                            match conditional.last().map_or(Some(true), |arm| arm.active) {
+                                Some(true) => {
+                                    symbols.insert(symbol, directive == "define");
+                                }
+                                Some(false) => {}
+                                None => {
+                                    symbols.remove(symbol);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                rest = &tail[after..];
+                continue;
+            }
+            if conditional
+                .last()
+                .is_some_and(|arm| arm.active == Some(false))
+            {
+                rest = &rest[lines.offset(bytes)..];
+                continue;
             }
         }
-        if visual_basic && rest.starts_with(basic::QUOTES) {
+        line_start = false;
+        if rest.starts_with("//") && !shell && !basic && !unmasked
+            || rest.starts_with("--") && sql
+            || byte == b'#' && shell
+            || basic && rest.starts_with(basic::APOSTROPHES)
+        {
+            rest = &rest[lines.offset(bytes)..];
+            continue;
+        }
+        if rest.starts_with("/*") && !shell && !basic && !unmasked {
+            rest = after_comment(&rest[2..], rust);
+            continue;
+        }
+        if starts_value
+            && byte == b'_'
+            && extension == "vb"
+            && text[..text.len() - rest.len()].ends_with(char::is_whitespace)
+        {
+            let after = rest[1..].trim_start_matches([' ', '\t']);
+            if lines.width(after.as_bytes()) != 0 || after.starts_with('\'') {
+                rest = &after[lines.offset(after.as_bytes())..];
+                continue;
+            }
+        }
+        if std::mem::take(&mut starts_value) && extension == "vb" && starts_xml(rest) {
+            let head = &rest[..rest.floor_char_boundary(64 << 10)];
+            match xml_literal(head, file.budget) {
+                Ok(Some(length)) => {
+                    rest = &rest[length..];
+                    return Some(Other);
+                }
+                Ok(None) => spent = file.budget.spend(head.len()).is_none(),
+                Err(_) => spent = true,
+            }
+            if spent {
+                return None;
+            }
+        }
+        if basic && rest.starts_with(basic::QUOTES) {
             let Some((body, after)) = basic::quoted(rest) else {
-                status.set(Ok(false));
+                complete = false;
                 return None;
             };
             rest = after;
             return Some(Text(body));
         }
+        if let Some(after) = raw_text(rest, rust).filter(|_| !basic && !unmasked) {
+            rest = after;
+            return Some(Other);
+        }
+        if csharp {
+            let may_vary = conditional.last().is_some_and(|arm| arm.active.is_none());
+            match csharp_text(rest, may_vary.then_some(&mut *readings)) {
+                Ok(Some((body, after))) => {
+                    rest = after;
+                    return Some(Text(body));
+                }
+                Err((opening, looked)) => {
+                    spent = file.budget.spend(looked).is_none();
+                    rest = if spent { "" } else { &rest[opening..] };
+                    return Some(Other);
+                }
+                Ok(None) => {}
+            }
+        }
         if byte == b'\'' && rust && rust_lifetime(bytes) {
             rest = &rest[1..];
             continue;
         }
-        if !unmasked && !visual_basic && matches!(byte, b'\'' | b'"' | 96) {
+        if !basic && !unmasked && matches!(byte, b'\'' | b'"' | 96) {
             let start = if bytes.starts_with(&[byte; 3]) { 3 } else { 1 };
             let ends = one_line && start == 1 && byte != 96;
-            let end = match closing_quote(&bytes[start..], byte, start, ends) {
+            let end = match closing_quote(&bytes[start..], byte, start, ends, csharp) {
                 Ok(end) => end,
                 Err(looked) => {
-                    if budget.spend(looked).is_none() {
-                        status.set(Err(SPENT));
-                    }
-                    rest = &rest[start..];
+                    // It opens nothing, as in `#error can't` or an unfinished file.
+                    spent = file.budget.spend(looked).is_none();
+                    rest = if spent { "" } else { &rest[start..] };
                     return Some(Other);
                 }
             };
@@ -273,17 +408,24 @@ where
             rest = &rest[start + end + start..];
             return Some(token);
         }
-        let word = |byte: &u8| {
-            byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'$') || *byte >= 128
+        let word_len = |bytes: &[u8]| {
+            (0..bytes.len())
+                .find(|&at| {
+                    let byte = bytes[at];
+                    !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 128)
+                        || byte >= 128
+                            && (lines.width(&bytes[at..]) != 0
+                                || csharp && csharp_space(&bytes[at..]) != 0)
+                })
+                .unwrap_or(bytes.len())
         };
-        let char_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-        let end = if visual_basic || unmasked {
-            rest.find(|c| !char_word(c)).unwrap_or(rest.len())
+        let mut end = if basic || unmasked {
+            rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
+                .unwrap_or(rest.len())
         } else {
-            bytes.iter().take_while(|b| word(b)).count()
+            word_len(bytes)
         };
         if end != 0 {
-            let mut end = end;
             // `10'000` in C++
             while one_line
                 && byte.is_ascii_digit()
@@ -291,20 +433,21 @@ where
                 && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)
             {
                 end += 1;
-                end += bytes[end..].iter().take_while(|b| word(b)).count();
+                end += word_len(&bytes[end..]);
             }
             let (known, after) = rest.split_at(end);
-            if visual_basic
+            if basic
                 && known.eq_ignore_ascii_case("rem")
                 && (after.is_empty() || after.starts_with(char::is_whitespace))
                 && !text[..text.len() - rest.len()]
                     .trim_ascii_end()
                     .ends_with('.')
             {
-                rest = end_of_line(after);
+                rest = &after[lines.offset(after.as_bytes())..];
                 continue;
             }
             rest = after;
+            starts_value = extension == "vb" && known.eq_ignore_ascii_case("return");
             return Some(if byte.is_ascii_digit() {
                 number(known)
             } else {
@@ -313,27 +456,214 @@ where
         }
         let end = match bytes {
             [b':' | b'=' | b'!' | b'<' | b'>', b'=', ..] | [b'=', b'>', ..] | [b':', b':', ..] => 2,
-            _ if visual_basic || unmasked => rest.chars().next()?.len_utf8(),
-            _ => 1,
+            _ => rest.chars().next()?.len_utf8(),
         };
         let (known, after) = rest.split_at(end);
         rest = after;
+        starts_value = extension == "vb" && matches!(known, "=" | "(" | ",");
         return Some(Sign(known));
-    })
+    });
+    look(into, file, tokens, 0)?;
+    if spent {
+        return Err(SPENT);
+    }
+    Ok(complete)
 }
 
-fn end_of_line(text: &str) -> &str {
-    text.find(['\n', '\r']).map_or("", |end| &text[end..])
+#[derive(Clone, Copy)]
+pub(in crate::crypto) enum LineEnds {
+    Ascii,
+    JavaScript,
+    Csharp,
+}
+
+impl LineEnds {
+    pub(in crate::crypto) fn width(self, rest: &[u8]) -> usize {
+        match rest {
+            [b'\r', b'\n', ..] => 2,
+            [b'\n' | b'\r', ..] => 1,
+            [0xc2, 0x85, ..] if matches!(self, Self::Csharp) => 2,
+            [0xe2, 0x80, 0xa8 | 0xa9, ..] if !matches!(self, Self::Ascii) => 3,
+            _ => 0,
+        }
+    }
+
+    pub(in crate::crypto) fn offset(self, bytes: &[u8]) -> usize {
+        (0..bytes.len())
+            .find(|&at| self.width(&bytes[at..]) != 0)
+            .unwrap_or(bytes.len())
+    }
+}
+
+pub(in crate::crypto) fn csharp_space(rest: &[u8]) -> usize {
+    match rest {
+        [b' ' | b'\t' | 0x0b | 0x0c, ..] => 1,
+        [0xc2, 0xa0, ..] => 2,
+        [0xe1, 0x9a, 0x80, ..]
+        | [0xe2, 0x80, 0x80..=0x8a | 0xaf, ..]
+        | [0xe2, 0x81, 0x9f, ..]
+        | [0xe3, 0x80, 0x80, ..] => 3,
+        _ => 0,
+    }
+}
+
+pub(in crate::crypto) fn csharp_trim(mut text: &str) -> &str {
+    loop {
+        let space = csharp_space(text.as_bytes());
+        if space == 0 {
+            return text;
+        }
+        text = &text[space..];
+    }
+}
+
+fn csharp_directive(line: &str) -> Option<(&str, &str)> {
+    let text = csharp_trim(csharp_trim(line).strip_prefix('#')?);
+    let end = text.find(|c: char| !c.is_alphanumeric() && c != '_');
+    Some(text.split_at(end.unwrap_or(text.len())))
+}
+
+struct Conditional {
+    active: Option<bool>,
+    remaining: Option<bool>,
+}
+
+impl Conditional {
+    fn choose(&mut self, condition: Option<bool>) {
+        fn both(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+            match (left, right) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), other) | (other, Some(true)) => other,
+                _ => None,
+            }
+        }
+        self.active = both(self.remaining, condition);
+        self.remaining = both(self.remaining, condition.map(|value| !value));
+    }
+}
+
+fn csharp_argument(tail: &str) -> &str {
+    tail.split_once("//").map_or(tail, |(code, _)| code).trim()
+}
+
+fn csharp_condition(tail: &str, symbols: &HashMap<&str, bool>) -> Option<bool> {
+    let mut condition = csharp_argument(tail);
+    let mut negated = false;
+    loop {
+        if let Some(inner) = condition.strip_prefix('!') {
+            negated = !negated;
+            condition = inner.trim_start();
+        } else if let Some(inner) = condition
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            condition = inner.trim();
+        } else {
+            break;
+        }
+    }
+    let value = match condition {
+        "true" => true,
+        "false" => false,
+        _ => *symbols.get(condition)?,
+    };
+    Some(value != negated)
+}
+
+#[derive(Default)]
+struct TextReadings {
+    path: Vec<bool>,
+    pending: VecDeque<Vec<bool>>,
+    at: usize,
+    alternatives: usize,
+    uncertain: bool,
+}
+
+impl TextReadings {
+    fn as_text(&mut self) -> bool {
+        self.uncertain = true;
+        let at = self.at;
+        self.at += 1;
+        if let Some(&choice) = self.path.get(at) {
+            return choice;
+        }
+        if self.alternatives < 3 {
+            let mut other = self.path.clone();
+            other.resize(at, true);
+            other.push(false);
+            self.pending.push_back(other);
+            self.alternatives += 1;
+        }
+        true
+    }
+}
+
+fn csharp_text<'a>(
+    rest: &'a str,
+    mut readings: Option<&mut TextReadings>,
+) -> Result<Option<(&'a str, &'a str)>, (usize, usize)> {
+    let verbatim = rest.starts_with("@\"");
+    let opening = if verbatim {
+        2
+    } else {
+        let quotes = rest.bytes().take_while(|&byte| byte == b'"').count();
+        if quotes < 3 {
+            return Ok(None);
+        }
+        quotes
+    };
+    let text = &rest[opening..];
+    let mut at = 0;
+    while let Some(&byte) = text.as_bytes().get(at) {
+        let line = LineEnds::Csharp.width(&text.as_bytes()[at..]);
+        if line != 0 {
+            at += line;
+            if readings.is_some()
+                && matches!(
+                    csharp_directive(&text[at..]),
+                    Some(("else" | "elif" | "endif", _))
+                )
+                && readings.take().is_some_and(|choices| !choices.as_text())
+            {
+                return Err((opening, at));
+            }
+        } else if byte != b'"' {
+            at += 1;
+        } else if verbatim {
+            if text.as_bytes().get(at + 1) != Some(&b'"') {
+                return Ok(Some((&text[..at], &text[at + 1..])));
+            }
+            at += 2;
+        } else {
+            let quotes = text[at..].bytes().take_while(|&byte| byte == b'"').count();
+            if quotes >= opening {
+                return Ok(Some((text[..at].trim(), &text[at + quotes..])));
+            }
+            at += quotes;
+        }
+    }
+    Err((opening, text.len()))
 }
 
 /// Where the text ends, or how far it was looked for.
-fn closing_quote(bytes: &[u8], quote: u8, width: usize, one_line: bool) -> Result<usize, usize> {
+fn closing_quote(
+    bytes: &[u8],
+    quote: u8,
+    width: usize,
+    one_line: bool,
+    csharp: bool,
+) -> Result<usize, usize> {
+    let lines = if csharp {
+        LineEnds::Csharp
+    } else {
+        LineEnds::Ascii
+    };
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         if byte == quote && bytes[at..].starts_with(&[quote; 3][..width]) {
             return Ok(at);
         }
-        if one_line && matches!(byte, b'\n' | b'\r') {
+        if one_line && lines.width(&bytes[at..]) != 0 {
             return Err(at);
         }
         at += match &bytes[at..] {

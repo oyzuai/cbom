@@ -5,13 +5,15 @@ pub(crate) mod security_levels;
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
-pub(super) struct Algorithm {
+pub(crate) struct Algorithm {
     pub name: &'static str,
     /// `None` for a protocol or a generator outside cryptography.
     pub primitive: Option<&'static str>,
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_signature: bool,
 }
 
 impl<'de> serde::Deserialize<'de> for Algorithm {
@@ -24,6 +26,8 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: Option<Label>,
             parameter: Option<Label>,
             mode: Option<Label>,
+            #[serde(default)]
+            in_signature: bool,
         }
         let Saved {
             name,
@@ -31,6 +35,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family,
             parameter,
             mode,
+            in_signature,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
             name: name.0,
@@ -38,6 +43,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: family.map(|one| one.0),
             parameter: parameter.map(|one| one.0),
             mode: mode.map(|one| one.0),
+            in_signature,
         })
     }
 }
@@ -55,6 +61,7 @@ impl Algorithm {
             family,
             parameter,
             mode: None,
+            in_signature: false,
         }
     }
 
@@ -141,6 +148,21 @@ impl Algorithm {
     pub(super) fn is_generator(self) -> bool {
         matches!(self, MT19937 | MATH_RANDOM)
     }
+
+    /// The caller or signature name identifies how this algorithm is used.
+    pub(super) fn for_signature(self) -> Self {
+        Self {
+            in_signature: true,
+            ..self
+        }
+    }
+
+    pub(super) fn without_use(self) -> Self {
+        Self {
+            in_signature: false,
+            ..self
+        }
+    }
 }
 
 pub(super) const MT19937: Algorithm = Algorithm {
@@ -149,6 +171,7 @@ pub(super) const MT19937: Algorithm = Algorithm {
     family: None,
     parameter: None,
     mode: None,
+    in_signature: false,
 };
 
 pub(super) const MATH_RANDOM: Algorithm = Algorithm {
@@ -295,6 +318,8 @@ const ALGORITHMS: &[Row] = &[
     ("AES-ECB", "block-cipher", Some("AES"), None),
     ("AES-EAX", "ae", Some("AES"), None),
     ("AES-GCM", "ae", Some("AES"), None),
+    ("AEGIS-128L", "ae", Some("AEGIS"), Some("128L")),
+    ("AEGIS-256", "ae", Some("AEGIS"), Some("256")),
     ("AES-GCM-SIV", "ae", Some("AES"), None),
     ("AES-KW", "key-wrap", Some("AES"), None),
     ("AES-OCB", "ae", Some("AES"), None),
@@ -305,6 +330,7 @@ const ALGORITHMS: &[Row] = &[
     ("ANSI X9.63 KDF", "kdf", None, None),
     ("ARIA", "block-cipher", Some("ARIA"), None),
     ("Argon2", "kdf", Some("Argon2"), None),
+    ("Argon2id", "kdf", Some("Argon2"), None),
     // Which of them can't always be told.
     ("BLAKE2", "hash", Some("BLAKE2"), None),
     ("BLAKE2b", "hash", Some("BLAKE2"), None),
@@ -312,6 +338,7 @@ const ALGORITHMS: &[Row] = &[
     ("BLAKE2b-256", "hash", Some("BLAKE2"), Some("256")),
     ("BLAKE2b-384", "hash", Some("BLAKE2"), Some("384")),
     ("BLAKE2b-512", "hash", Some("BLAKE2"), Some("512")),
+    ("BLAKE2b-MAC", "mac", Some("BLAKE2"), None),
     ("BLAKE2s", "hash", Some("BLAKE2"), None),
     ("BLAKE2s-128", "hash", Some("BLAKE2"), Some("128")),
     ("BLAKE2s-160", "hash", Some("BLAKE2"), Some("160")),
@@ -347,12 +374,19 @@ const ALGORITHMS: &[Row] = &[
         Some("secp256k1"),
     ),
     ("Ed25519", "signature", Some("EdDSA"), Some("Ed25519")),
+    ("Ed25519ph", "signature", Some("EdDSA"), Some("Ed25519ph")),
     ("Ed448", "signature", Some("EdDSA"), Some("Ed448")),
     ("EdDSA", "signature", Some("EdDSA"), None),
     ("ElGamal", "pke", Some("ElGamal"), None),
     // Of OpenSSL, which CycloneDX has no family for.
     ("EVP_BytesToKey", "kdf", None, None),
+    ("GOST R 34.10-2001", "signature", None, None),
+    ("GOST R 34.10-2012", "signature", None, None),
+    ("GOST R 34.11-94", "hash", None, None),
+    ("GOST R 34.11-2012-256", "hash", None, None),
     ("HKDF", "kdf", Some("HKDF"), None),
+    ("HKDF-SHA-256", "kdf", Some("HKDF"), Some("SHA-256")),
+    ("HKDF-SHA-512", "kdf", Some("HKDF"), Some("SHA-512")),
     ("HMAC", "mac", Some("HMAC"), None),
     ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),
     ("HMAC-RIPEMD-160", "mac", Some("HMAC"), Some("RIPEMD-160")),
@@ -361,6 +395,18 @@ const ALGORITHMS: &[Row] = &[
     ("HMAC-SHA-256", "mac", Some("HMAC"), Some("SHA-256")),
     ("HMAC-SHA-384", "mac", Some("HMAC"), Some("SHA-384")),
     ("HMAC-SHA-512", "mac", Some("HMAC"), Some("SHA-512")),
+    (
+        "HMAC-SHA-256 (truncated to 128 bits)",
+        "mac",
+        Some("HMAC"),
+        Some("truncated to 128 bits"),
+    ),
+    (
+        "HMAC-SHA-512 (truncated to 256 bits)",
+        "mac",
+        Some("HMAC"),
+        Some("truncated to 256 bits"),
+    ),
     ("HMAC-SHA3-256", "mac", Some("HMAC"), Some("SHA3-256")),
     ("HMAC-SHA3-384", "mac", Some("HMAC"), Some("SHA3-384")),
     ("HMAC-SHA3-512", "mac", Some("HMAC"), Some("SHA3-512")),
@@ -381,6 +427,9 @@ const ALGORITHMS: &[Row] = &[
     ("ML-KEM-1024", "kem", Some("ML-KEM"), Some("1024")),
     ("ML-KEM-512", "kem", Some("ML-KEM"), Some("512")),
     ("ML-KEM-768", "kem", Some("ML-KEM"), Some("768")),
+    ("MTL-ML-DSA-44", "signature", None, None),
+    // Opportunistic Wireless Encryption, RFC 8110 section 4.
+    ("OWE", "key-agree", None, None),
     ("PBES1", "other", Some("PBES1"), None),
     ("PBES2", "other", Some("PBES2"), None),
     ("PBKDF1", "kdf", Some("PBKDF1"), None),
@@ -399,6 +448,8 @@ const ALGORITHMS: &[Row] = &[
     ("RSAES-PKCS1", "pke", Some("RSAES-PKCS1"), None),
     ("RSASSA-PKCS1", "signature", Some("RSASSA-PKCS1"), None),
     ("RSASSA-PSS", "signature", Some("RSASSA-PSS"), None),
+    // Simultaneous Authentication of Equals, IEEE 802.11-2020 section 12.4.
+    ("SAE", "key-agree", None, None),
     ("SEED", "block-cipher", Some("SEED"), None),
     ("SHA-1", "hash", Some("SHA-1"), None),
     ("SHA-224", "hash", Some("SHA-2"), Some("224")),
@@ -407,6 +458,12 @@ const ALGORITHMS: &[Row] = &[
     ("SHA-512", "hash", Some("SHA-2"), Some("512")),
     ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
     ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    (
+        "SHA-512 (truncated to 256 bits)",
+        "hash",
+        Some("SHA-2"),
+        Some("truncated to 256 bits"),
+    ),
     ("SHA1PRNG", "drbg", None, None),
     // Which of them can't always be told.
     ("SHA-3", "hash", Some("SHA-3"), None),
@@ -431,6 +488,8 @@ const ALGORITHMS: &[Row] = &[
     // CRYSTALS-Kyber v3.02 (2021), before FIPS 203.
     ("Kyber", "kem", None, None),
     ("XSalsa20-Poly1305", "ae", Some("Salsa20"), None),
+    ("XSalsa20", "stream-cipher", Some("Salsa20"), None),
+    ("XChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("Whirlpool", "hash", Some("Whirlpool"), None),
     ("Salsa20", "stream-cipher", Some("Salsa20"), None),
     ("Streamlined NTRU Prime", "kem", None, None),
@@ -837,6 +896,21 @@ const MODES: &[(&str, &str)] = &[
     ("AES-OFB", "ofb"),
 ];
 
+/// The catalog used to validate the selectors in a rules file.
+pub(crate) fn rule_catalog() -> impl Iterator<Item = Algorithm> {
+    ALGORITHMS
+        .iter()
+        .map(|&(name, primitive, family, parameter)| Algorithm {
+            mode: mode_of(name),
+            ..Algorithm::new(name, primitive, family, parameter)
+        })
+        .chain([tls(), ssh(), MT19937, MATH_RANDOM])
+}
+
+pub(crate) fn rule_curve(name: &str) -> bool {
+    curve(name) == Some(name) || matches!(name, "X25519" | "X448" | "Ed25519" | "Ed448")
+}
+
 pub(super) fn tls() -> Algorithm {
     protocol("TLS")
 }
@@ -857,6 +931,7 @@ fn protocol(name: &'static str) -> Algorithm {
         family: None,
         parameter: None,
         mode: None,
+        in_signature: false,
     }
 }
 
@@ -864,12 +939,16 @@ fn protocol(name: &'static str) -> Algorithm {
 pub(super) fn named(name: &str) -> Option<Algorithm> {
     let (name, primitive, family, parameter) = *ALGORITHMS.iter().find(|row| row.0 == name)?;
     Some(Algorithm {
-        mode: MODES
-            .iter()
-            .find(|(of, _)| *of == name)
-            .map(|(_, mode)| *mode),
+        mode: mode_of(name),
         ..Algorithm::new(name, primitive, family, parameter)
     })
+}
+
+fn mode_of(name: &str) -> Option<&'static str> {
+    MODES
+        .iter()
+        .find(|(of, _)| *of == name)
+        .map(|(_, mode)| *mode)
 }
 
 /// Newer parameter-set names from APIs that compare names without case.

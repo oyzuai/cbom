@@ -3,7 +3,7 @@
 use super::{
     api::API,
     declare::{Using, Written},
-    source::LIBRARIES,
+    libraries,
     tokens::*,
 };
 use crate::{Budget, SPENT};
@@ -43,7 +43,7 @@ static PLATFORM: LazyLock<BTreeMap<String, &'static str>> = LazyLock::new(|| {
                 .unwrap_or(member));
         }
     }
-    for path in LIBRARIES {
+    for path in libraries::spaces() {
         for part in path.split('.') {
             add(part);
         }
@@ -235,10 +235,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
             .copied()
             .filter(|part: &Part<'_>| part.kind != Kind::Break)
             .or(continued);
-        if first == '<'
-            && text[1..].starts_with(char::is_alphabetic)
-            && previous.is_some_and(|part| part.is("(") || part.is(","))
-        {
+        if starts_xml(text) && previous.is_some_and(|part| part.is("(") || part.is(",")) {
             budget.spend(out.len() - start).ok_or(SPENT)?;
         }
         let (kind, len) = match first {
@@ -251,7 +248,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
             }
-            '<' if text[1..].starts_with(char::is_alphabetic)
+            '<' if starts_xml(text)
                 && previous.is_some_and(|part| {
                     part.is("=")
                         || part.is("return")
@@ -362,10 +359,26 @@ struct Branch {
     remaining: Option<Guard>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Configuration {
+    pub symbols: u8,
+    pub values: u8,
+    pub open: bool,
+}
+
+impl Configuration {
+    pub fn agrees(self, other: Self) -> bool {
+        (self.values ^ other.values) & (self.symbols & other.symbols) == 0
+            && !(self.open && (other.open || other.symbols != 0) || other.open && self.symbols != 0)
+    }
+}
+
 pub(super) struct Variants<'a> {
     parts: Vec<Part<'a>>,
     lines: Vec<(std::ops::Range<usize>, Guard)>,
     choices: Vec<u64>,
+    project_bits: [u64; 2],
+    project_open: bool,
     pub opaque: bool,
     pub incomplete: bool,
     pub uncertain: bool,
@@ -375,6 +388,23 @@ pub(super) struct Variants<'a> {
 impl<'a> Variants<'a> {
     pub fn len(&self) -> usize {
         self.choices.len().max(1)
+    }
+
+    pub fn configuration(&self, index: usize) -> Configuration {
+        let choice = self.choices.get(index).copied().unwrap_or(0);
+        let mut configuration = Configuration {
+            open: self.project_open,
+            ..Configuration::default()
+        };
+        for (symbol, bit) in self.project_bits.into_iter().enumerate() {
+            if bit != 0 {
+                configuration.symbols |= 1 << symbol;
+            }
+            if bit & choice != 0 {
+                configuration.values |= 1 << symbol;
+            }
+        }
+        configuration
     }
 
     pub fn select<'b>(
@@ -407,6 +437,8 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
         parts,
         lines: Vec::new(),
         choices: Vec::new(),
+        project_bits: [0; 2],
+        project_open: false,
         opaque,
         incomplete: false,
         uncertain: false,
@@ -456,24 +488,33 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
             let (condition, negated) = condition_parts(condition, budget)?;
             let closed = Guard { yes: 1, no: 1 };
             let known = condition_value(condition, &constants, negated);
-            let (mut yes, mut no) = if let Some(known) = known {
+            let (yes, no) = if let Some(known) = known {
                 if known.is_true() {
                     (Guard::default(), closed)
                 } else {
                     (closed, Guard::default())
                 }
             } else {
-                if !sdk_condition(condition, &constants) {
+                let sdk = !negated && sdk_condition(condition, &constants);
+                if !sdk {
                     result.open_line.get_or_insert(head[1].line);
                 }
-                predicate(condition, &mut predicates, &mut result.uncertain).unwrap_or_else(|| {
-                    result.incomplete = true;
-                    (closed, closed)
-                })
+                let (yes, no) =
+                    predicate(condition, negated, &mut predicates, &mut result.uncertain)
+                        .unwrap_or_else(|| {
+                            result.incomplete = true;
+                            (closed, closed)
+                        });
+                if remaining.possible() {
+                    match condition {
+                        [name] if sdk && yes.possible() => {
+                            result.project_bits[usize::from(name.is("trace"))] = yes.yes;
+                        }
+                        _ => result.project_open = true,
+                    }
+                }
+                (yes, no)
             };
-            if negated && known.is_none() {
-                std::mem::swap(&mut yes, &mut no);
-            }
             current = remaining.and(yes);
             *remaining = remaining.and(no);
             arms.push(current);
@@ -633,33 +674,49 @@ fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<Conditi
         [name] if name.is("debug") || name.is("trace") => {
             !constants.contains_key(&conditional_name(*name))
         }
-        [name, sign, value]
-            if name.is("_mytype")
-                && (sign.is("=") || sign.is("<>"))
-                && value.kind == Kind::Text =>
-        {
+        [name, ..] if project_type_test(parts).is_some() => {
             !constants.contains_key(&conditional_name(*name))
         }
         _ => false,
     }
 }
 
+fn project_type_test(parts: &[Part<'_>]) -> Option<bool> {
+    let [name, sign, value] = parts else {
+        return None;
+    };
+    if name.is("_mytype") && value.kind == Kind::Text {
+        return match sign.text {
+            "=" => Some(false),
+            "<>" => Some(true),
+            _ => None,
+        };
+    }
+    None
+}
+
 fn predicate(
     parts: &[Part<'_>],
-    predicates: &mut BTreeMap<Vec<String>, u64>,
+    negated: bool,
+    predicates: &mut BTreeMap<(bool, Vec<String>), u64>,
     uncertain: &mut bool,
 ) -> Option<(Guard, Guard)> {
     *uncertain |= parts.len() != 1 || !parts[0].named();
+    let project_type = project_type_test(parts);
     let key = parts
         .iter()
-        .map(|part| {
-            if part.named() {
+        .enumerate()
+        .map(|(at, part)| {
+            if at == 1 && project_type.is_some() {
+                "=".to_owned()
+            } else if part.named() {
                 conditional_name(*part)
             } else {
                 part.text.to_owned()
             }
         })
         .collect::<Vec<_>>();
+    let key = (negated && project_type.is_none(), key);
     let next = 1_u64.checked_shl(predicates.len() as u32);
     let bit = match predicates.get(&key) {
         Some(&bit) => bit,
@@ -671,7 +728,13 @@ fn predicate(
     };
     let yes = Guard { yes: bit, no: 0 };
     let no = Guard { yes: 0, no: bit };
-    Some((yes, no))
+    Some(
+        if project_type.is_some_and(|different| different != negated) {
+            (no, yes)
+        } else {
+            (yes, no)
+        },
+    )
 }
 
 fn without_break<'a, 'p>(line: &'a [Part<'p>]) -> &'a [Part<'p>] {
@@ -690,9 +753,19 @@ fn end_if(line: &[Part<'_>]) -> bool {
     directive(line, "end") && line.get(2).is_some_and(|part| part.is("if"))
 }
 
-fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
+pub(in crate::crypto) fn starts_xml(text: &str) -> bool {
+    text.strip_prefix('<').is_some_and(|after| {
+        after.starts_with(|c: char| c == '_' || c.is_alphabetic())
+            || after.starts_with("<%=")
+            || after
+                .strip_prefix("?xml")
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+    })
+}
+
+pub(in crate::crypto) fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
     use crate::crypto::settings::xml::{Event, Xml};
-    let mut xml = Xml::new(text);
+    let mut xml = Xml::basic(text);
     let mut open = 0_usize;
     let mut previous = text.len();
     while let Some(event) = xml.next() {
@@ -2198,14 +2271,16 @@ impl<'a> Lower<'a> {
                         if let Some(open) = last_group(target).filter(|&open| open > 0) {
                             let sizes = &target[open + 1..target.len() - 1];
                             if preserve {
-                                keeps = retained_length(sizes);
+                                keeps = preserved_bound(sizes);
                             }
-                            self.sign(b'(', line);
-                            if !self.bounds(sizes, line)? {
-                                self.gap.get_or_insert(OTHER);
+                            if keeps.is_none() {
+                                self.sign(b'(', line);
+                                if !self.bounds(sizes, line)? {
+                                    self.gap.get_or_insert(OTHER);
+                                }
+                                self.sign(b')', line);
+                                self.sign(b';', line);
                             }
-                            self.sign(b')', line);
-                            self.sign(b';', line);
                             place = &target[..open];
                         } else {
                             self.gap.get_or_insert(OTHER);
@@ -2216,9 +2291,9 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     self.expression(place, true)?;
-                    self.sign(RESIZES, line);
+                    self.sign(if preserve { PRESERVES } else { RESIZES }, line);
                     match keeps {
-                        Some(length) => self.push(What::Number(length), line),
+                        Some(bound) => self.expression(bound, true)?,
                         None => self.word(NULL, line),
                     }
                     self.sign(b';', line);
@@ -2463,7 +2538,7 @@ impl<'a> Lower<'a> {
                                     "orelse" => EITHER,
                                     "xor" => b'^',
                                     "not" => b'!',
-                                    "mod" => b'%',
+                                    "mod" => BASIC_MOD,
                                     "is" => SAME,
                                     _ => OTHER_SIGN,
                                 };
@@ -2577,7 +2652,8 @@ impl<'a> Lower<'a> {
                             b'.'
                         }
                         "&" => b'+',
-                        "\\" => b'/',
+                        "/" => FLOAT_DIV,
+                        "\\" => INT_DIV,
                         "^" => OTHER_SIGN,
                         "&=" | "+=" | "-=" => CHANGES,
                         "=" if braces.last() == Some(&Some(parens))
@@ -2808,6 +2884,7 @@ fn builtin(part: Part<'_>) -> Option<Word> {
         "byte" => Some(BYTE),
         "char" => Some(CHAR),
         "integer" => Some(INT),
+        "long" => Some(LONG_TYPE),
         "object" => Some(OBJECT),
         "string" => Some(STRING),
         _ => None,
@@ -2890,19 +2967,26 @@ fn last_group(parts: &[Part<'_>]) -> Option<usize> {
     })
 }
 
-fn retained_length(parts: &[Part<'_>]) -> Option<i64> {
-    let upper = match parts {
-        [upper] => upper,
-        [lower, to, upper] if to.is("to") && number(lower.text) == Ok(What::Number(0)) => upper,
-        _ => return None,
-    };
-    if upper.kind != Kind::Number {
+fn preserved_bound<'a, 'b>(parts: &'a [Part<'b>]) -> Option<&'a [Part<'b>]> {
+    let mut dimensions = split(parts, ",");
+    let dimension = dimensions.next()?;
+    if dimensions.next().is_some() {
         return None;
     }
-    let What::Number(value) = number(upper.text).ok()? else {
-        return None;
+    let mut limits = split(dimension, "to");
+    let first = limits.next()?;
+    let bound = match limits.next() {
+        None => first,
+        Some(upper)
+            if matches!(first, [zero] if zero.kind == Kind::Number
+                && number(zero.text) == Ok(What::Number(0)))
+                && limits.next().is_none() =>
+        {
+            upper
+        }
+        Some(_) => return None,
     };
-    value.checked_add(1).filter(|&length| length > 0)
+    (!bound.is_empty()).then_some(bound)
 }
 
 fn expression_tail(parts: &[Part<'_>]) -> usize {

@@ -3,6 +3,7 @@
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
 use super::{apple, swift, system};
+pub(super) mod parameters;
 
 /// An algorithm, and what is done with it where that is known.
 pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
@@ -29,6 +30,7 @@ pub(in crate::crypto) enum Meaning {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(in crate::crypto) enum By {
     Name,
+    Parameter(&'static str),
     /// The same, and the next argument is the curve or the size.
     NameAndMore,
     /// In letters of two bytes, as Windows has them.
@@ -56,6 +58,7 @@ impl By {
         matches!(
             self,
             Self::Nss(_)
+                | Self::Parameter(_)
                 | Self::BotanName
                 | Self::BotanCppName
                 | Self::CryptSetting
@@ -68,6 +71,7 @@ impl By {
 
 pub(in crate::crypto) const LATER: &str =
     "chooses an algorithm when it runs, or takes the one of a key, so not every one is told";
+pub(super) const GROUPS: &str = "only some explicit TLS group names are read";
 const SUITES: &str = "names the cipher suites or groups of TLS, which are not read yet";
 
 /// One row: how names begin, the algorithms, and what the functions do.
@@ -186,7 +190,6 @@ const STARTS: &[Row] = &[
     ("SHA512_256", &["SHA-512/256"], None),
     ("WHIRLPOOL", &["Whirlpool"], None),
     ("X25519", &["X25519"], None),
-    ("X25519_keypair", &["X25519"], Some("keygen")),
     // libsodium. The plain names stand for what it takes by itself.
     ("crypto_aead_aes256gcm", &["AES-GCM-256"], None),
     ("crypto_aead_chacha20poly1305", &["ChaCha20-Poly1305"], None),
@@ -200,7 +203,7 @@ const STARTS: &[Row] = &[
     ("crypto_auth_hmacsha512", &["HMAC-SHA-512"], None),
     ("crypto_box", &["X25519", "XSalsa20-Poly1305"], None),
     (
-        "crypto_box_curve25519xchacha20",
+        "crypto_box_curve25519xchacha20poly1305",
         &["X25519", "XChaCha20-Poly1305"],
         None,
     ),
@@ -211,6 +214,8 @@ const STARTS: &[Row] = &[
     ("crypto_hash", &["SHA-512"], None),
     ("crypto_hash_sha256", &["SHA-256"], None),
     ("crypto_hash_sha512", &["SHA-512"], None),
+    ("crypto_hashblocks_sha256", &["SHA-256"], None),
+    ("crypto_hashblocks_sha512", &["SHA-512"], None),
     ("crypto_kdf_blake2b", &["BLAKE2b"], None),
     ("crypto_kdf_derive", &["BLAKE2b"], None),
     ("crypto_kdf_hkdf", &["HKDF"], None),
@@ -382,7 +387,12 @@ const STARTS: &[Row] = &[
     ("nettle_cmac", &["CMAC"], None),
     ("nettle_des3", &["3DES"], None),
     ("nettle_des_", &["DES"], None),
+    ("nettle_dsa_sha1_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha1_verify", &["DSA"], Some("verify")),
+    ("nettle_dsa_sha256_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha256_verify", &["DSA"], Some("verify")),
     ("nettle_dsa_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_signature", &[], None),
     ("nettle_dsa_verify", &["DSA"], Some("verify")),
     ("nettle_ecdsa_sign", &["ECDSA"], Some("sign")),
     ("nettle_ecdsa_verify", &["ECDSA"], Some("verify")),
@@ -409,6 +419,7 @@ const STARTS: &[Row] = &[
     ("nettle_rsa_pkcs1_verify", &["RSASSA-PKCS1"], Some("verify")),
     ("nettle_rsa_pss_", &["RSASSA-PSS"], None),
     ("nettle_salsa20", &["Salsa20"], None),
+    ("nettle_salsa20r12", &["Salsa20"], None),
     ("nettle_serpent", &["Serpent"], None),
     ("nettle_sha1", &["SHA-1"], None),
     ("nettle_sha224", &["SHA-224"], None),
@@ -462,14 +473,6 @@ const STARTS: &[Row] = &[
         &["ECDSA-secp256k1"],
         Some("verify"),
     ),
-    // liboqs.
-    ("OQS_KEM_ml_kem_1024", &["ML-KEM-1024"], None),
-    ("OQS_KEM_ml_kem_512", &["ML-KEM-512"], None),
-    ("OQS_KEM_ml_kem_768", &["ML-KEM-768"], None),
-    ("OQS_KEM_ntruprime_sntrup761", &["sntrup761"], None),
-    ("OQS_SIG_ml_dsa_44", &["ML-DSA-44"], None),
-    ("OQS_SIG_ml_dsa_65", &["ML-DSA-65"], None),
-    ("OQS_SIG_ml_dsa_87", &["ML-DSA-87"], None),
 ];
 
 /// Keys by the numbers OpenSSL has for them.
@@ -642,6 +645,9 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
+    if name.starts_with("OQS_") {
+        return parameters::oqs_call(name);
+    }
     system::function(name).or_else(|| exact(name)).or_else(|| {
         // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
         if name.starts_with("CRYPTO_") && name.contains("128_") {
@@ -655,6 +661,16 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
 fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
+    if name.starts_with("X25519_") {
+        static KEYPAIR: [u8; 14] = crate::turned(b"X25519_keypair");
+        static PUBLIC: [u8; 26] = crate::turned(b"X25519_public_from_private");
+        if name.as_bytes() == crate::mark(&KEYPAIR) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, Some("keygen"))]));
+        }
+        if name.as_bytes() == crate::mark(&PUBLIC) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, None)]));
+        }
+    }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
             let all = spelled(rest.strip_prefix("aead_").unwrap_or(rest));
@@ -788,7 +804,7 @@ fn exact(name: &str) -> Option<Meaning> {
         | "NCryptEncrypt" | "NCryptDecrypt" | "NCryptVerifySignature" | "SecKeyCreateSignature"
         | "SecKeyVerifySignature" | "SecKeyCreateEncryptedData" | "SecKeyCreateDecryptedData"
         | "SecKeyCreateRandomKey" | "SecKeyGeneratePair" | "SecKeyRawSign" | "SecKeyRawVerify"
-        | "SecKeyCopyKeyExchangeResult" | "OQS_KEM_new" | "OQS_SIG_new" => Later,
+        | "SecKeyCopyKeyExchangeResult" => Later,
         "SHA1" | "SHA224" | "SHA256" | "SHA384" | "SHA512" | "MD2" | "MD4" | "MD5" => {
             Meaning::Uses(vec![(hash(name)?, None)])
         }
@@ -904,6 +920,12 @@ pub(super) fn spelled(text: &str) -> Vec<Known> {
     };
     if text.len() < 3 || text.len() > 48 || !text.is_ascii() {
         return Vec::new();
+    }
+    if text
+        .get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("SLH-DSA-"))
+    {
+        return known(super::super::algorithms::newer_name(text));
     }
     let text = text.to_ascii_lowercase().replace('_', "-");
     let text = text.strip_prefix("id-").unwrap_or(&text);
@@ -1050,34 +1072,51 @@ fn cipher(text: &str) -> Vec<Known> {
 }
 
 /// What Windows calls them.
+pub(super) const WINDOWS_NAMES: &[(&str, &str)] = &[
+    ("3DES", "3DES"),
+    ("3DES_112", "3DES"),
+    ("AES", "AES"),
+    ("AES-CMAC", "CMAC"),
+    ("AES-GMAC", "AES-GCM"),
+    ("DES", "DES"),
+    ("DESX", "DES"),
+    ("DH", "DH"),
+    ("DSA", "DSA"),
+    ("ECDH", "ECDH"),
+    ("ECDH_P256", "ECDH-P-256"),
+    ("ECDH_P384", "ECDH-P-384"),
+    ("ECDH_P521", "ECDH-P-521"),
+    ("ECDSA", "ECDSA"),
+    ("ECDSA_P256", "ECDSA-P-256"),
+    ("ECDSA_P384", "ECDSA-P-384"),
+    ("ECDSA_P521", "ECDSA-P-521"),
+    ("ML-DSA", "ML-DSA"),
+    ("ML-KEM", "ML-KEM"),
+    ("PBKDF2", "PBKDF2"),
+    ("RC2", "RC2"),
+    ("RC4", "RC4"),
+    ("RSA", "RSA"),
+    ("RSA_SIGN", "RSA"),
+    ("MD2", "MD2"),
+    ("MD4", "MD4"),
+    ("MD5", "MD5"),
+    ("SHA1", "SHA-1"),
+    ("SHA256", "SHA-256"),
+    ("SHA384", "SHA-384"),
+    ("SHA512", "SHA-512"),
+    ("SHA3-256", "SHA3-256"),
+    ("SHA3-384", "SHA3-384"),
+    ("SHA3-512", "SHA3-512"),
+];
+
 pub(super) fn windows(text: &str) -> Vec<Known> {
-    let name = match text {
-        "3DES" | "3DES_112" => "3DES",
-        "AES" => "AES",
-        "AES-CMAC" => "CMAC",
-        "AES-GMAC" => "AES-GCM",
-        "DES" | "DESX" => "DES",
-        "DH" => "DH",
-        "DSA" => "DSA",
-        "ECDH" => "ECDH",
-        "ECDH_P256" => "ECDH-P-256",
-        "ECDH_P384" => "ECDH-P-384",
-        "ECDH_P521" => "ECDH-P-521",
-        "ECDSA" => "ECDSA",
-        "ECDSA_P256" => "ECDSA-P-256",
-        "ECDSA_P384" => "ECDSA-P-384",
-        "ECDSA_P521" => "ECDSA-P-521",
-        "ML-DSA" => "ML-DSA",
-        "ML-KEM" => "ML-KEM",
-        "PBKDF2" => "PBKDF2",
-        "RC2" => "RC2",
-        "RC4" => "RC4",
-        "RSA" | "RSA_SIGN" => "RSA",
-        "MD2" | "MD4" | "MD5" | "SHA1" | "SHA256" | "SHA384" | "SHA512" | "SHA3-256"
-        | "SHA3-384" | "SHA3-512" => return hash(text).map(|h| (h, None)).into_iter().collect(),
-        _ => return Vec::new(),
-    };
-    sized(name).map(|one| (one, None)).into_iter().collect()
+    WINDOWS_NAMES
+        .iter()
+        .find(|(name, _)| *name == text)
+        .and_then(|(_, algorithm)| sized(algorithm))
+        .map(|one| (one, None))
+        .into_iter()
+        .collect()
 }
 
 /// A function of C++ as its source has it: `app::Auth::login` instead of

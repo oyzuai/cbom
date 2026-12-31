@@ -1,4 +1,4 @@
-//! Signing metadata in Chrome, Firefox and VS Code extension packages.
+//! Signing metadata in browser and editor extensions and Windows installers.
 
 use super::{
     hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
@@ -17,16 +17,13 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
         return Some(Format::Crx);
     }
     let name = file.name().to_ascii_lowercase();
-    if name.ends_with(".signature.p7s") {
+    if name.ends_with(".signature.p7s")
+        || file.path.ends_with("!/(signature)")
+        || file.path.ends_with("!/(signature)/DigitalSignature")
+    {
         return is_pkcs7(file.bytes).then_some(Format::Pkcs7);
     }
-    let (package, entry) = file.path.rsplit_once("!/")?;
-    let (folder, _) = entry.split_once('/')?;
-    let package = package.as_bytes();
-    if !package.last_chunk::<4>()?.eq_ignore_ascii_case(b".xpi")
-        || !folder.eq_ignore_ascii_case("META-INF")
-        || entry[folder.len() + 1..].contains('/')
-    {
+    if !in_xpi_metadata(file.path) {
         return None;
     }
     match name.as_str() {
@@ -40,6 +37,74 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
         }
         _ => None,
     }
+}
+
+fn in_xpi_metadata(path: &str) -> bool {
+    let Some((package, entry)) = path.rsplit_once("!/") else {
+        return false;
+    };
+    let Some((folder, name)) = entry.split_once('/') else {
+        return false;
+    };
+    package
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"))
+        && folder.eq_ignore_ascii_case("META-INF")
+        && !name.contains('/')
+}
+
+/// The manifest made for the COSE signature in a Mozilla extension.
+pub(in crate::crypto) fn is_cose_manifest(file: &File) -> bool {
+    if !file.name().eq_ignore_ascii_case("cose.manifest")
+        || file.budget.xpi_manifest.borrow().as_deref() != Some(file.path)
+    {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(file.bytes) else {
+        return false;
+    };
+    let mut lines = text.lines().peekable();
+    if lines.next() != Some("Manifest-Version: 1.0") || lines.next() != Some("") {
+        return false;
+    }
+    let digest = |line: Option<&str>, header: &str, len| {
+        line.and_then(|line| line.strip_prefix(header))
+            .and_then(|digest| digest.strip_suffix('='))
+            .is_some_and(|digest| {
+                digest.len() == len
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+            })
+    };
+    let mut entries = 0;
+    while let Some(name) = lines.next() {
+        let Some(name) = name.strip_prefix("Name: ") else {
+            return false;
+        };
+        let mut has_name = !name.trim().is_empty();
+        if name.chars().any(char::is_control) {
+            return false;
+        }
+        while let Some(part) = lines.peek().and_then(|line| line.strip_prefix(' ')) {
+            if part.chars().any(char::is_control) {
+                return false;
+            }
+            has_name |= !part.trim().is_empty();
+            lines.next();
+        }
+        if !has_name
+            || lines.next() != Some("Digest-Algorithms: SHA1 SHA256")
+            || !digest(lines.next(), "SHA1-Digest: ", 27)
+            || !digest(lines.next(), "SHA256-Digest: ", 43)
+            || lines.next() != Some("")
+        {
+            return false;
+        }
+        entries += 1;
+    }
+    entries > 0
 }
 
 pub(in crate::crypto) fn read(
@@ -62,7 +127,7 @@ pub(in crate::crypto) fn read(
 }
 
 fn signed(into: &mut Cryptography, file: &File, algorithm: Algorithm, symbol: &str) {
-    into.found(algorithm, None, place(file, symbol));
+    into.found(algorithm.for_signature(), None, place(file, symbol));
 }
 
 fn crx(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
@@ -262,7 +327,27 @@ fn one(bytes: &[u8], tag: u8) -> Option<Der<'_>> {
 fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     message(into, file, file.bytes);
     let der = plain(file.budget, file.bytes)?;
-    let mut outer = one(&der, SEQUENCE)?;
+    let mut remaining = 32;
+    signed_data(into, file, &der, Role::Main, 0, &mut remaining)
+}
+
+#[derive(Clone, Copy)]
+enum Role {
+    Main,
+    Nested,
+    Counter,
+    Timestamp,
+}
+
+fn signed_data(
+    into: &mut Cryptography,
+    file: &File,
+    der: &[u8],
+    role: Role,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
+    let mut outer = one(der, SEQUENCE)?;
     if outer.of(OID)? != SIGNED_DATA {
         return None;
     }
@@ -273,8 +358,32 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     message.of(INTEGER)?;
     let mut digests = Der(message.of(SET)?);
     let mut content = message.sequence()?;
-    content.of(OID)?;
-    if !content.0.is_empty() {
+    // SpcIndirectDataContent (1.3.6.1.4.1.311.2.1.4) has the digest
+    // of the signed file, independently of how the signer signs that digest.
+    let content_type = content.of(OID)?;
+    if matches!(role, Role::Timestamp) {
+        if content_type != b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x01\x04" {
+            return None;
+        }
+        signed(into, file, timestamp(content)?, "RFC 3161 message imprint");
+    } else if content_type == b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04" {
+        match authenticode(content) {
+            Some(hash) => signed(
+                into,
+                file,
+                hash,
+                if matches!(role, Role::Nested) {
+                    "Nested Authenticode file digest"
+                } else {
+                    "Authenticode file digest"
+                },
+            ),
+            None => into.missed(
+                file.path,
+                "has an Authenticode digest that could not be read",
+            ),
+        }
+    } else if !content.0.is_empty() {
         into.missed(
             file.path,
             "has a PKCS #7 signature with embedded content that was not read",
@@ -319,11 +428,42 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     while !signers.0.is_empty() {
         file.budget.spend(8)?;
         let signer = signers.sequence()?;
-        if pkcs7_signer(into, file, signer).is_none() {
+        if pkcs7_signer(into, file, signer, role, depth, remaining).is_none() {
             into.missed(file.path, "has a PKCS #7 signer that could not be read");
         }
     }
     Some(())
+}
+
+/// Windows uses a sequence directly. CMS can wrap it in an octet string.
+fn authenticode(content: Der<'_>) -> Option<Algorithm> {
+    let value = content.only(0xa0)?;
+    let value = Der(value).only(OCTETS).unwrap_or(value);
+    let mut indirect = one(value, SEQUENCE)?;
+    let mut data = indirect.sequence()?;
+    data.of(OID)?;
+    if !data.0.is_empty() {
+        data.item()?;
+    }
+    let info = indirect.sequence()?;
+    if !data.0.is_empty() || !indirect.0.is_empty() {
+        return None;
+    }
+    digest_info(info)
+}
+
+fn digest_info(mut info: Der<'_>) -> Option<Algorithm> {
+    let algorithm = digest(&identifier(&mut info)?)?;
+    let length = match algorithm.name {
+        "MD5" => 16,
+        "SHA-1" => 20,
+        "SHA-224" => 28,
+        "SHA-256" => 32,
+        "SHA-384" => 48,
+        "SHA-512" => 64,
+        _ => return None,
+    };
+    (info.only(OCTETS)?.len() == length).then_some(algorithm)
 }
 
 fn identifier(der: &mut Der<'_>) -> Option<String> {
@@ -342,7 +482,84 @@ fn digest(id: &str) -> Option<Algorithm> {
     })
 }
 
-fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Option<()> {
+/// RFC 5652 §11.4, RFC 3161 Appendix A and the Microsoft
+/// SPC_NESTED_SIGNATURE and szOID_RFC3161_counterSign attributes.
+fn unsigned_attributes(
+    into: &mut Cryptography,
+    file: &File,
+    mut attributes: Der<'_>,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
+    if attributes.0.is_empty() {
+        return None;
+    }
+    let mut complete = true;
+    while !attributes.0.is_empty() {
+        file.budget.spend(32)?;
+        let mut attribute = attributes.sequence()?;
+        let id = attribute.of(OID)?;
+        let mut values = Der(attribute.only(SET)?);
+        if values.0.is_empty() {
+            return None;
+        }
+        let role = match id {
+            b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x06" => Role::Counter,
+            b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01" => Role::Nested,
+            b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01"
+            | b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x0e" => Role::Timestamp,
+            _ => {
+                complete = false;
+                continue;
+            }
+        };
+        while !values.0.is_empty() {
+            if depth >= 4 || *remaining == 0 {
+                into.missed(file.path, "exceeds the PKCS #7 signature metadata limit");
+                return Some(());
+            }
+            *remaining -= 1;
+            let value = values.item()?;
+            file.budget.spend(value.whole.len())?;
+            let read = match role {
+                Role::Counter => one(value.whole, SEQUENCE).and_then(|signer| {
+                    pkcs7_signer(into, file, signer, role, depth + 1, remaining)
+                }),
+                _ => signed_data(into, file, value.whole, role, depth + 1, remaining),
+            };
+            if read.is_none() {
+                into.missed(
+                    file.path,
+                    "has a PKCS #7 nested signature that could not be read",
+                );
+            }
+        }
+    }
+    complete.then_some(())
+}
+
+fn timestamp(content: Der<'_>) -> Option<Algorithm> {
+    // RFC 3161 §2.4.2 TSTInfo. The imprint is independent of the token signer.
+    let bytes = Der(content.only(0xa0)?).only(OCTETS)?;
+    let mut info = one(bytes, SEQUENCE)?;
+    if info.of(INTEGER)? != [1] {
+        return None;
+    }
+    info.of(OID)?;
+    let imprint = info.sequence()?;
+    info.of(INTEGER)?;
+    info.of(0x18)?;
+    digest_info(imprint)
+}
+
+fn pkcs7_signer(
+    into: &mut Cryptography,
+    file: &File,
+    mut signer: Der<'_>,
+    role: Role,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
     signer.of(INTEGER)?;
     if !matches!(signer.item()?.tag, SEQUENCE | 0x80) {
         return None;
@@ -356,11 +573,13 @@ fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Op
         return None;
     }
     if signer.0.starts_with(&[0xa1]) {
-        signer.of(0xa1)?;
-        into.missed(
-            file.path,
-            "has PKCS #7 unsigned attributes that were not read",
-        );
+        let attributes = Der(signer.of(0xa1)?);
+        if unsigned_attributes(into, file, attributes, depth, remaining).is_none() {
+            into.missed(
+                file.path,
+                "has PKCS #7 unsigned attributes that were not read",
+            );
+        }
     }
     if !signer.0.is_empty() {
         return None;
@@ -371,7 +590,17 @@ fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Op
         _ => signature(&id).ok()?,
     };
     for algorithm in algorithms.into_iter().chain(hash) {
-        signed(into, file, algorithm, "PKCS #7 signer");
+        signed(
+            into,
+            file,
+            algorithm,
+            match role {
+                Role::Main => "PKCS #7 signer",
+                Role::Nested => "PKCS #7 nested signer",
+                Role::Counter => "PKCS #7 countersigner",
+                Role::Timestamp => "RFC 3161 timestamp signer",
+            },
+        );
     }
     hash.map(|_| ())
 }
@@ -401,7 +630,12 @@ mod tests {
             };
             let mut into = Cryptography::new([]);
             let result = super::read(&mut into, &file, Format::Pkcs7);
-            let said: Vec<_> = into.unread.entries.keys().cloned().collect();
+            let said: Vec<_> = into
+                .unread
+                .entries
+                .into_keys()
+                .map(|(text, _)| text)
+                .collect();
             (result, said)
         };
         let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());

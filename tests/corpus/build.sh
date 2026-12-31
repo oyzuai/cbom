@@ -17,12 +17,35 @@ set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/built
+if [[ -L "$out" ]]; then
+  printf 'Invalid corpus output directory: %s\n' "$out" >&2
+  exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-rm -rf "$out" && mkdir -p "$out"
+# build-aot.py builds these images with its own pinned toolchains.
+mkdir -p "$out"
+# newer.* are hand-written source fixtures, with no build step.
+find "$out" -mindepth 1 -maxdepth 1 \
+  ! -name 'newer.*' \
+  ! -name dotnet-aot-linux-x64-clean.zst \
+  ! -name dotnet-aot-linux-x64-planted.zst \
+  ! -name graal-aot-linux-x64-planted.zst \
+  -exec rm -rf -- {} +
+cp "$here/src/julia/digests.jl" "$out/"
+python3 -I "$here/aot-layouts.py"
 python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
+
+cp "$here/../made/pdb/Hash.fs" "$out/"
+
+# Zig 0.17.1. Keep ordinary function symbols, without embedded debug paths.
+cp "$here/src/solidity/Digests.sol" "$out/"
+cp "$here/src/zig/choices.zig" "$out/"
+zig build-exe "$out/choices.zig" -O Debug -fno-strip -femit-bin="$work/zig-full"
+strip --strip-debug "$work/zig-full" -o "$work/zig-choices"
+pack "$work/zig-choices" zig-choices
 
 # The folder of the headers alone, without those of the system beside it.
 openssl_headers() {
@@ -295,11 +318,13 @@ pack "$work/rust-joined/release/shop" rust-joined
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings
+python3 "$here/dnssec-fixtures.py"
 helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
 cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
+python3 "$here/settings-fixtures.py"
 cp "$settings/envoy/envoy.yaml" "$out"
 cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
 cp "$settings"/{dotnet/*,iis/applicationHost}.config "$out"
@@ -341,4 +366,5 @@ python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
 bash "$here/packages.sh" "$out"
 python3 -I "$here/linux-kernel.py"
+gcc -O2 -fno-pic -mcmodel=kernel -fno-asynchronous-unwind-tables -c "$here/../made/kernel-module.c" -o "$out/kernel-module.ko"
 du -sh "$out"; ls -la "$out"

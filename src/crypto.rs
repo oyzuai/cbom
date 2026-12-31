@@ -15,12 +15,17 @@ mod absorb;
 mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
+pub(crate) use algorithms::{rule_catalog, rule_curve, Algorithm as RuleAlgorithm};
 mod android;
 mod beam;
 mod checks;
+mod checksums;
+mod containers;
 mod dart;
 mod derivations;
+mod dns;
 mod dotnet;
+pub use dotnet::sidecar::Symbols;
 mod go;
 mod java;
 mod knowledge;
@@ -30,14 +35,18 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod julia;
 mod linux_kernel;
 mod native;
 mod node;
 mod plist;
 mod python;
+mod release;
 mod rust;
 mod scripts;
 mod settings;
+mod solidity;
+mod zig;
 
 use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
@@ -59,6 +68,7 @@ const MAX_CERTIFICATES: usize = 5_000;
 const MAX_REASONS: usize = 1_000;
 /// All texts of the artifact that are kept, in bytes.
 const MAX_KEPT: usize = 256 << 20;
+const MAX_AOT_KEPT: usize = 8 << 20;
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
@@ -141,6 +151,12 @@ struct Occurrence {
 }
 
 impl Occurrence {
+    fn limit_text(&mut self) {
+        self.symbol = shown(&self.symbol);
+        self.caller = self.caller.as_deref().map(shown);
+        self.source = self.source.as_deref().map(shown);
+    }
+
     /// What it takes in memory.
     fn size(&self) -> usize {
         let more = [&self.caller, &self.source].into_iter().flatten();
@@ -183,16 +199,244 @@ impl WorkValue {
 }
 
 type WorkParameters = Box<[(&'static str, WorkValue)]>;
-type PlaceKey = (Occurrence, WorkParameters);
+// Keep declarations in the key so that two calls on the same line can disagree.
+// The untagged work array remains readable from earlier saved layers.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum CallParameters {
+    Work(#[serde(deserialize_with = "work")] WorkParameters),
+    Hash { usedforsecurity: bool },
+}
+
+impl CallParameters {
+    fn work(&self) -> &[(&'static str, WorkValue)] {
+        match self {
+            Self::Work(values) => values,
+            Self::Hash { .. } => &[],
+        }
+    }
+
+    fn declared_non_security(&self) -> bool {
+        matches!(
+            self,
+            Self::Hash {
+                usedforsecurity: false
+            }
+        )
+    }
+}
+
+type PlaceKey = (Occurrence, CallParameters);
+
+/// The use of an algorithm at this place. A digest with no known destination
+/// does not tell whether those bytes are later used as a signature.
+pub(crate) const USES: &[&str] = &["signature", "key-exchange", "hash", "cipher", "password"];
+
+pub(crate) fn use_bit(word: &str) -> u8 {
+    match word {
+        "signature" | "sign" | "verify" => 1,
+        "key-exchange" | "keyagree" | "encapsulate" | "decapsulate" => 2,
+        "hash" | "digest" => 4,
+        "cipher" | "encrypt" | "decrypt" | "wrap" | "unwrap" => 8,
+        "password" => 16,
+        _ => 0,
+    }
+}
+
+pub(crate) const TLS_VERSIONS: &[&str] = &[
+    "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "DTLS 1.0", "DTLS 1.2",
+    "DTLS 1.3",
+];
+
+pub(crate) fn tls_version(word: &str) -> Option<u8> {
+    let word = match word {
+        "1.0" => "TLS 1.0",
+        "1.1" => "TLS 1.1",
+        "1.2" => "TLS 1.2",
+        "1.3" => "TLS 1.3",
+        _ => word,
+    };
+    TLS_VERSIONS
+        .iter()
+        .position(|known| *known == word)
+        .map(|index| index as u8)
+}
+
+/// The versions stated by one call or setting, before runtime defaults apply.
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub(crate) enum TlsVersions {
+    #[default]
+    Unseen,
+    List(u16),
+    Bounds {
+        min: Option<u8>,
+        max: Option<u8>,
+    },
+    Conflict,
+}
+
+impl TlsVersions {
+    fn list(versions: impl IntoIterator<Item = &'static str>) -> Self {
+        let mut bits = 0;
+        for word in versions {
+            let Some(version) = tls_version(word) else {
+                return Self::Unseen;
+            };
+            bits |= 1 << version;
+        }
+        if bits == 0 {
+            Self::Unseen
+        } else {
+            Self::List(bits)
+        }
+    }
+
+    fn bound(version: &'static str, minimum: bool) -> Self {
+        let version = tls_version(version);
+        if minimum {
+            Self::Bounds {
+                min: version,
+                max: None,
+            }
+        } else {
+            Self::Bounds {
+                min: None,
+                max: version,
+            }
+        }
+    }
+
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
+            (first, second) if first == second => first,
+            _ => Self::Conflict,
+        }
+    }
+
+    pub(crate) fn answer(self, wanted: u8) -> Option<bool> {
+        let same_protocol = |other: u8| (wanted < 6) == (other < 6);
+        match self {
+            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
+                Some(bits & (1 << wanted) != 0)
+            }
+            Self::Bounds { min, max }
+                if min
+                    .into_iter()
+                    .chain(max)
+                    .all(|v| usize::from(v) < TLS_VERSIONS.len() && same_protocol(v))
+                    && !matches!((min, max), (Some(min), Some(max)) if min > max) =>
+            {
+                if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
+                    Some(false)
+                } else if min == Some(wanted)
+                    || max == Some(wanted)
+                    || min.is_some() && max.is_some()
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn render(self) -> Option<Value> {
+        let word = |version: u8| TLS_VERSIONS.get(usize::from(version)).copied();
+        match self {
+            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
+                Some(json!({"list": TLS_VERSIONS.iter().enumerate()
+                .filter_map(|(index, name)| (bits & (1 << index) != 0).then_some(name))
+                .collect::<Vec<_>>()}))
+            }
+            Self::Bounds { min, max } => {
+                let mut out = serde_json::Map::new();
+                for (key, version) in [("min", min), ("max", max)] {
+                    if let Some(version) = version.and_then(word) {
+                        out.insert(key.to_owned(), json!(version));
+                    }
+                }
+                (!out.is_empty()).then_some(Value::Object(out))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
+struct PlaceFacts {
+    checks: Checks,
+    uses: u8,
+    #[serde(default, skip_serializing_if = "tls_unseen")]
+    versions: TlsVersions,
+}
+
+fn tls_unseen(versions: &TlsVersions) -> bool {
+    *versions == TlsVersions::Unseen
+}
+
+impl PlaceFacts {
+    fn merge(&mut self, other: Self) {
+        self.checks = self.checks.max(other.checks);
+        self.uses |= other.uses;
+        self.versions = self.versions.merge(other.versions);
+    }
+
+    fn for_algorithm(
+        mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+    ) -> (Algorithm, Option<&'static str>, Self) {
+        if algorithm.in_signature {
+            self.uses |= use_bit("signature");
+        }
+        let algorithm = algorithm.without_use();
+        let function = function.or(algorithm.only_function());
+        if !(self.uses & use_bit("signature") != 0 && function == Some("digest")) {
+            self.uses |= function.map_or(0, use_bit);
+        }
+        if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
+            self.uses |= use_bit("key-exchange");
+        }
+        (algorithm, function, self)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedFacts {
+    Current(PlaceFacts),
+    Old(Checks),
+}
 
 fn places<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<PlaceKey, Checks>, D::Error> {
-    let saved: Vec<((Occurrence, SavedWork), Checks)> =
-        serde::Deserialize::deserialize(deserializer)?;
+) -> Result<BTreeMap<PlaceKey, PlaceFacts>, D::Error> {
+    let saved: Vec<(PlaceKey, SavedFacts)> = serde::Deserialize::deserialize(deserializer)?;
     Ok(saved
         .into_iter()
-        .map(|((place, work), checks)| ((place, work.0), checks))
+        .map(|((place, work), facts)| {
+            let facts = match facts {
+                SavedFacts::Current(facts) => facts,
+                SavedFacts::Old(checks) => PlaceFacts {
+                    checks,
+                    ..PlaceFacts::default()
+                },
+            };
+            ((place, work), facts)
+        })
         .collect())
 }
 
@@ -216,93 +460,177 @@ struct Places {
         serialize_with = "crate::wire::pairs::serialize",
         deserialize_with = "places"
     )]
-    all: BTreeMap<PlaceKey, Checks>,
+    all: BTreeMap<PlaceKey, PlaceFacts>,
     /// The worst of all, also of places that there was no room for.
     checks: Checks,
 }
 
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
-    fn add(&mut self, place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
-        self.add_with_work(place, Box::default(), checks, kept)
+    fn add(
+        &mut self,
+        place: Occurrence,
+        checks: Checks,
+        kept: &mut usize,
+        dotnet: &mut dotnet::Files,
+    ) -> bool {
+        self.add_with_work(
+            place,
+            CallParameters::Work(Box::default()),
+            PlaceFacts {
+                checks,
+                ..PlaceFacts::default()
+            },
+            kept,
+            Some(dotnet),
+        )
     }
 
     fn size(place: &Occurrence, work: &[(&'static str, WorkValue)]) -> usize {
-        place.size() + size_of::<WorkParameters>() + size_of_val(work)
+        place.size() + size_of::<CallParameters>() + size_of::<PlaceFacts>() + size_of_val(work)
     }
 
     fn add_with_work(
         &mut self,
         mut place: Occurrence,
-        work: WorkParameters,
-        checks: Checks,
+        work: CallParameters,
+        facts: PlaceFacts,
         kept: &mut usize,
+        dotnet: Option<&mut dotnet::Files>,
     ) -> bool {
-        self.checks = self.checks.max(checks);
-        place.symbol = shown(&place.symbol);
-        place.caller = place.caller.as_deref().map(shown);
-        place.source = place.source.as_deref().map(shown);
-        let size = Self::size(&place, &work);
+        self.checks = self.checks.max(facts.checks);
+        place.limit_text();
+        let size = Self::size(&place, work.work());
         let key = (place, work);
         // The first few are what a reader needs most.
-        let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
         if let Some(known) = self.all.get_mut(&key) {
-            *known = checks.max(*known);
+            known.merge(facts);
             return true;
         }
-        let fits = fits || self.all.len() < 2;
+        let can_add = self.all.len() < MAX_SEEN;
+        // Only the general budget includes deferred C# bodies. Native AOT
+        // evidence has a separate allowance and cannot reclaim those bytes.
+        if let Some(dotnet) = dotnet.filter(|_| can_add) {
+            dotnet.make_room(kept, size);
+        }
+        let fits = can_add && *kept + size <= MAX_KEPT || self.all.len() < 2;
         if fits {
-            self.all.insert(key, checks);
+            self.all.insert(key, facts);
             *kept += size;
         }
         fits
     }
 
     /// The first few, and among them those that show most of the checks.
-    fn named(&self, count: usize) -> Vec<(&PlaceKey, Checks)> {
+    fn named(&self, count: usize) -> Vec<(&PlaceKey, PlaceFacts)> {
         let mut named: Vec<_> = self.all.iter().map(|(place, how)| (place, *how)).collect();
         if named.len() > count {
-            if self.checks != Checks::Unseen {
-                named.sort_by_key(|(_, checks)| std::cmp::Reverse(*checks));
-            }
+            named.sort_by_key(|(_, facts)| {
+                std::cmp::Reverse((facts.checks, facts.uses & use_bit("signature") != 0))
+            });
             named.truncate(count);
-            named.sort();
+            named.sort_by_key(|(place, _)| *place);
         }
         named
     }
 
     fn render(&self, out: &mut Value, named: usize) {
         out["seen"] = json!(self.all.len());
-        if let Some(word) = self.checks.word() {
+        let has_group_use = out["functions"].is_array();
+        if let Some(word) = self.checks.word().filter(|word| *word != "on") {
             out["certificate_check"] = json!(word);
         }
-        let places = self
-            .named(named)
-            .into_iter()
-            .map(|((place, work), checks)| {
-                let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
+        let selected = self.named(named);
+        if selected.len() < self.all.len()
+            && matches!(out["kind"].as_str(), Some("algorithm" | "protocol"))
+        {
+            let visible: BTreeSet<_> = selected.iter().map(|(key, _)| *key).collect();
+            let mut retained = BTreeMap::new();
+            for ((place, work), facts) in self.all.iter().filter(|(key, _)| !visible.contains(key))
+            {
+                let password = work.work().iter().any(|(key, _)| *key == "scheme");
+                let key = (
+                    &place.location,
+                    place.evidence,
+                    facts.checks,
+                    facts.versions,
+                    facts.uses,
+                    password,
+                    work.declared_non_security(),
+                );
+                *retained.entry(key).or_insert(0_usize) += 1;
+            }
+            out["retained"] = retained
+                .into_iter()
+                .map(
+                    |((location, evidence, checks, versions, uses, password, declared), count)| {
+                        let mut value =
+                            json!({"location":location,"evidence":evidence.word(),"count":count});
+                        if let Some(word) = checks.word() {
+                            value["certificate_check"] = json!(word);
+                        }
+                        if let Some(versions) = versions.render() {
+                            value["versions"] = versions;
+                        }
+                        if uses != 0 {
+                            value["uses"] = json!(USES
+                                .iter()
+                                .copied()
+                                .filter(|word| uses & use_bit(word) != 0)
+                                .collect::<Vec<_>>());
+                        }
+                        if declared {
+                            value["usedforsecurity"] = json!(false);
+                        }
+                        if password {
+                            value["password"] = json!(true);
+                        }
+                        value
+                    },
+                )
+                .collect();
+        }
+        let places = selected.into_iter().map(|((place, work), facts)| {
+            let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
-                if let Some(line) = place.line {
-                    out["line"] = json!(line);
-                }
-                if let Some(caller) = &place.caller {
-                    out["caller"] = json!(caller);
-                }
-                if let Some(source) = &place.source {
-                    out["source"] = json!(source);
-                }
-                if let Some(word) = checks.word() {
-                    out["certificate_check"] = json!(word);
-                }
-                if !work.is_empty() {
-                    let parameters: serde_json::Map<_, _> = work
-                        .iter()
-                        .map(|(key, value)| ((*key).to_owned(), value.render()))
-                        .collect();
-                    out["password_stretching"] = Value::Object(parameters);
-                }
-                out
-            });
+            if let Some(line) = place.line {
+                out["line"] = json!(line);
+            }
+            if let Some(caller) = &place.caller {
+                out["caller"] = json!(caller);
+            }
+            if let Some(source) = &place.source {
+                out["source"] = json!(source);
+            }
+            if let Some(word) = facts.checks.word() {
+                out["certificate_check"] = json!(word);
+            }
+            if let Some(versions) = facts.versions.render() {
+                out["versions"] = versions;
+            }
+            if facts.uses != 0 {
+                out["uses"] = json!(USES
+                    .iter()
+                    .copied()
+                    .filter(|word| facts.uses & use_bit(word) != 0)
+                    .collect::<Vec<_>>());
+            } else if has_group_use {
+                // Older kept layers can have group functions without place use.
+                out["uses"] = Value::Null;
+            }
+            if work.declared_non_security() {
+                out["usedforsecurity"] = json!(false);
+            }
+            let work = work.work();
+            if !work.is_empty() {
+                let parameters: serde_json::Map<_, _> = work
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), value.render()))
+                    .collect();
+                out["password_stretching"] = Value::Object(parameters);
+            }
+            out
+        });
         out["occurrences"] = places.collect();
     }
 }
@@ -333,6 +661,8 @@ struct Finding {
     protocols: BTreeSet<&'static str>,
     is_used_elsewhere: bool,
     places: Places,
+    #[serde(default)]
+    aot_places: Places,
 }
 
 impl Finding {
@@ -360,16 +690,22 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
-        // What is set takes the place of what a program does by itself.
-        let (groups, from) = if !self.set_groups.is_empty() {
-            (&self.set_groups, "config")
-        } else if self.key_exchange_defaults.values().any(|entry| {
+        let runtime_source = if self.key_exchange_defaults.values().any(|entry| {
             let status = entry["status"].as_str().unwrap_or_default();
             status.starts_with(knowledge::key_exchange::BUILD)
         }) {
-            (&self.groups, "build")
+            "build"
         } else {
-            (&self.groups, "default")
+            "default"
+        };
+        let (groups, from) = if self.set_groups.is_empty() {
+            (&self.groups, runtime_source)
+        } else {
+            if !self.groups.is_empty() {
+                out["runtime_groups"] = json!(self.groups);
+                out["runtime_groups_from"] = json!(runtime_source);
+            }
+            (&self.set_groups, "config")
         };
         for (key, values) in [
             ("functions", &self.functions),
@@ -387,6 +723,9 @@ impl Finding {
         }
         if !groups.is_empty() {
             out["groups_from"] = json!(from);
+            if from == "config" {
+                out["groups_usage"] = json!("allowed");
+            }
         }
         if !self.key_exchange_defaults.is_empty() {
             let mut client_kex = false;
@@ -411,8 +750,7 @@ impl Finding {
                 .values()
                 .cloned()
                 .map(|mut entry| {
-                    let configured = !self.set_groups.is_empty()
-                        || (entry["role"] == "client" && client_kex)
+                    let configured = (entry["role"] == "client" && client_kex)
                         || (entry["role"] == "server" && server_kex);
                     if configured
                         && (entry["status"] == knowledge::key_exchange::DEFAULT
@@ -460,6 +798,10 @@ pub struct Cryptography {
         deserialize_with = "absorb::keys"
     )]
     keys: BTreeMap<(&'static str, material::KeyId), material::Key>,
+    #[serde(skip)]
+    caddy_files: settings::CertificateFiles,
+    #[serde(skip)]
+    policies: Vec<settings::policy::Pending>,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
@@ -506,6 +848,8 @@ pub struct Cryptography {
     /// The same for C#.
     #[serde(skip)]
     dotnet: dotnet::Files,
+    #[serde(skip)]
+    sidecars: dotnet::sidecar::Pending,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
     #[serde(with = "crate::wire::paths")]
@@ -519,6 +863,8 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    #[serde(default)]
+    aot_kept: usize,
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
@@ -617,6 +963,7 @@ enum Kind {
     /// Dart that is only compiled in part.
     Dart,
     Beam,
+    BeamSource,
     Go,
     GoSource,
     Java,
@@ -638,6 +985,7 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    Julia,
     Python,
     PythonCompiled,
     Notebook,
@@ -646,6 +994,9 @@ enum Kind {
     /// Where each place of a bundle came from.
     Map,
     RustSource,
+    SoliditySource,
+    ZigSource,
+    FsharpSource,
     /// A `Cargo.toml`.
     RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -731,6 +1082,43 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
+    fn found_aot(&mut self, algorithm: Algorithm, place: Occurrence) {
+        let path = place.location.clone();
+        if self.aot_kept + Places::size(&place, &[]) > MAX_AOT_KEPT {
+            self.missed(&path, MORE_AOT_PLACES);
+            return;
+        }
+        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
+        let finding = self.findings.entry(algorithm).or_default();
+        finding.is_used_elsewhere = true;
+        finding
+            .functions
+            .extend(function.filter(|function| *function != "signature"));
+        if !finding.aot_places.add_with_work(
+            place,
+            CallParameters::Work(Box::default()),
+            facts,
+            &mut self.aot_kept,
+            None,
+        ) {
+            self.missed(&path, MORE_AOT_PLACES);
+        }
+    }
+
+    fn found_password_scheme(&mut self, algorithm: Algorithm, place: Occurrence) -> &mut Finding {
+        self.add_place(
+            algorithm,
+            None,
+            place,
+            &BTreeSet::new(),
+            PlaceFacts {
+                uses: use_bit("password"),
+                ..PlaceFacts::default()
+            },
+            CallParameters::Work(Box::default()),
+        )
+    }
+
     /// TLS in a place that shows how it checks certificates.
     fn found_checked(&mut self, checks: Checks, place: Occurrence) -> &mut Finding {
         self.add(
@@ -740,6 +1128,20 @@ impl Cryptography {
             &BTreeSet::new(),
             checks,
             Box::default(),
+        )
+    }
+
+    fn found_versions(&mut self, place: Occurrence, versions: TlsVersions) -> &mut Finding {
+        self.add_place(
+            algorithms::tls(),
+            None,
+            place,
+            &BTreeSet::new(),
+            PlaceFacts {
+                versions,
+                ..PlaceFacts::default()
+            },
+            CallParameters::Work(Box::default()),
         )
     }
 
@@ -784,13 +1186,22 @@ impl Cryptography {
         told.evidence = self.evidence(&told);
         told.symbol = shown(&told.symbol);
         told.caller = told.caller.as_deref().map(shown);
-        if let Some(finding) = self.findings.get_mut(&algorithm) {
-            let key = (told, WorkParameters::default());
-            if finding.places.all.remove(&key).is_some() {
-                self.kept = self.kept.saturating_sub(Places::size(&key.0, &key.1));
+        let mut previous = PlaceFacts::default();
+        if let Some(finding) = self.findings.get_mut(&algorithm.without_use()) {
+            let key = (told, CallParameters::Work(Box::default()));
+            if let Some(facts) = finding.places.all.remove(&key) {
+                previous = facts;
+                self.kept = self.kept.saturating_sub(Places::size(&key.0, key.1.work()));
             }
         }
-        self.found_with_work(algorithm, None, place, work);
+        self.add_place(
+            algorithm,
+            None,
+            place,
+            &BTreeSet::new(),
+            previous,
+            CallParameters::Work(work),
+        );
     }
 
     fn evidence(&self, place: &Occurrence) -> Evidence {
@@ -804,22 +1215,46 @@ impl Cryptography {
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
-        mut place: Occurrence,
+        place: Occurrence,
         protocols: &BTreeSet<&'static str>,
         checks: Checks,
         work: WorkParameters,
     ) -> &mut Finding {
+        self.add_place(
+            algorithm,
+            function,
+            place,
+            protocols,
+            PlaceFacts {
+                checks,
+                ..PlaceFacts::default()
+            },
+            CallParameters::Work(work),
+        )
+    }
+
+    fn add_place(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        mut place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
+        facts: PlaceFacts,
+        work: CallParameters,
+    ) -> &mut Finding {
+        let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
+        self.sidecars.record(algorithm, &place, &work);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
         finding
             .functions
-            .extend(function.or(algorithm.only_function()));
+            .extend(function.filter(|function| *function != "signature"));
         let path = place.location.clone();
         if !finding
             .places
-            .add_with_work(place, work, checks, &mut self.kept)
+            .add_with_work(place, work, facts, &mut self.kept, Some(&mut self.dotnet))
         {
             self.missed(&path, MORE_PLACES);
         }
@@ -828,10 +1263,16 @@ impl Cryptography {
 
     /// Whether there is still room for a text this long.
     fn keep(&mut self, size: usize) -> bool {
-        self.kept += size + size_of::<String>();
-        let fits = self.kept <= MAX_KEPT;
+        let size = size + size_of::<String>();
+        let fits = self.make_room(size);
+        self.kept += size;
         self.is_full |= !fits;
         fits
+    }
+
+    fn make_room(&mut self, size: usize) -> bool {
+        self.dotnet.make_room(&mut self.kept, size);
+        self.has_room(size)
     }
 
     /// The same without taking it.
@@ -920,14 +1361,16 @@ impl Cryptography {
             let Some(ours) = self.findings.get(algorithm) else {
                 return false;
             };
-            let mut lines: BTreeMap<_, Checks> = BTreeMap::new();
-            for ((place, _), checks) in &ours.places.all {
+            let mut lines: BTreeMap<_, PlaceFacts> = BTreeMap::new();
+            for ((place, _), facts) in &ours.places.all {
                 let known = lines.entry((&place.location, place.line)).or_default();
-                *known = checks.max(known).to_owned();
+                known.merge(*facts);
             }
-            let has_place = |((place, _), checks): (&PlaceKey, &Checks)| {
+            let has_place = |((place, _), facts): (&PlaceKey, &PlaceFacts)| {
                 let known = lines.get(&(&place.location, place.line));
-                known.is_some_and(|known| known >= checks)
+                known.is_some_and(|known| {
+                    known.checks >= facts.checks && known.uses & facts.uses == facts.uses
+                })
             };
             theirs.functions.is_subset(&ours.functions)
                 && theirs.versions.is_subset(&ours.versions)
@@ -937,24 +1380,31 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
-        let reason: Cow<'static, str> = reason.into();
+        self.record_missed(path, reason.into(), false);
+    }
+
+    fn missed_at(&mut self, path: &str, reason: Cow<'static, str>) {
+        self.record_missed(path, reason, true);
+    }
+
+    fn record_missed(&mut self, path: &str, reason: Cow<'static, str>, distinct: bool) {
         // All that an archive has was read, also if one of its links leads out of it.
         let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
         if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
             paths.mark_unread(path);
         }
         self.libraries.partial_source(path);
-        self.unread.record(path, reason, false);
+        self.unread.record(path, reason, false, distinct);
     }
 
     fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
-        self.notes.record(path, note.into(), true);
+        self.notes.record(path, note.into(), true, false);
     }
 }
 
 #[derive(Default)]
 struct Reasons {
-    entries: BTreeMap<String, Reason>,
+    entries: BTreeMap<(String, Option<String>), Reason>,
     free: usize,
 }
 
@@ -973,29 +1423,34 @@ impl Reasons {
         self.entries.is_empty()
     }
 
-    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool) {
+    fn has(&self, text: &str) -> bool {
+        self.entries.contains_key(&(text.to_owned(), None))
+    }
+
+    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool, distinct: bool) {
         let fixed = match reason {
-            Cow::Borrowed(text) => Some(text),
-            Cow::Owned(_) => None,
+            Cow::Borrowed(text) if !distinct => Some(text),
+            _ => None,
         };
-        let text = shortened(&reason, MAX_NAME);
+        let text = shortened(&reason, MAX_NAME).into_owned();
+        let key = (text, distinct.then(|| path.to_owned()));
         let is_full = fixed.is_none() && self.free >= MAX_REASONS;
-        if is_full && !self.entries.contains_key(text.as_ref()) {
+        if is_full && !self.entries.contains_key(&key) {
             let other = if note { OTHER_NOTES } else { OTHER_REASONS };
-            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            self.add((other.to_owned(), None), Some(other), 1, || path.to_owned());
             return;
         }
-        self.add(text.into_owned(), fixed, 1, || path.to_owned());
+        self.add(key, fixed, 1, || path.to_owned());
     }
 
     fn add(
         &mut self,
-        text: String,
+        key: (String, Option<String>),
         fixed: Option<&'static str>,
         count: usize,
         path: impl FnOnce() -> String,
     ) {
-        match self.entries.entry(text) {
+        match self.entries.entry(key) {
             Entry::Occupied(mut entry) => {
                 let reason = entry.get_mut();
                 reason.count = reason.count.saturating_add(count);
@@ -1020,7 +1475,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
     let lines = reasons
         .entries
         .iter()
-        .map(|(reason, Reason { count, first, .. })| {
+        .map(|((reason, _), Reason { count, first, .. })| {
             let prefix = if *count == 1 {
                 String::new()
             } else {
@@ -1050,6 +1505,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 /// Finding nothing in one of these must not look as if nothing was there.
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
+const MORE_AOT_PLACES: &str = "has more native runtime evidence than is listed";
 
 impl Cryptography {
     fn look(&mut self, file: &File) -> Look {
@@ -1059,6 +1515,26 @@ impl Cryptography {
             if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
                 return Ok(());
             }
+        }
+        if file.bytes.starts_with(b"BSJB")
+            && file
+                .name()
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdb"))
+        {
+            self.sidecars.read(file)?;
+            self.read += 1;
+            return Ok(());
+        }
+        if file.bytes.starts_with(b"regf")
+            && (file.name().eq_ignore_ascii_case("SYSTEM")
+                || file.name().eq_ignore_ascii_case("SOFTWARE")
+                || file.bytes.get(4..32).is_some_and(|h| h.contains(&0)))
+        {
+            return settings::hive::read(self, file).map_err(Into::into);
+        }
+        if containers::read(self, file)? {
+            return Ok(());
         }
         libraries::read(self, file);
         if self.is_source {
@@ -1086,14 +1562,35 @@ impl Cryptography {
         native::openssl::package(self, file)?;
         java::runtime::options(self, file)?;
         let kind = match kind(file) {
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if self.is_source && file.name().ends_with(".jl") =>
+            {
+                Kind::Julia
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if java::clojure::matches(file.name())
+                    && (self.is_source
+                        || (file.path.contains(".jar!/")
+                            && file.name() != "deps.edn"
+                            && file.name() != "project.clj")) =>
+            {
+                Kind::JavaSource
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
+            Kind::Other(_)
+                if self.is_source
+                    && (java::groovy::matches(file.name())
+                        || java::scala::matches(file.name())) =>
+            {
+                Kind::JavaSource
+            }
             kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
                 match dotnet::DotnetSource::of(file.name()) {
                     Some(source) => Kind::DotnetSource(source),
-                    None if file.name().ends_with(".fs") => {
-                        Kind::Other("F# source is not read yet")
+                    None if file.name().ends_with(".fs") || file.name().ends_with(".fsx") => {
+                        Kind::FsharpSource
                     }
                     None => kind,
                 }
@@ -1121,21 +1618,53 @@ impl Cryptography {
         if is_text {
             self.text(file.path);
         }
+        if material::openpgp::read(self, file) {
+            return Ok(());
+        }
         if let Some(read) = material::putty(self, file) {
             read?;
             self.read += 1;
             return Ok(());
         }
+        let redacted = if let Some(key) = dns::private_key(self, file) {
+            if key.whole {
+                self.read += 1;
+                return Ok(());
+            }
+            key.redacted
+        } else {
+            None
+        };
+        let masked = redacted.as_deref().map(|bytes| File { bytes, ..*file });
+        let file = masked.as_ref().unwrap_or(file);
         let extension = material::extension::format(file)
             .map(|signature| material::extension::read(self, file, signature));
         if extension.is_some() {
             file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
         }
         let marks = material::embedded(self, file, is_text);
+        if extension.is_none() && release::read(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
+        if extension.is_none() && settings::policy::remember(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
         if let Some(read) = extension {
             read?;
             self.read += 1;
             return Ok(());
+        }
+        if matches!(kind, Kind::Text | Kind::Settings(_)) {
+            // The DNS reader knows which parts are settings and which are data.
+            // Lines that it can't read can be the settings of something else.
+            if let Some(whole) = dns::read(self, file, marks.ssh) {
+                self.read += 1;
+                if whole {
+                    return Ok(());
+                }
+            }
         }
         match kind {
             Kind::Go => {
@@ -1174,6 +1703,9 @@ impl Cryptography {
             }
             Kind::Script => node::read(self, file)?,
             Kind::RustSource => rust::read_source(self, file)?,
+            Kind::FsharpSource => dotnet::fsharp::read(self, file)?,
+            Kind::SoliditySource => solidity::read(self, file)?,
+            Kind::ZigSource => zig::read(self, file)?,
             Kind::RustManifest => {
                 rust::manifest(self, file)?;
                 return Ok(());
@@ -1187,6 +1719,7 @@ impl Cryptography {
                     settings::known(self, file, format, &marks);
                 }
             }
+            Kind::Julia => julia::read(self, file)?,
             Kind::Python => python::read(self, file)?,
             Kind::PythonCompiled => python::compiled(self, file)?,
             Kind::Notebook => python::notebook(self, file)?,
@@ -1196,6 +1729,7 @@ impl Cryptography {
             }
             Kind::Dart => dart::unfinished(self, file)?,
             Kind::Beam => beam::read(self, file)?,
+            Kind::BeamSource => beam::source::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -1215,6 +1749,9 @@ impl Cryptography {
             Kind::Text => {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
+                if checksums::manifest(self, file)? {
+                    return Ok(());
+                }
                 if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
                     plist::text(self, file);
                     settings::read(self, file, &marks);
@@ -1287,7 +1824,9 @@ impl Detector for Cryptography {
 
     fn begin(&mut self) {
         let packages = std::mem::take(&mut self.packages);
+        let sidecars = self.sidecars.reset();
         *self = Self {
+            sidecars,
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
@@ -1299,10 +1838,21 @@ impl Detector for Cryptography {
 
     fn file(&mut self, file: &File) -> Look {
         let look = self.look(file);
+        if look.is_ok() {
+            settings::CertificateFiles::remember(self, file);
+        }
         if self.is_full {
             self.missed(file.path, NO_ROOM);
         }
         look
+    }
+
+    fn encryption(&mut self, path: &str, format: &str, header: &[u8]) {
+        containers::header(self, path, format, header);
+    }
+
+    fn checksum(&mut self, path: &str, algorithm: &str, purpose: &str) {
+        checksums::record(self, path, algorithm, purpose, None);
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
@@ -1314,6 +1864,9 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
+        dotnet::sidecar::Pending::finish(self);
+        settings::CertificateFiles::finish(self);
+        settings::policy::finish(self);
         java::finish(self);
         native::finish(self);
         go::finish(self);
@@ -1332,11 +1885,14 @@ impl Detector for Cryptography {
             }
         }
         let (libraries, unread) = self.libraries.report(&self.findings);
+        for finding in self.findings.values_mut() {
+            finding.places.join(std::mem::take(&mut finding.aot_places));
+        }
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
         }
-        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
+        if self.is_full && !self.unread.has(NO_ROOM) {
             let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
             let path = places.next().map(|(place, _)| place.location.clone());
             self.missed(&path.unwrap_or_default(), NO_ROOM);
@@ -1454,7 +2010,7 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
 /// What compilers write about code that is itself in another file.
 fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     match extension {
-        "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
+        "pdb" => bytes.starts_with(b"BSJB"),
         "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
         "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
         _ => false,
@@ -1533,7 +2089,8 @@ const LICENCES: &[&str] = &[
 ];
 
 /// Documentation and lists, among files that are text to their end.
-fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
+fn is_prose(file: &File, name: &str, extension: &str) -> bool {
+    let bytes = file.bytes;
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
     const NAMES: &[&str] = &[
         "manifest.mf",
@@ -1551,6 +2108,7 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || material::extension::is_cose_manifest(file)
         || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
@@ -1601,6 +2159,9 @@ fn is_kotlin(name: &str) -> bool {
 /// Whatever isn't known for certain to be something else is unknown here, and so
 /// reported as not read.
 fn kind(file: &File) -> Kind {
+    if file.bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n") {
+        return Kind::Other("Windows PDB symbols are not read");
+    }
     let bytes = file.bytes;
     let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     // A Mach-O file for several processors starts with the same four bytes,
@@ -1648,7 +2209,7 @@ fn kind(file: &File) -> Kind {
         return Kind::Beam;
     }
     if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
-        return Kind::Other("Elixir or Erlang source code is not read yet");
+        return Kind::BeamSource;
     }
     if matches!(extension, "app" | "rel")
         && beam::release_manifest(extension, bytes)
@@ -1667,6 +2228,12 @@ fn kind(file: &File) -> Kind {
     }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "sol" {
+        return Kind::SoliditySource;
+    }
+    if extension == "zig" {
+        return Kind::ZigSource;
     }
     if extension == "rs" {
         return Kind::RustSource;
@@ -1694,7 +2261,9 @@ fn kind(file: &File) -> Kind {
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
     let is_text = is_text || settings::is_wide(file.path, bytes);
-    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
+    if let Some(format) = settings::format(file.path, bytes)
+        .filter(|format| (is_text || *format == settings::Format::Toml) && !is_package)
+    {
         return Kind::Settings(format);
     }
     if is_text && native::source::is_source(bytes, extension) {
@@ -1721,7 +2290,7 @@ fn kind(file: &File) -> Kind {
     let is_inert = if is_text {
         // The linker of GNU takes these for a library.
         let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
-        is_script || is_prose(bytes, name, extension)
+        is_script || is_prose(file, name, extension)
     } else {
         is_system_data(bytes, file.path)
             || is_media(bytes, extension)

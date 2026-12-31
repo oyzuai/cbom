@@ -1,5 +1,7 @@
 //! Artifacts that no compiler or archiver makes, written here byte by byte.
 
+#[allow(dead_code)]
+pub mod signed_data;
 use flate2::{write::GzEncoder, Compression};
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -262,6 +264,8 @@ pub struct Assembly<'a> {
     /// What the code calls of it, and with what signature.
     pub member: &'a str,
     pub signature: &'a [u8],
+    /// A user string at token 0x70000001, when the method loads one.
+    pub literal: Option<&'a str>,
     /// Where all methods say their code is, if not where it is.
     pub address: Option<u32>,
     /// The .NET it was compiled for.
@@ -282,6 +286,7 @@ impl Default for Assembly<'_> {
             uses: ("System.Security.Cryptography", "MD5"),
             member: "Create",
             signature: &[],
+            literal: None,
             address: None,
             made_for: None,
         }
@@ -290,6 +295,11 @@ impl Default for Assembly<'_> {
 
 impl Assembly<'_> {
     pub fn build(&self) -> Vec<u8> {
+        self.with_method_types(&[])
+    }
+
+    /// A MethodSpec for the first member, with its counted type arguments.
+    pub fn with_method_types(&self, types: &[u8]) -> Vec<u8> {
         const SECTION: u32 = 0x1000;
         let mut texts = vec![0];
         let mut text = |text: &str| {
@@ -302,6 +312,15 @@ impl Assembly<'_> {
         let (used_space, used, create) = (text(self.uses.0), text(self.uses.1), text(self.member));
         let method = text(self.method);
         let runtime = text("System.Runtime");
+        let user = self.literal.map(|word| {
+            let units = word.encode_utf16();
+            let length = u8::try_from(1 + 2 * units.clone().count()).unwrap();
+            assert!(length < 0x80);
+            let mut bytes = vec![0, length];
+            bytes.extend(units.flat_map(u16::to_le_bytes));
+            bytes.push(0);
+            bytes
+        });
         // The size of every number follows from how many rows there are.
         let to = |tag: u32| if self.methods < 1 << (16 - tag) { 2 } else { 4 };
         let put = |out: &mut Vec<u8>, value: u32, width: usize| {
@@ -313,8 +332,19 @@ impl Assembly<'_> {
             let mut blob = vec![0];
             blob.extend((0xc000_0000 | self.signature.len() as u32).to_be_bytes());
             blob.extend(self.signature);
+            let arguments = blob.len() as u32;
+            if !types.is_empty() {
+                assert!(types.len() < 127);
+                blob.extend([types.len() as u8 + 1, 0x0a]);
+                blob.extend(types);
+            }
             let assemblies = u32::from(self.made_for.is_some());
-            let tables = 1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10 | u64::from(assemblies) << 35;
+            let tables = 1_u64 << 1
+                | 1 << 2
+                | 1 << 6
+                | 1 << 10
+                | u64::from(assemblies) << 35
+                | u64::from(!types.is_empty()) << 43;
             out.extend(tables.to_le_bytes());
             out.extend([0; 8]);
             for count in [1, 1, self.methods as u32, 1] {
@@ -322,6 +352,9 @@ impl Assembly<'_> {
             }
             if self.made_for.is_some() {
                 put(&mut out, assemblies, 4);
+            }
+            if !types.is_empty() {
+                put(&mut out, 1, 4);
             }
             // TypeRef, TypeDef
             for (value, width) in [
@@ -360,9 +393,14 @@ impl Assembly<'_> {
                     put(&mut out, value, width);
                 }
             }
+            if !types.is_empty() {
+                put(&mut out, 3, to(1)); // MemberRef 1
+                put(&mut out, arguments, 2);
+            }
             out.resize(out.len().next_multiple_of(4), 0);
             let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
-            let start = all.len() as u32 + 8 + 4 + 8 + 12 + 8 + 8;
+            all[22] += u8::from(user.is_some());
+            let start = all.len() as u32 + 8 + 4 + 8 + 12 + 8 + 8 + 12 * u32::from(user.is_some());
             put(&mut all, start, 4);
             put(&mut all, out.len() as u32, 4);
             all.extend(b"#~\0\0");
@@ -372,9 +410,19 @@ impl Assembly<'_> {
             put(&mut all, start + (out.len() + texts.len()) as u32, 4);
             put(&mut all, blob.len() as u32, 4);
             all.extend(b"#Blob\0\0\0");
+            if let Some(user) = &user {
+                put(
+                    &mut all,
+                    start + (out.len() + texts.len() + blob.len()) as u32,
+                    4,
+                );
+                put(&mut all, user.len() as u32, 4);
+                all.extend(b"#US\0");
+            }
             all.extend(out);
             all.extend(&texts);
             all.extend(&blob);
+            all.extend(user.as_deref().unwrap_or_default());
             all.resize(all.len().next_multiple_of(4), 0);
             all
         };
@@ -503,6 +551,10 @@ pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
 
 /// The same with the list that `cargo auditable` writes, packed with zlib.
 pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
+    rust_section(code, symbols, b".dep-v0", list)
+}
+
+pub fn rust_section(code: &[u8], symbols: &[(u64, &str)], section: &[u8], data: &[u8]) -> Vec<u8> {
     const SIGN: &[u8] = b"/library/core/src/\0";
     const BASE: u64 = 0x1000;
     let mut names = vec![0];
@@ -521,13 +573,13 @@ pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
         table.extend((BASE + address).to_le_bytes());
         table.extend([0; 8]);
     }
-    let titles = b"\0.text\0.symtab\0.strtab\0.dep-v0\0";
+    let titles = [b"\0.text\0.symtab\0.strtab\0".as_slice(), section, b"\0"].concat();
     // What each section is called, is and allows, and which one it goes with.
     let parts: [(u32, u32, u64, u32, &[u8]); 4] = [
         (1, 1, 6, 0, code),
         (7, 2, 0, 3, &table),
         (15, 3, 0, 0, &names),
-        (23, 1, 0, 0, list),
+        (23, 1, 0, 0, data),
     ];
     let mut out = elf(&[], &[]);
     out.extend(SIGN);
@@ -562,7 +614,7 @@ pub struct Dex<'a> {
     /// Further texts, which are types too: the first is number 3 and type 2.
     pub texts: Vec<&'a [u8]>,
     /// The parameters of each type of a method, by the number of their type.
-    pub kinds: Vec<Vec<u16>>,
+    pub kinds: Vec<&'a [u16]>,
     /// The type that all of them give back.
     pub back: usize,
     pub classes: usize,
@@ -581,7 +633,7 @@ impl Default for Dex<'_> {
         Self {
             name: b"LMain;",
             texts: Vec::new(),
-            kinds: vec![Vec::new()],
+            kinds: vec![&[]],
             back: 1,
             classes: 1,
             methods: 1,
@@ -642,14 +694,14 @@ impl Dex<'_> {
         for text in types {
             put(&mut lists[1], text);
         }
-        let mut before = None;
-        for kind in &self.kinds {
+        let mut before: Option<(&[u16], usize)> = None;
+        for &kind in &self.kinds {
             rest.resize(rest.len().next_multiple_of(4), 0);
             put(&mut lists[2], 1);
             put(&mut lists[2], self.back);
             // Those that are the same are there once.
             let at = match before {
-                Some((known, at)) if known == kind => at,
+                Some((known, at)) if std::ptr::eq(known, kind) || known == kind => at,
                 _ => {
                     let at = data + rest.len();
                     put(&mut rest, kind.len());

@@ -1,0 +1,47 @@
+:root {color-scheme:light dark; --ink:#172039; --muted:#4c5870; --blue:#0a1dbb; --line:#d4dae8; --wash:#f3f5fb; --paper:white; --gap:#8a440e}
+* {box-sizing:border-box}
+[hidden], .reverse {display:none!important}
+body {margin:0 auto; max-width:74rem; padding:0 clamp(1rem,4vw,4rem) 4rem; background:var(--paper); color:var(--ink); font:1rem/1.5 system-ui,sans-serif; overflow-wrap:anywhere}
+header, .title, fieldset {display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap}
+header {padding:1.6rem 0; border-bottom:1px solid var(--line); color:var(--muted); font-size:.85rem}
+svg {width:6rem; height:auto; display:block}
+h1 {font-size:clamp(2rem,5vw,3.3rem); line-height:1.12; letter-spacing:-.045em; font-weight:650; margin:2.4rem 0}
+h2 {font-size:1.4rem; margin:0}
+.title {border-bottom:2px solid var(--blue); padding-bottom:.65rem; margin-top:2.2rem}
+h3 {font-size:1rem; margin:1.25rem 0 .35rem}
+p {margin:.35rem 0}
+code, .place {font: .86rem/1.55 ui-monospace,monospace; white-space:pre-wrap}
+code, small, output, header, label, th, .kind {color:var(--muted)}
+small,.kind {display:block; font-size:.82rem}
+.gap {color:var(--gap); border-left:3px solid; margin-top:.7rem; padding-left:.9rem}
+fieldset {margin:1rem 0; border:0; background:var(--wash); padding:1rem; align-items:end; min-width:0}
+label {font-size:.85rem; flex:1 1 10rem; min-width:0}
+select, button {font:inherit; padding:.62rem; border-radius:.3rem; min-height:2.6rem}
+select {display:block; margin-top:.35rem; width:100%; color:var(--ink); background:var(--paper); border:1px solid var(--line)}
+button {border:0; background:var(--blue); color:var(--paper); cursor:pointer; padding-inline:1.2rem}
+table {width:100%; border-collapse:collapse; table-layout:fixed; text-align:left; font-size:.94rem}
+th,td {padding:.75rem .55rem; vertical-align:top; border-bottom:1px solid var(--line)}
+th {font-size:.83rem; font-weight:550; background:var(--wash)}
+th:nth-child(1){width:23%} th:nth-child(2){width:18%} th:nth-child(3){width:17%}
+td:first-child {font-weight:650; color:var(--blue)}
+.kind {font-weight:400}
+@media screen and (prefers-color-scheme:dark) {
+ :root {--ink:#edf0ff; --muted:#bdc6db; --blue:#aab9ff; --line:#37425b; --wash:#1d263a; --paper:#101727; --gap:#ffc18d}
+ .color {display:none} .reverse {display:block!important}
+}
+@media screen and (max-width:44rem) {
+ table,tbody,tr,td {display:block; width:100%}
+ thead {position:absolute; clip-path:inset(100%); width:1px}
+ tr {padding:.85rem 0; border-bottom:1px solid var(--line)}
+ td {padding:.1rem 0; border:0}
+ td:nth-child(3)::before {content:"Security level · "; color:var(--muted)}
+ .title {gap:.4rem}
+}
+@media print {
+ body {font-size:10pt; padding:0}
+ fieldset,output {display:none}
+ .findings[hidden] {display:block!important}
+ tr[hidden] {display:table-row!important}
+ h2,h3,.title {break-after:avoid}
+ tr {break-inside:avoid}
+}

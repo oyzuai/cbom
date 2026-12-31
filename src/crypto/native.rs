@@ -6,9 +6,10 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod aot;
 mod apple;
 mod calls;
-mod lines;
+pub(super) mod lines;
 mod linux_kernel;
 mod loaded;
 mod names;
@@ -27,6 +28,16 @@ use super::{
 };
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
+pub(super) fn oqs_parameter(family: &str, text: &str) -> Option<Algorithm> {
+    if text.starts_with("OQS_") {
+        return None;
+    }
+    names::parameters::chosen(family, text, None)
+        .into_iter()
+        .next()
+        .map(|(a, _)| a)
+}
+
 pub(super) use names::{function, By, Meaning, LATER};
 use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
@@ -56,6 +67,33 @@ const BY_PROCESSOR: &str =
     "uses the AES instructions of the processor, for encryption or only to spread a hash table";
 /// The names of a file are read once, and no real one has this many.
 const MAX_SYMBOLS: usize = 4_000_000;
+/// Different symbols may name overlapping parts of a single string table.
+const MAX_NAMES: usize = 128 << 20;
+const MORE_NAMES: &str = "has more names than can be kept";
+
+/// Charge for an owned string and its entry in a tree or list.
+fn keep(room: &mut usize, name: &str) -> Result<(), &'static str> {
+    *room = room.checked_sub(name.len() + 64).ok_or(MORE_NAMES)?;
+    Ok(())
+}
+
+fn insert(names: &mut BTreeSet<String>, room: &mut usize, name: &str) -> Result<(), &'static str> {
+    if !names.contains(name) {
+        keep(room, name)?;
+        names.insert(name.to_owned());
+    }
+    Ok(())
+}
+
+fn plain(name: &str, apple: bool) -> &str {
+    let name = if apple {
+        name.strip_prefix('_').unwrap_or(name)
+    } else {
+        name
+    };
+    name.split('@').next().unwrap_or(name)
+}
+
 const MAX_PROCESSORS: usize = 32;
 /// The same for the libraries it needs.
 const MAX_NEEDS: usize = 4_096;
@@ -132,7 +170,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
-    match Names::read(&object, file) {
+    let names = match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
             super::libraries::native_links(
@@ -141,27 +179,44 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
                 names.needs.iter().take(MAX_NEEDS).map(String::as_str),
             );
             into.needs_libraries(&object, file, &names);
-            found(into, file, &object, &names, rust.as_ref());
+            found(into, file, &object, &names, rust.as_ref(), code);
+            Some(names)
         }
         // What is Rust was read.
-        Err(why) if rust.is_some() => into.missed(file.path, why),
+        Err(why) if rust.is_some() => {
+            into.missed(file.path, why);
+            None
+        }
         Err(why) => return Err(why),
-    }
+    };
     apple::signed(into, file);
     if is_dart {
         // Texts behind the program are none of its own.
-        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
-        let loaded = match &loaded[..] {
-            [] => &[file.bytes],
-            loaded => loaded,
-        };
-        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
+        let mut loaded = Vec::new();
+        let mut damaged = false;
+        for segment in object.segments() {
+            match segment.data() {
+                Ok(bytes) => loaded.push(bytes),
+                Err(_) => damaged = true,
+            }
+        }
+        if damaged {
+            into.missed(file.path, "has a Dart segment that could not be read");
+        } else if loaded.is_empty() {
+            loaded.push(file.bytes);
+        }
+        dart::read(into, file, &loaded, damaged || apple::is_encrypted(&object))?;
     }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
+    }
+    if let Some(names) = names {
+        if let Err(why) = aot::read(into, file, &object, &names) {
+            into.missed(file.path, why);
+        }
     }
     Ok(())
 }
@@ -278,6 +333,9 @@ struct Names {
     has: BTreeMap<String, u64>,
     /// Libraries with cryptography, of which it calls functions by number.
     by_number: BTreeSet<String>,
+    /// A real import of the entry point that takes a CNG algorithm identifier.
+    bcrypt_open: bool,
+    sbom: aot::Sbom,
     loaders: BTreeSet<&'static str>,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
@@ -297,6 +355,8 @@ impl Names {
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
+            bcrypt_open: false,
+            sbom: aot::Sbom::default(),
             loaders: BTreeSet::new(),
             is_unclear: false,
             needs: Vec::new(),
@@ -305,14 +365,7 @@ impl Names {
             owners: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
-        let plain = |name: &str| -> String {
-            let name = if apple {
-                name.strip_prefix('_').unwrap_or(name)
-            } else {
-                name
-            };
-            name.split('@').next().unwrap_or(name).to_owned()
-        };
+        let mut room = MAX_NAMES;
         let relocatable = object.kind() == ObjectKind::Relocatable;
         let mut count = 0;
         let all = object.symbols().map(|symbol| (symbol, false));
@@ -327,17 +380,24 @@ impl Names {
                 continue;
             }
             if symbol.is_undefined() {
-                names.calls.insert(plain(name));
+                insert(&mut names.calls, &mut room, plain(name, apple))?;
             } else if symbol.is_definition() {
+                names.sbom.symbol(name, symbol.address());
                 let is_code = symbol.kind() == SymbolKind::Text;
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
                 let offered = is_dynamic || apple && symbol.is_global();
                 if (offered || relocatable) && symbol.is_global() {
-                    names.offers.insert(plain(name));
+                    insert(&mut names.offers, &mut room, plain(name, apple))?;
                 } else if is_code && !name.ends_with("__thunk") {
                     // A thunk is the linker's way to somewhere far.
-                    names.has.insert(plain(name), symbol.address());
+                    let key = plain(name, apple);
+                    if let Some(address) = names.has.get_mut(key) {
+                        *address = symbol.address();
+                    } else {
+                        keep(&mut room, key)?;
+                        names.has.insert(key.to_owned(), symbol.address());
+                    }
                 }
             }
         }
@@ -351,25 +411,34 @@ impl Names {
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
-            names.offers.insert(plain(&name));
+            if let object::ExportTarget::Address { address } = symbol.target() {
+                names.sbom.symbol(&name, address);
+            }
+            insert(&mut names.offers, &mut room, plain(&name, apple))?;
         }
         if object.format() == object::BinaryFormat::Pe {
             let all = calls::imports(file.bytes, file.budget).ok_or(WORK)?;
             for (library, name) in all.functions {
-                names.windows(name, &String::from_utf8_lossy(library), file)?;
+                names.windows(name, &String::from_utf8_lossy(library), file, &mut room)?;
             }
             let libraries: BTreeSet<_> = all.libraries.into_iter().collect();
             let libraries = libraries.into_iter().map(String::from_utf8_lossy);
-            names.needs = libraries.map(Cow::into_owned).collect();
+            for library in libraries {
+                keep(&mut room, &library)?;
+                names.needs.push(library.into_owned());
+            }
             names.is_unclear |= all.is_unclear;
         } else if let Some(loaded) = loaded::read(object, file.budget) {
             names.is_unclear |= loaded.is_unclear;
-            names
-                .calls
-                .extend(loaded.calls.iter().map(|name| plain(name)));
-            names
-                .offers
-                .extend(loaded.offers.iter().map(|name| plain(name)));
+            for name in loaded.calls {
+                insert(&mut names.calls, &mut room, plain(&name, apple))?;
+            }
+            for name in loaded.offers {
+                insert(&mut names.offers, &mut room, plain(&name, apple))?;
+            }
+            for name in loaded.needs.iter().chain(&loaded.own) {
+                keep(&mut room, name)?;
+            }
             names.needs = loaded.needs;
             names.itself = loaded.own;
         } else if apple {
@@ -380,7 +449,11 @@ impl Names {
             for library in all.into_iter().flatten() {
                 match library {
                     Ok(library) => {
-                        found.insert(String::from_utf8_lossy(library.name()).into_owned());
+                        insert(
+                            &mut found,
+                            &mut room,
+                            &String::from_utf8_lossy(library.name()),
+                        )?;
                     }
                     Err(_) => names.is_unclear = true,
                 }
@@ -414,7 +487,11 @@ impl Names {
                     .ok_or(WORK)?;
                 let name = String::from_utf8_lossy(name);
                 let owner = system::Library::of(&String::from_utf8_lossy(library));
-                names.owners.insert(plain(&name), owner);
+                let key = plain(&name, apple);
+                if !names.owners.contains_key(key) {
+                    keep(&mut room, key)?;
+                }
+                names.owners.insert(key.to_owned(), owner);
             }
         }
         let offered = std::mem::take(&mut names.offers);
@@ -425,12 +502,19 @@ impl Names {
             .iter()
             .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
         {
-            names.descriptor_copies(object, file).ok_or(WORK)?;
+            names
+                .descriptor_copies(object, file, &mut room)
+                .ok_or(WORK)?;
         }
         Ok(names)
     }
 
-    fn descriptor_copies(&mut self, object: &object::File, file: &File) -> Option<()> {
+    fn descriptor_copies(
+        &mut self,
+        object: &object::File,
+        file: &File,
+        room: &mut usize,
+    ) -> Option<()> {
         if object.format() != object::BinaryFormat::Elf {
             return Some(());
         }
@@ -460,7 +544,8 @@ impl Names {
             let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
             if name.len() <= 64 && name.ends_with("_desc") {
                 let name = super::name(name);
-                self.calls.insert(name.clone());
+                insert(&mut self.calls, room, &name).ok()?;
+                keep(room, &name).ok()?;
                 self.descriptors.insert(address, name);
             }
         }
@@ -473,10 +558,15 @@ impl Names {
         name: Option<&[u8]>,
         library: &str,
         file: &File,
+        room: &mut usize,
     ) -> Result<(), Cow<'static, str>> {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
+            self.bcrypt_open |=
+                name == aot::CNG_OPEN.as_bytes() && library.eq_ignore_ascii_case("bcrypt.dll");
+            self.calls
+                .insert(String::from_utf8_lossy(name).into_owned());
             let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
@@ -486,11 +576,13 @@ impl Names {
                         .filter(|loader| *loader == name),
                 );
             }
-            self.owners
-                .insert(name.clone(), system::Library::of(library));
-            self.calls.insert(name);
+            insert(&mut self.calls, room, &name)?;
+            if !self.owners.contains_key(&name) {
+                keep(room, &name)?;
+            }
+            self.owners.insert(name, system::Library::of(library));
         } else if is_known(library) {
-            self.by_number.insert(library.to_ascii_lowercase());
+            insert(&mut self.by_number, room, &library.to_ascii_lowercase())?;
         }
         Ok(())
     }
@@ -541,6 +633,7 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
+    contents: Contents,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
@@ -594,6 +687,19 @@ fn found(
         .collect();
     let mut unassigned = ImportNotes::default();
     let mut owned = ImportNotes::default();
+    let oqs = needs(&["liboqs", "oqs"]);
+    let wolf = needs(&["libwolfssl", "wolfssl"]);
+    let function = |name: &str| {
+        if !oqs && name.starts_with("OQS_") {
+            return None;
+        }
+        if wolf && name.starts_with("wc_") {
+            if let Some(known) = names::parameters::wolf_call(name) {
+                return Some(known);
+            }
+        }
+        names::function(name)
+    };
     let imports = names.calls.iter().filter_map(|name| {
         use system::Library::{Softoken, TomCrypt, Xcrypt};
         let name = name.as_str();
@@ -732,10 +838,19 @@ fn found(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
         .collect();
     let lines = lines::of(object, &at, file.budget);
+    let include_wide = contents != Contents::None;
     let mut chooses = false;
+    let module = object.format() == object::BinaryFormat::Elf
+        && object.kind() == ObjectKind::Relocatable
+        && file.path.ends_with(".ko");
+    let mut allocations = BTreeSet::new();
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
+        if module && name.starts_with("crypto_alloc_") && names.calls.contains(*name) {
+            allocations.insert(*name);
+            continue;
+        }
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
             let function = code.as_ref().and_then(|code| code.function(call.at));
@@ -814,6 +929,14 @@ fn found(
                     reasons.insert(VERSIONS);
                 }
                 for call in &calls {
+                    if matches!(call.arguments[1], Some(Argument::Number(92))) {
+                        let groups = code
+                            .as_ref()
+                            .map(|code| chosen(code, &call.arguments, 3, By::Parameter("groups")))
+                            .unwrap_or_default();
+                        uses(into, &groups, &BTreeSet::from([caller(call)]));
+                        reasons.insert(names::GROUPS);
+                    }
                     // The lowest and the highest version of TLS.
                     if !matches!(call.arguments[1], Some(Argument::Number(123 | 124))) {
                         continue;
@@ -829,7 +952,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (*by != By::WideName || include_wide);
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = match by {
@@ -871,6 +994,11 @@ fn found(
         }
     }
 
+    if !allocations.is_empty() {
+        if let Err(reason) = linux_kernel::module(into, file, object, used, &mut allocations) {
+            reasons.insert(reason);
+        }
+    }
     let mut offers_unnamed = false;
     // What it offers to others is there, and nothing shows a use.
     for name in &names.offers {
@@ -888,7 +1016,7 @@ fn found(
                 any = true;
             }
             Some(Meaning::Chooses(_, by)) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (by != By::WideName || include_wide);
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -907,7 +1035,10 @@ fn found(
         }
     }
     for name in names.offers.iter().chain(names.has.keys()) {
-        if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
+        if let Some((algorithm, symbol)) = super::zig::linked(name) {
+            own.push(algorithm);
+            into.found(algorithm, None, place(Evidence::Linked, symbol, &nobody));
+        } else if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
             into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
         }
@@ -940,7 +1071,7 @@ fn found(
 
     // Where a name decides, those in the file are what it can be.
     if chooses {
-        for (text, all) in candidates(object, file) {
+        for (text, all) in candidates(object, file, include_wide) {
             for (algorithm, _) in all {
                 into.found(
                     algorithm,
@@ -1133,8 +1264,9 @@ fn by_text(
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
     };
+    // Which function is meant can't be told, but that one is.
+    let mut is_cut = false;
     let mut functions = BTreeMap::new();
-    let mut has_joined = false;
     texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
@@ -1156,15 +1288,16 @@ fn by_text(
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
-            if is_long || runs_on(text) || is_rust && address.is_some_and(|at| is_joined(text, at))
-            {
-                has_joined |= is_rust;
+            let runs_on =
+                runs_on(text) || text.starts_with("X25519") && !names::has_exact_name(text);
+            if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
+                is_cut |= is_rust || runs_on;
             } else {
                 functions.insert(text.to_owned(), meaning);
             }
         }
     });
-    if functions.is_empty() && libraries.is_empty() && !has_joined {
+    if functions.is_empty() && libraries.is_empty() && !is_cut {
         return;
     }
     for (name, meaning) in &functions {
@@ -1203,15 +1336,15 @@ fn unnamed(
             Some(at..at.checked_add(usize::try_from(size).ok()?)?)
         })
         .collect();
-    let arm = object.architecture() == object::Architecture::Aarch64;
-    let mut searched = 0;
+    let mut searched = 0usize;
     for range in &code {
-        searched += range.len().min(file.bytes.len());
+        searched = searched.checked_add(range.len().min(file.bytes.len()))?;
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find_with_names(
+    let mut found = by_marks(&marks::find_in_object(
         file.bytes,
-        if arm { &code } else { &[] },
+        &code,
+        object,
         own.iter().map(|algorithm| algorithm.name),
     ));
     let aes = calls::aes(object, file.bytes, &code);
@@ -1261,6 +1394,10 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
         _ => None,
     };
     match by {
+        By::Parameter(family) => {
+            let text = address.and_then(|at| code.text(at)).unwrap_or_default();
+            names::parameters::chosen(family, &text, number)
+        }
         By::Name => address
             .and_then(|at| code.text(at))
             .map(|text| spelled(&text))
@@ -1340,11 +1477,15 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 }
 
 /// Texts of the file that are the name of an algorithm and nothing else.
-fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
+fn candidates(
+    object: &object::File,
+    file: &File,
+    include_wide: bool,
+) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text, _| {
-        if text.len() > 48 || found.contains_key(text) {
+    texts(object, file, |text, address| {
+        if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
         let mut all = spelled(text);

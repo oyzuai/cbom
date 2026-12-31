@@ -463,7 +463,7 @@ pub(in crate::crypto) fn kernel(
     let whole = read.is_ok() && gap.is_none() && (language.is_some() || pieces.peek().is_none());
     let pieces = pieces.map(|piece| piece.text);
     let read = if language == Some(Language::Basic) {
-        kernel::look_text(into, file, pieces, Some("vb"))?
+        kernel::basic_pieces(into, file, pieces)?
     } else {
         kernel_csharp(into, file, pieces)?
     };

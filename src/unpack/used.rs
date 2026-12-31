@@ -12,6 +12,7 @@ use std::io;
 pub struct Rest {
     places: Runs,
     is_cut: bool,
+    has_other: bool,
 }
 
 impl Rest {
@@ -19,9 +20,19 @@ impl Rest {
     pub const MEMORY: u64 = Runs::MEMORY >> 4;
 
     pub fn add(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.keep(at, bytes, false)
+    }
+
+    /// Space between entries. Keep the pieces together so a file spanning them is read.
+    pub fn free(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.keep(at, bytes, true)
+    }
+
+    fn keep(&mut self, at: u64, bytes: &[u8], free: bool) -> io::Result<()> {
         if super::is_empty(bytes) {
             return Ok(());
         }
+        self.has_other |= !free;
         self.is_cut |= self.places.count() >= Self::MOST;
         match self.is_cut {
             true => Ok(()),
@@ -32,7 +43,12 @@ impl Rest {
     pub fn show(self, disk: &dyn Disk, name: &str, out: &mut dyn Out) {
         let size = self.places.size();
         if size > 0 {
-            out.file(name, &mut Pieces::new(disk, self.places, size));
+            let mut pieces = Pieces::new(disk, self.places, size);
+            if self.has_other {
+                out.file(name, &mut pieces);
+            } else {
+                out.remnants(name, &mut pieces);
+            }
         }
         if self.is_cut {
             out.missed(name, "is in more pieces than are kept");
