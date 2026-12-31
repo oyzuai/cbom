@@ -217,7 +217,7 @@ the lists under the table say what is known to go wrong.
 | Newer algorithms in TypeScript | Noble hybrid and SLH-DSA, jose | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | Newer algorithms in Ruby | OpenSSL key names | Yes | – | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
 | Newer algorithms in PHP | OpenSSL via direct FFI calls | In part, and it says so | – | – | 1 of 1 | – | – | – | – | – | – |
-| Newer algorithms in Rust | RustCrypto, pqcrypto and oqs paths | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in Rust | RustCrypto, pqcrypto crates and re-exports, oqs paths | Yes | – | – | 4 of 4 | 4 of 4 | – | – | – | – | – |
 | Newer algorithms in C and C++ | Linux imports of liboqs, wolfSSL and OpenSSL | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | Newer algorithms in C and C++ | Direct calls with library headers | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -699,6 +699,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Rust source recognizes pqcrypto kem and sign re-exports for Kyber and
+  Dilithium (0.16.1), ML-KEM, ML-DSA and simple SPHINCS+ variants (0.18.1).
+  Legacy labels stay distinct. Unknown parameter modules and wildcard
+  imports from kem, sign and parameter modules leave a partial result.
 - Julia source reports direct one-shot SHA calls after a module or explicit
   function import. Unknown syntax stops the scan. Macros, aliases, contexts
   and calls across files remain unresolved.

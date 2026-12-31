@@ -16290,7 +16290,27 @@ fn f() {
 }
 
 #[test]
+fn pqcrypto_globs_do_not_prove_the_origin_of_a_call() {
+    for code in [
+        "use pqcrypto::sign::mldsa44::*; fn f() { keypair(); }",
+        "use pqcrypto::kem::*; fn f() { mlkem999::keypair(); }",
+    ] {
+        let a = scan("sample.rs", code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{a}");
+        assert!(unread(&a).contains("wildcard"), "{a}");
+        assert!(!finds(&a, "ML-DSA-44"), "{a}");
+    }
+}
+
+#[test]
 fn pqcrypto_unknown_parameters_stay_unread() {
+    let other = scan(
+        "sample.rs",
+        b"use pqcrypto::sign::other; fn f() { other::keypair(); }",
+        Limits::default(),
+    );
+    assert_eq!(state(&other), "partial", "{other}");
+    assert!(unread(&other).contains("pqcrypto"), "{other}");
     for path in [
         "pqcrypto::kem::mlkem999",
         "pqcrypto::sign::mldsa65extra",
