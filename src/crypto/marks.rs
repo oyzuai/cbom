@@ -659,12 +659,14 @@ impl Tracker {
                 }
             }
         }
-        if has(Blake2bName) {
+        if script && has(Blake2bName) {
             blake[1].extend(&initial512);
         } else {
-            if !sha512 {
-                blake[1].extend(places(Start512));
-            }
+            // SHA-512 can account for these same words. A program can also
+            // carry the name in a list of algorithms unrelated to that code.
+            blake[1].extend(places(Start512).filter(|&start| {
+                !sha512 || places(Blake2bName).any(|at| start.abs_diff(at) <= NEAR)
+            }));
             if has(Blake2bText) {
                 blake[1].extend(places(Start512Weak));
             }
@@ -1342,6 +1344,31 @@ mod tests {
             bytes.extend([0xfe, 0x3f]);
         }
         assert!(names(&bytes).is_empty());
+    }
+
+    #[test]
+    fn a_distant_blake_label_does_not_claim_sha512_words() {
+        let mut sha = Vec::new();
+        for word in [
+            0x6a09_e667_f3bc_c908_u64,
+            0xbb67_ae85_84ca_a73b,
+            0x428a_2f98_d728_ae22,
+            0x7137_4491_23ef_65cd,
+        ] {
+            sha.extend(word.to_le_bytes());
+        }
+        assert_eq!(names(&sha), ["SHA-512"]);
+        for label in [b"\0BLAKE2b\0", b"\0blake2b\0"] {
+            let mut bytes = sha.clone();
+            bytes.resize(NEAR, 0);
+            bytes.extend(label);
+            assert_eq!(names(&bytes), ["BLAKE2b", "SHA-512"]);
+
+            let mut bytes = sha.clone();
+            bytes.resize(NEAR + 1, 0);
+            bytes.extend(label);
+            assert_eq!(names(&bytes), ["SHA-512"]);
+        }
     }
 
     #[test]
