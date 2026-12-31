@@ -533,7 +533,53 @@ fn a_disk_that_needs_another_file_says_so() {
 }
 
 #[test]
-fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
+fn a_vhdx_uses_the_newest_header_with_a_valid_sum_in_either_slot() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
+
+    // Give the newer header a pending log and a matching CRC-32C. The log
+    // must stop a read only while that header is valid (MS-VHDX 2.2.2).
+    let first = 64 << 10;
+    let second = 128 << 10;
+    let header = &mut disk[second..second + 4096];
+    header[48] = 1;
+    header[4..8].fill(0);
+    let mut sum = u32::MAX;
+    for &byte in header.iter() {
+        sum ^= u32::from(byte);
+        for _ in 0..8 {
+            sum = (sum >> 1) ^ if sum & 1 == 1 { 0x82f6_3b78 } else { 0 };
+        }
+    }
+    header[4..8].copy_from_slice(&(!sum).to_le_bytes());
+    for newest in [second, first] {
+        is_reported(name, &disk, "changes that were not written");
+        disk[newest + 4] ^= 1;
+        assert_eq!(scan(name, &disk)["findings"], expected);
+        disk[newest + 4] ^= 1;
+        let (left, right) = disk.split_at_mut(second);
+        left[first..first + 4096].swap_with_slice(&mut right[..4096]);
+    }
+}
+
+#[test]
+fn a_vhdx_requires_a_unique_current_header() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    // Both checksums still match, but neither sequence number is greater.
+    disk.copy_within((64 << 10)..(68 << 10), 128 << 10);
+    is_reported(name, &disk, "damaged");
+    // A tie with an invalid header does not disqualify the good one.
+    disk[(64 << 10) + 4] ^= 1;
+    assert!(scan(name, &disk)["findings"]
+        .to_string()
+        .contains("cert.pem"));
+}
+
+#[test]
+fn a_vhdx_rejects_two_damaged_headers() {
     let name = "dynamic.vhdx";
     let mut disk = image(name);
     let expected = scan(name, &disk)["findings"].clone();
@@ -545,8 +591,14 @@ fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
     // Even the last byte of the other header is covered by its sum.
     disk[(68 << 10) - 1] ^= 1;
     is_reported(name, &disk, "damaged");
+}
 
+#[test]
+fn a_vhdx_uses_the_region_table_copy_only_if_its_sum_checks() {
+    let name = "dynamic.vhdx";
     let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
     // Leave the signature intact but move the allocation table.
     disk[(192 << 10) + 34] ^= 0x20;
     assert_eq!(scan(name, &disk)["findings"], expected);
