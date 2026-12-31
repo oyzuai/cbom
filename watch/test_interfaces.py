@@ -19,6 +19,12 @@ class Interfaces(unittest.TestCase):
         self.assertEqual(rows, {"SSL_CTX_set_cipher_list": "unknown",
                                 "SSL_set_ciphersuites": "unknown", "SSL_new": "known"})
 
+    def test_digest_class_needs_a_known_stem(self):
+        prefix = "org.bouncycastle.crypto.digests."
+        expected = {prefix + "SHA256Digest": "known", prefix + "RIPEMD160Digest": "known",
+                    prefix + "SHA512tDigest": "unknown", prefix + "NullDigest": "unknown"}
+        self.assertEqual(api.table("bc", expected), expected)
+
     def test_declaration_limits(self):
         for sample in ({"a": None}, {"a": " "}, {"bad\nname": "SHA-256"}):
             with self.assertRaises(ValueError):
