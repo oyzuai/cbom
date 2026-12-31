@@ -278,11 +278,123 @@ fn qt_manager_encrypted_connections_follow_control_scopes() {
     );
 }
 
+#[test]
+fn qt_manager_logical_guard() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+void f(bool ready, QNetworkAccessManager *m, const QString &host) {
+    if (ready && m) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[3, 4],
+    );
+}
+
+#[test]
+fn qt_manager_condition_scope() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void f(QNetworkAccessManager *m, Plain *p, const QString &host) {
+    if (int n = 0; Plain *m = p) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[5],
+    );
+}
+
+#[test]
+fn qt_manager_const_other_client_scope() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+#include <QWebSocket>
+void f(QNetworkAccessManager *m, QWebSocket *p, const QString &host) {
+    if (const QWebSocket *m = p) (void)m;
+    m->connectToHostEncrypted(host);
+}",
+        &[5],
+    );
+}
+
+#[test]
+fn qt_manager_do_while_scope() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void f(QNetworkAccessManager *m, Plain *p, const QString &host) {
+    if (Plain *m = p) do {} while ((m->connectToHostEncrypted(host), false));
+    m->connectToHostEncrypted(host);
+}",
+        &[5],
+    );
+}
+
+#[test]
+fn qt_manager_unbraced_scope() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void f(bool ready, Plain *m, QNetworkAccessManager *p, const QString &host) {
+    if (ready) QNetworkAccessManager *m = p;
+    m->connectToHostEncrypted(host);
+}",
+        &[],
+    );
+}
+
+#[test]
+fn qt_manager_qualified_parameter() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+namespace Custom { struct QNetworkAccessManager { void connectToHostEncrypted(const QString &); }; }
+void f(Custom::QNetworkAccessManager *m, const QString &host) {
+    m->connectToHostEncrypted(host);
+}",
+        &[],
+    );
+}
+
+#[test]
+fn qt_manager_array_request() {
+    check(
+        "client.cpp",
+        "",
+        &[(
+            "#include <QNetworkAccessManager>
+void f(const QNetworkRequest &request) {
+    QNetworkAccessManager managers[1];
+    managers->get(request);
+}",
+            OPEN,
+        )],
+    );
+}
+
+#[test]
+fn qt_manager_global_qualified_request() {
+    check(
+        "client.cpp",
+        "",
+        &[(
+            "#include <QNetworkAccessManager>
+void f(const QNetworkRequest &request) {
+    ::QNetworkAccessManager manager;
+    manager.get(request);
+}",
+            OPEN,
+        )],
+    );
+}
+
 fn qt_manager_lines(program: &str, expected: &[u64]) {
     let code = format!(
         "#include <QNetworkAccessManager>\n\
          struct Plain {{ void connectToHostEncrypted(const QString &); }};\n{program}"
     );
+    qt_source_lines(&code, expected);
+}
+
+fn qt_source_lines(code: &str, expected: &[u64]) {
     let result = walk::bytes(
         code.as_bytes(),
         "client.cpp",
@@ -295,7 +407,12 @@ fn qt_manager_lines(program: &str, expected: &[u64]) {
         .iter()
         .filter(|finding| finding["name"] == "TLS")
         .flat_map(|finding| finding["occurrences"].as_array().unwrap())
-        .map(|place| place["line"].as_u64().unwrap())
+        .map(|place| {
+            assert_eq!(place["symbol"], "connectToHostEncrypted", "{result}");
+            assert_eq!(place["evidence"], "source", "{result}");
+            assert_eq!(place["caller"], "f", "{result}");
+            place["line"].as_u64().unwrap()
+        })
         .collect();
     assert_eq!(lines, expected, "{result}");
     let parts = result["detectors"][0]["parts"].to_string();

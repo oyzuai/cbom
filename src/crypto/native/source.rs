@@ -1444,9 +1444,11 @@ impl<'a> Reader<'a, '_> {
             && previous(1) == Some(&Word("new"));
         if self.clients.qt && caller.is_some() {
             self.leave_client_scopes(at);
+            // Function parameters are collected when the body opens. A bare
+            // name before ')' here is a use, as in if (ready && manager).
             if matches!(
                 next,
-                Some(Sign(b';' | b'=' | b'(' | b'{' | b',' | b':' | b')'))
+                Some(Sign(b';' | b'=' | b'(' | b'{' | b',' | b':' | b'['))
             ) {
                 self.qt_binding(at, word)?;
             }
@@ -2321,11 +2323,16 @@ impl<'a> Reader<'a, '_> {
             name => name,
         };
         if let (Word(ty), Some(Word(name))) = (&self.all[at].kind, name) {
-            let end = if self.clients.qt && depth == self.cpp_depth && self.in_control(at) {
-                self.control_end(at - 2)?
-            } else {
-                self.all.len()
-            };
+            let mut end = self.all.len();
+            if self.clients.qt {
+                let (start, qualified) = self.client_type(at)?;
+                if qualified && *ty == "QNetworkAccessManager" {
+                    return Some(());
+                }
+                if depth == self.cpp_depth {
+                    end = self.client_scope_end(start)?;
+                }
+            }
             self.bind_client(name, ty, depth, end);
         }
         Some(())

@@ -177,9 +177,8 @@ impl<'a> Reader<'a, '_> {
         let Word(class) = kind(ty) else {
             return Some(());
         };
-        let manager = *class == "QNetworkAccessManager" && (ty == 0 || kind(ty - 1) != &Sign(b':'));
         if super::STATEMENTS.contains(class)
-            || !manager
+            || *class != "QNetworkAccessManager"
                 && !self
                     .client_receivers
                     .iter()
@@ -187,20 +186,23 @@ impl<'a> Reader<'a, '_> {
         {
             return Some(());
         }
-        while ty >= 3 && kind(ty - 1) == &Sign(b':') && kind(ty - 2) == &Sign(b':') {
-            self.file.budget.spend(3)?;
-            ty -= 3;
-        }
-        while ty > 0 && matches!(kind(ty - 1), Word("const" | "volatile" | "static")) {
-            self.file.budget.spend(1)?;
-            ty -= 1;
-        }
-        if ty >= 2 && kind(ty - 1) == &Sign(b'(') {
-            if !self.in_control(ty) {
+        let (start, qualified) = self.client_type(ty)?;
+        let manager = *class == "QNetworkAccessManager" && !qualified;
+        // Only a declaration can hide a manager. Preserve direct manager
+        // declarations with storage specifiers, but skip call arguments.
+        if start > 0 && !self.in_control(start) {
+            let previous = kind(start - 1);
+            if previous == &Sign(b'(')
+                || !manager
+                    && !matches!(
+                        previous,
+                        Sign(b';' | b'{' | b'}' | b')' | b':') | Word("else" | "do")
+                    )
+            {
                 return Some(());
             }
-            scope.end = self.control_end(ty - 2)?;
         }
+        scope.end = self.client_scope_end(start)?;
         if manager {
             self.bind_client(name, class, scope.depth, scope.end);
         } else {
@@ -209,7 +211,31 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
-    pub(super) fn in_control(&self, ty: usize) -> bool {
+    // Locals and parameters use the same type spelling. A leading :: names
+    // the global type, while a named namespace can supply a different class.
+    pub(super) fn client_type(&self, mut at: usize) -> Option<(usize, bool)> {
+        let mut qualified = false;
+        while at >= 2 && self.all[at - 1].kind == Sign(b':') && self.all[at - 2].kind == Sign(b':')
+        {
+            self.file.budget.spend(2)?;
+            at -= 2;
+            if at == 0
+                || !matches!(self.all[at - 1].kind, Word(w) if !matches!(w, "const" | "volatile" | "static"))
+            {
+                break;
+            }
+            self.file.budget.spend(1)?;
+            qualified = true;
+            at -= 1;
+        }
+        while at > 0 && matches!(self.all[at - 1].kind, Word("const" | "volatile" | "static")) {
+            self.file.budget.spend(1)?;
+            at -= 1;
+        }
+        Some((at, qualified))
+    }
+
+    fn in_control(&self, ty: usize) -> bool {
         ty >= 2
             && self.all[ty - 1].kind == Sign(b'(')
             && matches!(
@@ -218,24 +244,55 @@ impl<'a> Reader<'a, '_> {
             )
     }
 
+    pub(super) fn client_scope_end(&self, start: usize) -> Option<usize> {
+        if self.in_control(start) {
+            return self.control_end(start - 2);
+        }
+        let Some(previous) = start.checked_sub(1) else {
+            return Some(self.all.len());
+        };
+        match self.all[previous].kind {
+            // A declaration used as an unbraced body ends with that statement.
+            Sign(b')') | Word("else" | "do") => return self.control_end(start),
+            Sign(b';') => {
+                // A condition can follow an initializer in the same header.
+                let mut groups = 0;
+                for i in (previous.saturating_sub(super::MAX_HEAD)..previous).rev() {
+                    self.file.budget.spend(1)?;
+                    match self.all[i].kind {
+                        Sign(b')' | b']' | b'}') => groups += 1,
+                        Sign(b'(' | b'[' | b'{') if groups > 0 => groups -= 1,
+                        Sign(b'(') if self.in_control(i + 1) => return self.control_end(i - 1),
+                        Sign(b'(' | b'{' | b';') if groups == 0 => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(self.all.len())
+    }
+
     // A condition or initializer belongs to the controlled statement, including
     // its else arm. Count unbraced nested ifs so each else binds to the nearest.
-    pub(super) fn control_end(&self, at: usize) -> Option<usize> {
+    fn control_end(&self, at: usize) -> Option<usize> {
         let mut groups = 0_usize;
         let mut branches = 0;
+        let mut do_loops = 0;
         for (i, token) in self.all.iter().enumerate().skip(at) {
             self.file.budget.spend(1)?;
             match token.kind {
                 Word("if") if groups == 0 => branches += 1,
+                Word("do") if groups == 0 => do_loops += 1,
                 Sign(b'(' | b'[' | b'{') => groups += 1,
                 Sign(b')' | b']' | b'}') => groups = groups.saturating_sub(1),
                 _ => {}
             }
             if groups == 0 && matches!(token.kind, Sign(b';' | b'}')) {
-                if branches > 0 && self.all.get(i + 1).is_some_and(|t| t.kind == Word("else")) {
-                    branches -= 1;
-                } else {
-                    return Some(i + 1);
+                match self.all.get(i + 1).map(|t| &t.kind) {
+                    Some(Word("while")) if do_loops > 0 => do_loops -= 1,
+                    Some(Word("else")) if branches > 0 => branches -= 1,
+                    _ => return Some(i + 1),
                 }
             }
         }
