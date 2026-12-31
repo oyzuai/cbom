@@ -690,6 +690,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Front Door policies lack group lists. Google Cloud profiles are recognized
   on Terraform SSL policies. Minimum versions and optional key exchanges
   can further restrict what a profile offers. No negotiated suite is inferred.
+- Tar PAX attributes on files, links and directories use the same readers as
+  file system attributes. SCHILY values are raw and LIBARCHIVE values are
+  base64. Matching consecutive LIBARCHIVE and SCHILY records in one header
+  count once. Standalone SCHILY names decode only GNU tar’s %25 and %3D.
 - A tar that ends exactly between two of its files looks like a whole one,
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
