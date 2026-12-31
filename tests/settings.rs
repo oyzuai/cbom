@@ -1277,6 +1277,37 @@ fn places(answer: &Value, name: &str) -> Vec<(String, u64)> {
 }
 
 #[test]
+fn repeated_fields_keep_each_value_line_and_parent() {
+    let answer = scan(
+        "values.yaml",
+        "a:
+  ssl_ciphers:
+    - TLS_AES_128_GCM_SHA256
+    - TLS_AES_256_GCM_SHA384
+  ssl_ciphers: TLS_AES_128_GCM_SHA256
+b:
+  ssl_ciphers: TLS_AES_256_GCM_SHA384
+env:
+  - name: TLS_MIN_VERSION
+    value: TLSv1.2
+  - name: TLS_MAX_VERSION
+    value: TLSv1.3
+",
+    );
+    assert_eq!(
+        places(&answer, "TLS"),
+        [
+            ("a.ssl_ciphers".to_owned(), 3),
+            ("a.ssl_ciphers".to_owned(), 4),
+            ("a.ssl_ciphers".to_owned(), 5),
+            ("b.ssl_ciphers".to_owned(), 7),
+            ("TLS_MIN_VERSION".to_owned(), 10),
+            ("TLS_MAX_VERSION".to_owned(), 12),
+        ]
+    );
+}
+
+#[test]
 fn the_keys_of_asp_net_are_told_by_their_place_alone() {
     let key = "0123456789abcdef".repeat(4);
     let text = format!(
