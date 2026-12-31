@@ -31,6 +31,13 @@ them into a draft. Nothing is published until an owner publishes the draft.
    for both the new download and its release page does the action try the previous
    list and check its digest. A missing asset on a published release, a failed
    publication check or a digest mismatch stops the action.
+
+   To rehearse the fallback locally on Linux, run
+   `bash action/test.sh target/release/oyzu-cbom` from the repository root
+   after building the release binary. The test uses local archives and mock
+   responses. It checks that a later run starts with the current version
+   again and that a network error on either download stops the action.
+   It does not publish a release.
 4. Once that is merged, start Release again with *draft*. It builds everything anew, stops
    if a single byte differs from the list, signs it, and checks its own signatures.
 5. An owner reads the [draft](https://github.com/oyzuai/cbom/releases) and publishes it,
