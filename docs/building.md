@@ -7,12 +7,11 @@ cargo build --release
 cargo test
 ```
 
-[oyzu](https://oyzu.ai) builds it too, and brings its own Rust. It runs on
-x86-64 only, so on ARM use cargo. Its plugin for Rust is a preview, which it wants to be
-told once:
+The [Oyzu](https://oyzu.ai) lock pins Rust plugin 0.1.3 for x86-64 Linux and Windows. Use
+Cargo until the Oyzu 0.5.0 release candidate is verified with this lock. Use Cargo on macOS
+(including Intel Macs) and on ARM, where the lock has no plugin payload.
 
 ```sh
-oyzu config set --global plugins.preview true
 oyzu build         # the program, under dist/
 oyzu build --full  # with the format, lint and tests
 ```

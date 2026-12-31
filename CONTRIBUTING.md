@@ -43,13 +43,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-If you have [oyzu](https://oyzu.ai), it builds the project too, and puts the
-program under `dist/`. This is up to you: plain cargo does everything. oyzu runs on x86-64
-only, so use cargo on ARM machines such as a Mac with Apple silicon.
+The [Oyzu](https://oyzu.ai) lock pins Rust plugin 0.1.3 for x86-64 Linux and Windows. Use
+Cargo until the Oyzu 0.5.0 release candidate is verified with this lock. Use Cargo on macOS
+(including Intel Macs) and on ARM, where the lock has no plugin payload.
 
 ```sh
-oyzu config set --global plugins.preview true   # once: oyzu 0.4.0 has Rust as a preview
-oyzu build         # the program
+oyzu build         # the program, under dist/
 oyzu build --full  # with the format, lint and tests
 ```
 
