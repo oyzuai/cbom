@@ -3,7 +3,7 @@
 //! Whatever can't be told apart, or brackets that don't fit together, make the
 //! whole file one that wasn't read.
 
-use crate::Budget;
+use crate::{crypto::linux_kernel::source_code::LineEnds, Budget};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
@@ -100,16 +100,11 @@ pub(super) fn is_before_value(word: &[u8]) -> bool {
 /// White space, some of which takes more than one byte.
 fn space(rest: &[u8]) -> usize {
     match rest {
-        [b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c, ..] => 1,
+        [b' ' | b'\t' | 0x0b | 0x0c, ..] => 1,
         [0xc2, 0xa0, ..] => 2,
-        [0xe2, 0x80, 0xa8 | 0xa9, ..] | [0xef, 0xbb, 0xbf, ..] => 3,
-        _ => 0,
+        [0xef, 0xbb, 0xbf, ..] => 3,
+        _ => LineEnds::JavaScript.width(rest),
     }
-}
-
-/// Four characters end a line, and with it a comment.
-fn ends_line(rest: &[u8]) -> bool {
-    matches!(rest, [b'\n' | b'\r', ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..])
 }
 
 fn is_name(byte: u8) -> bool {
@@ -204,9 +199,7 @@ impl Scanner<'_> {
     }
 
     fn line(&mut self) {
-        let rest = self.rest();
-        let end = (0..rest.len()).find(|at| ends_line(&rest[*at..]));
-        self.at = end.map_or(self.bytes.len(), |end| self.at + end);
+        self.at += LineEnds::JavaScript.offset(self.rest());
     }
 
     /// Bundlers write before each file where it came from.
@@ -391,10 +384,9 @@ impl Scanner<'_> {
         while let [rest @ .., b' ' | b'\t'] = before {
             before = rest;
         }
-        matches!(
-            before,
-            [] | [.., b'\n' | b'\r'] | [.., 0xe2, 0x80, 0xa8 | 0xa9]
-        )
+        before.is_empty()
+            || (before.len().saturating_sub(3)..before.len())
+                .any(|at| LineEnds::JavaScript.width(&before[at..]) == before.len() - at)
     }
 
     fn regex(&mut self) -> Option<()> {
@@ -402,9 +394,17 @@ impl Scanner<'_> {
         let mut at = start + 1;
         let mut in_class = false;
         loop {
+            if LineEnds::JavaScript.width(&self.bytes[at..]) != 0 {
+                return None;
+            }
             match self.bytes.get(at)? {
-                b'\n' | b'\r' => return None,
-                b'\\' => at += 1,
+                b'\\' => {
+                    at += 1;
+                    self.bytes.get(at)?;
+                    if LineEnds::JavaScript.width(&self.bytes[at..]) != 0 {
+                        return None;
+                    }
+                }
                 b'[' => in_class = true,
                 b']' => in_class = false,
                 b'/' if !in_class => break,

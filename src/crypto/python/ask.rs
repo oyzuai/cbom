@@ -903,7 +903,7 @@ impl Asker<'_, '_> {
         self.set(&settings);
         for command in commands {
             match command {
-                Some(command) => self.started(Some(command), is_fed, &[]),
+                Some(command) => self.started(Some(command), is_fed, None),
                 None => self.missed(COMMANDS),
             }
         }
@@ -914,15 +914,16 @@ impl Asker<'_, '_> {
         if settings.is_open {
             self.missed(ENVIRONMENT);
         }
-        if !settings.all.is_empty() {
-            self.started(None, false, &settings.all);
+        if !settings.is_empty() {
+            self.started(None, false, Some(settings));
         }
     }
 
-    fn started(&mut self, start: Option<Start>, is_fed: bool, settings: &[(String, String)]) {
+    fn started(&mut self, start: Option<Start>, is_fed: bool, settings: Option<&Settings>) {
         let caller = self.caller();
         let modules = self.program.modules;
         let here = &modules[self.module as usize];
+        let names = &*self.program.names;
         let place = Place {
             path: &here.path,
             line: self.line,
@@ -930,9 +931,11 @@ impl Asker<'_, '_> {
             caller: &caller,
             installed: here.installed,
             is_fed,
-            settings,
+            settings: settings
+                .into_iter()
+                .flat_map(|settings| settings.words(names)),
         };
-        settings::started(self.into, &self.budget, &place, start);
+        settings::started(self.into, &self.budget, place, start);
     }
 
     /// The text that is run would have to be read as a program too.

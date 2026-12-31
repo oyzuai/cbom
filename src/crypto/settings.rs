@@ -465,7 +465,7 @@ impl Words {
 }
 
 /// Where a program is started.
-pub(super) struct Place<'a> {
+pub(super) struct Place<'a, Environment> {
     pub path: &'a str,
     /// Zero if it isn't known.
     pub line: u32,
@@ -477,15 +477,15 @@ pub(super) struct Place<'a> {
     /// It is given something to read.
     pub is_fed: bool,
     /// Names and values that it finds in its environment.
-    pub settings: &'a [(String, String)],
+    pub settings: Environment,
 }
 
 /// A command in code of another language, which has a mark for each value that
 /// isn't known. Without one it is only the settings, which are for all of them.
-pub(super) fn started(
+pub(super) fn started<'a>(
     into: &mut Cryptography,
     budget: &Budget,
-    place: &Place,
+    place: Place<'_, impl IntoIterator<Item = (&'a str, &'a str)>>,
     start: Option<Start>,
 ) {
     let file = File {

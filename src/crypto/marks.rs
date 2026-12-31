@@ -6,7 +6,9 @@
 
 use crate::turned;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use object::{Object, ObjectSection, ObjectSegment, SectionFlags};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap},
     ops::Range,
     sync::LazyLock,
@@ -1073,6 +1075,34 @@ enum Instructions {
     Wasm,
 }
 
+fn unloaded_debug_info(bytes: &[u8]) -> Option<Range<usize>> {
+    let object = object::File::parse(bytes).ok()?;
+    let section = object.section_by_name(".debug_info")?;
+    let SectionFlags::Elf { sh_flags, .. } = section.flags() else {
+        return None;
+    };
+    if sh_flags.contains(object::elf::SHF_ALLOC) {
+        return None;
+    }
+    let range = |(start, size)| {
+        let start = usize::try_from(start).ok()?;
+        let end = start.checked_add(usize::try_from(size).ok()?)?;
+        (end <= bytes.len()).then_some(start..end)
+    };
+    let debug = range(section.file_range()?)?;
+    let mut has_loaded = false;
+    for segment in object.segments() {
+        let loaded = range(segment.file_range())?;
+        if !loaded.is_empty() {
+            has_loaded = true;
+            if loaded.start < debug.end && debug.start < loaded.end {
+                return None;
+            }
+        }
+    }
+    has_loaded.then_some(debug)
+}
+
 fn search(
     bytes: &[u8],
     code: &[Range<usize>],
@@ -1080,6 +1110,7 @@ fn search(
     known: impl IntoIterator<Item = &'static str>,
 ) -> Vec<Mark> {
     let mut tracker = Tracker::new();
+    let debug_info = OnceCell::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
         let part = SEARCH.parts[found.pattern().as_usize()];
         if SIGNS[part.0].0 == ScryptShort && found.len() != bytes.len() {
@@ -1089,6 +1120,14 @@ fn search(
             let after = bytes.get(found.end()..found.end() + 3).unwrap_or_default();
             let text = |bytes: &[u8]| bytes.len() == 3 && bytes.iter().all(u8::is_ascii_graphic);
             if !text(before) && !text(after) {
+                continue;
+            }
+            // DWARF offsets can also have printable bytes on either side.
+            let debug = debug_info.get_or_init(|| unloaded_debug_info(bytes));
+            if debug
+                .as_ref()
+                .is_some_and(|debug| debug.start <= found.start() && found.end() <= debug.end)
+            {
                 continue;
             }
         }

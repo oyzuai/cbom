@@ -49,6 +49,56 @@ fn check(name: &str, programs: &[(&str, &str)]) {
 }
 
 #[test]
+fn ordinary_go_fields() {
+    let report = scan(
+        "a.go",
+        r#"
+package p
+import "crypto/tls"
+import "crypto/x509"
+type ordinary struct { CipherSuites []uint16; SignatureAlgorithm int; InsecureSkipVerify bool }
+func f() {
+    o := ordinary{}
+    o.CipherSuites = []uint16{1}
+    o.SignatureAlgorithm = 2
+    o.InsecureSkipVerify = true
+    _, _ = tls.Config{}, x509.Certificate{}
+}
+"#,
+    );
+    assert_eq!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+    assert_eq!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+}
+
+#[test]
+fn go_embedded_tls_config() {
+    check(
+        "a.go",
+        &[(
+            "package p
+import \"crypto/tls\"
+type config struct { *tls.Config }
+func configure(c *config) {
+    c.InsecureSkipVerify = true
+}",
+            "off",
+        )],
+    );
+}
+
+#[test]
 fn a_check_that_is_set_on_an_object_is_at_its_own_line() {
     let program =
         "import requests\ns = requests.Session()\n\n\ns.verify = False\ns.get('https://a.b')\n";
@@ -390,6 +440,10 @@ fn go() {
         ),
         ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
         (
+            "type b struct { InsecureSkipVerify bool }; c := []*tls.Config{f(b{InsecureSkipVerify: true})}",
+            "none",
+        ),
+        (
             "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
             "none",
         ),
@@ -406,10 +460,14 @@ fn go() {
             "none",
         ),
         ("c.InsecureSkipVerify = true", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true", "off"),
         ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("var t struct { TLSClientConfig *tls.Config }; t.TLSClientConfig.InsecureSkipVerify = true", "off"),
         ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true\ngo f()", "off"),
         ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
         ("c.InsecureSkipVerify = false", "none"),
+        ("var c tls.Config; c.InsecureSkipVerify = false", "none"),
         ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
         (
             "c := &tls.Config{InsecureSkipVerify: true && insecure}",
@@ -426,10 +484,15 @@ fn go() {
             "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
             "maybe",
         ),
+        (
+            "var c tls.Config; c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "maybe",
+        ),
         // Nothing is set.
         ("if c.InsecureSkipVerify == true { f() }", "none"),
         ("if c.InsecureSkipVerify { f() }", "none"),
         ("x := other{InsecureSkipVerify: true}", "none"),
+        ("type other struct { InsecureSkipVerify bool }; x := other{InsecureSkipVerify: true}", "none"),
         ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
         ("// c.InsecureSkipVerify = true", "none"),
     ];
@@ -454,6 +517,10 @@ fn go() {
             ),
             (
                 "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "off",
+            ),
+            (
+                "package a\nimport \"net/http\"\nfunc f(t *http.Transport) { t.TLSClientConfig.InsecureSkipVerify = true }",
                 "off",
             ),
         ],
@@ -1706,4 +1773,52 @@ fn no_comment_hides_java_behind_a_carriage_return() {
     let found = &answer["findings"]["cryptography"][0];
     assert_eq!(found["name"], "MD5", "{answer}");
     assert_eq!(found["occurrences"][0]["line"], 2, "{answer}");
+}
+
+#[test]
+fn go_named_configuration_fields() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto/tls"
+type Options struct { Child *tls.Config; CipherSuites []uint16 }
+func set(o *Options) { o.CipherSuites = []uint16{1} }
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+}
+
+#[test]
+fn go_hash_method_expression() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto"
+type H = crypto.Hash
+var _ = H.New(crypto.SHA256)
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|finding| finding["name"] == "SHA-256")),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
 }
