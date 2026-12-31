@@ -3134,8 +3134,8 @@ fn a_private_key_leaves_other_rows_to_other_readers() {
 #[test]
 fn bind_reads_tsig_key_algorithms_by_number() {
     for (number, algorithm) in [
-        (157, "HMAC-MD5"),
         (161, "HMAC-SHA-1"),
+        (157, "HMAC-MD5"),
         (162, "HMAC-SHA-224"),
         (163, "HMAC-SHA-256"),
         (164, "HMAC-SHA-384"),
@@ -3151,6 +3151,19 @@ fn bind_reads_tsig_key_algorithms_by_number() {
         );
         assert!(
             answer["findings"].to_string().contains("secret-key"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
+
+        let text = format!("example. IN KEY 512 3 {number} dGVzdA==\n");
+        let answer = scan("Kexample.key", text.as_bytes(), Limits::default());
+        assert_eq!(
+            state(&answer),
+            "covered",
+            "KEY algorithm {number}: {answer}"
+        );
+        assert!(
+            answer["findings"].to_string().contains(algorithm),
             "{answer}"
         );
         assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
@@ -9633,6 +9646,43 @@ fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
 }
 
 #[test]
+fn report_names_distinguish_literal_escapes_from_invisible_characters() {
+    let report = |suffix: &str| {
+        let mut answer = scan("app.jar", &zip(&[("A.class", &md5())]), Limits::default());
+        answer["unread_paths"] = json!([]);
+        let place = &mut answer["findings"]["cryptography"][0]["occurrences"][0];
+        place["caller"] = json!(format!("owner{suffix}"));
+        place["source"] = json!(format!("file{suffix}.java:4"));
+        let artifacts = [Artifact {
+            name: "app.jar",
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        let bill = cyclonedx::bill(&artifacts);
+        let place = &bill["components"][1]["evidence"]["occurrences"][0];
+        assert!(place["bom-ref"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("owner{suffix}")));
+        let log = sarif::log(&artifacts);
+        (
+            place["additionalContext"].clone(),
+            log["runs"][0]["results"][0]["message"]["text"].clone(),
+        )
+    };
+    let hidden = report("\u{200b}");
+    let literal = report(r"\u{200b}");
+    assert_ne!(hidden.0, literal.0);
+    assert_ne!(hidden.1, literal.1);
+    assert!(literal
+        .0
+        .as_str()
+        .unwrap()
+        .contains(r"owner\\u{200b} at file\\u{200b}.java:4"));
+}
+
+#[test]
 fn names_stay_plain_text_in_sarif() {
     let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
@@ -12775,7 +12825,18 @@ fn distinct_native_names_that_share_their_bytes_are_bounded() {
     let mut program = library(62, &parts);
     // Enough work is allowed to read all the names.
     program.resize(6 << 20, 0);
-    is_reported("tool", &program, "has more names than can be kept");
+    let reason = "has more names than can be kept";
+    is_reported("tool", &program, reason);
+
+    // The CLI runs under the usual memory limit. A readable sibling must
+    // leave a partial report that still names the program it could not read.
+    let archive = zip(&[("tool", &program), ("later.sh", b"sha256sum file\n")]);
+    let said = is_cheap("tools.zip", &archive);
+    assert!(said.contains("read in part"), "{said}");
+    assert!(
+        said.contains(&format!("tools.zip!/tool: {reason}")),
+        "{said}"
+    );
 }
 
 /// Names that end late, or are not text, or don't end.
@@ -15243,6 +15304,32 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
+
+#[test]
+fn a_go_list_used_at_many_places_leaves_room_for_the_rest() {
+    let mut source =
+        String::from("package p\nimport (\"crypto/md5\"; \"crypto/tls\")\nvar s = []uint16{");
+    source +=
+        &"tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, "
+            .repeat(1_000);
+    source += "}\nfunc f(c *tls.Config) { md5.New(); ";
+    source += &"c.CipherSuites = s; ".repeat(10_000);
+    source += "}\n";
+    let mut detector = Cryptography::of_source([]);
+    let report = walk::bytes(
+        source.as_bytes(),
+        "a.go",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let findings = report["findings"]["cryptography"].as_array().unwrap();
+    for name in ["MD5", "AES-GCM-128"] {
+        assert!(findings.iter().any(|item| item["name"] == name), "{name}");
+    }
+    let parts = report["detectors"][0]["parts"].to_string();
+    assert!(parts.contains("settings were not all read"), "{parts}");
+    assert!(!parts.contains("more uses"), "{parts}");
 }
 
 #[test]

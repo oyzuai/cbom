@@ -754,6 +754,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   there can be more. A module in a script is found in base64, hex, a list of
   numbers or the bytes themselves, also compressed as zlib or gzip. One that was
   packed in another way is only told by the code that runs it.
+- Native symbol names share a 128 MiB allowance for retained entries in each
+  object. A Windows import can be kept both as a call and in the library index.
+  A report that exceeds this allowance names the program as incompletely read.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
@@ -868,7 +871,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   cut into pieces of up to 21 bytes, or written as a text of its own kind.
 - Package checksum inventory covers Debian md5sums, RPM header, payload and file
   digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.
-  The reader records the algorithm without verifying the checksum or establishing trust.
+  IMA type 4 requires a matching digest length. Truncated Tiger and Whirlpool
+  variants retain their lengths. Streebog is listed as GOST R 34.11-2012-256 or
+  GOST R 34.11-2012-512. The reader does not verify checksums or establish trust.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of

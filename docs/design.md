@@ -270,9 +270,10 @@ it is, and has a reader for each:
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
 
 DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
-modulus bit length of RSA public keys. DS and CDS name the key algorithm and
-digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
-delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+modulus bit length of RSA public keys. BIND KEY records and private key files
+recognize HMAC algorithm numbers 157 and 161–165. DS and CDS name the key
+algorithm and digest. RRSIG and SIG name the signature algorithm. DNS key,
+signer and delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
 NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
 SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
 `managed-keys` and `trusted-keys` name the algorithms in their key and digest
@@ -813,6 +814,21 @@ runs out, the answer says that the reader could not follow every digest argument
 **Known limits.** When the reader follows a wrapper parameter in a package with
 several files, it reports the possibility of other callers in that package. The
 reader does not check which of those files names the wrapper.
+
+Go source reads certificate-check flags, cipher suites and signature algorithms on resolved
+TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direct assignment
+of true is recognized from a standard TLS import or a TLS configuration field selector when
+there is no custom check. The reader follows known constants, slice literals and built-in
+append calls. It names the suites selected by the configuration field and reads settings in
+composite literals, including values sent on channels. The reader takes verification
+callbacks from keyed literals and assignments and follows possible receivers, including
+cloned TLS configurations. It follows writes to transports and servers in straight-line code
+and leaves the choice open when execution order is unknown. Direct certificate-check
+assignments on declared TLS types can be read independently of value tracking. Certificate checks and
+signature settings share the ordinary findings budget.
+Cipher-suite lists use a separate limit. Suites read from package lists can appear alongside a
+coverage note when other files may affect the choice. Open settings include a source line when
+available.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
