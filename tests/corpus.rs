@@ -2424,6 +2424,9 @@ the lists under the table say what is known to go wrong.
          \x20 the primary header only, up to 1 MiB with up to 64 KiB of JSON. Office and KeePass\n\
          \x20 metadata are limited to 1 MiB. SQLCipher settings come from explicit SQL pragmas,\n\
          \x20 never from guessing which database a file might be.\n\
+         - Authenticode inventory covers file digests, signers, nested signatures,\n\
+         \x20 countersigners and RFC 3161 message imprints and signers. It follows up to\n\
+         \x20 four levels and 32 nested values. Neither trust nor signing times are verified.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
          - Oversized nested 7z archives share two rewinds per solid folder. Two files\n\
          \x20 can each rewind once or one can rewind twice. Earlier files count again on\n\

@@ -2831,6 +2831,48 @@ fn an_unknown_file_at_an_extension_signature_path_is_reported() {
 }
 
 #[test]
+fn nested_signature_metadata_is_bounded() {
+    use made::signed_data::{attribute, signed};
+    let id = b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01";
+    let mixed = signed(
+        &[
+            attribute(&[42, 3], &[5, 0]),
+            attribute(b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x06", &[4, 0]),
+            attribute(id, &signed(&[], false)),
+        ]
+        .concat(),
+        false,
+    );
+    let input = zip(&[(".signature.p7s", &mixed)]);
+    let report = scan("mixed.vsix", &input, Limits::default());
+    assert!(
+        unread(&report).contains("unsigned attributes")
+            && unread(&report).contains("nested signature"),
+        "{report}"
+    );
+    assert!(
+        report["findings"]
+            .to_string()
+            .contains("PKCS #7 nested signer"),
+        "{report}"
+    );
+    let mut nested = signed(&[], false);
+    for _ in 0..8 {
+        nested = signed(&attribute(id, &nested), false);
+    }
+    let wide = signed(&attribute(id, &signed(&[], false)).repeat(40), false);
+    for bytes in [nested, wide] {
+        let input = zip(&[(".signature.p7s", &bytes)]);
+        let result = scan("large.vsix", &input, Limits::default());
+        assert!(
+            unread(&result).contains("signature metadata limit"),
+            "{result}"
+        );
+        assert!(finds(&result, "SHA-256"), "{result}");
+    }
+}
+
+#[test]
 fn unread_extension_signatures_are_named() {
     let xpi = zip(&[
         ("META-INF/cose.sig", b"\xd8\x62\x84"),

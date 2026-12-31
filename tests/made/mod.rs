@@ -1,5 +1,7 @@
 //! Artifacts that no compiler or archiver makes, written here byte by byte.
 
+#[allow(dead_code)]
+pub mod signed_data;
 use flate2::{write::GzEncoder, Compression};
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, ZipWriter};
