@@ -16274,6 +16274,78 @@ fn inventory_tables_treat_paths_as_text() {
 }
 
 #[test]
+fn pqcrypto_reexports_keep_prestandard_names_separate() {
+    let code = b"use pqcrypto::kem::mlkem768 as modern;
+fn f() {
+    modern::keypair();
+    pqcrypto::sign::mldsa65::keypair();
+    pqcrypto::kem::kyber768::keypair();
+    pqcrypto::sign::dilithium3::keypair();
+    pqcrypto::sign::sphincssha2128fsimple::keypair();
+}";
+    let a = scan("sample.rs", code, Limits::default());
+    assert_eq!(state(&a), "covered", "{a}");
+    for name in [
+        "ML-KEM-768",
+        "ML-DSA-65",
+        "Kyber768",
+        "Dilithium3",
+        "SPHINCS+-SHA2-128f-simple",
+    ] {
+        assert!(
+            a["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["name"] == name),
+            "{name} {a}"
+        );
+    }
+}
+
+#[test]
+fn pqcrypto_globs_do_not_prove_the_origin_of_a_call() {
+    for code in [
+        "use pqcrypto::sign::mldsa44::*; fn f() { keypair(); }",
+        "use pqcrypto::kem::*; fn f() { mlkem999::keypair(); }",
+    ] {
+        let a = scan("sample.rs", code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{a}");
+        assert!(unread(&a).contains("wildcard"), "{a}");
+        assert!(!finds(&a, "ML-DSA-44"), "{a}");
+    }
+}
+
+#[test]
+fn pqcrypto_unknown_parameters_stay_unread() {
+    let other = scan(
+        "sample.rs",
+        b"use pqcrypto::sign::other; fn f() { other::keypair(); }",
+        Limits::default(),
+    );
+    assert_eq!(state(&other), "partial", "{other}");
+    assert!(unread(&other).contains("pqcrypto"), "{other}");
+    for path in [
+        "pqcrypto::kem::mlkem999",
+        "pqcrypto::sign::mldsa65extra",
+        "pqcrypto_kyber::kyber76890s",
+    ] {
+        let code = format!("fn f() {{ {path}::keypair(); }}");
+        let a = scan("sample.rs", code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{a}");
+        assert!(unread(&a).contains("unknown parameter set"), "{a}");
+        assert!(!finds(&a, "ML-DSA-65") && !finds(&a, "Kyber768"), "{a}");
+    }
+    let a = scan(
+        "sample.rs",
+        b"fn f() { other::kem::mlkem768::keypair(); }",
+        Limits::default(),
+    );
+    assert!(!finds(&a, "ML-KEM-768"));
+    assert_eq!(state(&a), "covered", "{a}");
+}
+
+#[test]
 fn newer_parameters_need_a_known_set() {
     for (file, code) in [
         ("unknown.py", "import oqs\noqs.Signature('ML-DSA-999')"),

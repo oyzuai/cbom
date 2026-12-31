@@ -2268,6 +2268,10 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
+         - Rust source recognizes pqcrypto kem and sign re-exports for Kyber and\n\
+         \x20 Dilithium (0.16.1), ML-KEM, ML-DSA and simple SPHINCS+ variants (0.18.1).\n\
+         \x20 Legacy labels stay distinct. Unknown parameter modules and wildcard\n\
+         \x20 imports from kem, sign and parameter modules leave a partial result.\n\
          - Julia source reports direct one-shot SHA calls after a module or explicit\n\
          \x20 function import. Unknown syntax stops the scan. Macros, aliases, contexts\n\
          \x20 and calls across files remain unresolved.\n\

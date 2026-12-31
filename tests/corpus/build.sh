@@ -25,7 +25,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # build-aot.py builds these images with its own pinned toolchains.
 mkdir -p "$out"
+# newer.* are hand-written source fixtures, with no build step.
 find "$out" -mindepth 1 -maxdepth 1 \
+  ! -name 'newer.*' \
   ! -name dotnet-aot-linux-x64-clean.zst \
   ! -name dotnet-aot-linux-x64-planted.zst \
   ! -name graal-aot-linux-x64-planted.zst \
