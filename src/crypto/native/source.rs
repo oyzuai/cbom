@@ -796,13 +796,6 @@ fn system_bindings<'a>(
     Some((local, changed))
 }
 
-struct ClientReceiver<'a> {
-    depth: usize,
-    name: &'a str,
-    ty: &'a str,
-    shadowed_at: Option<usize>,
-}
-
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
@@ -816,7 +809,7 @@ struct Reader<'a, 'b> {
     changed: HashSet<&'a str>,
     clients: clients::Headers,
     client_macros: HashMap<&'a str, clients::Alias<'a>>,
-    client_receivers: Vec<ClientReceiver<'a>>,
+    client_receivers: Vec<clients::Receiver<'a>>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
@@ -975,7 +968,7 @@ impl<'a> Reader<'a, '_> {
                             self.file.budget.spend(1)?;
                             if matches!(self.all[index].kind,Word(ty) if self.clients.receiver(ty))
                             {
-                                self.client_receiver(index, depth + 1);
+                                self.client_receiver(index, depth + 1)?;
                             }
                         }
                     }
@@ -996,15 +989,7 @@ impl<'a> Reader<'a, '_> {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
                     self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
-                    self.client_receivers.retain_mut(|receiver| {
-                        if receiver
-                            .shadowed_at
-                            .is_some_and(|depth| depth > self.cpp_depth)
-                        {
-                            receiver.shadowed_at = None;
-                        }
-                        receiver.depth <= self.cpp_depth
-                    });
+                    self.leave_client_scopes(at);
                     while self
                         .cpp_imports
                         .last()
@@ -1457,25 +1442,20 @@ impl<'a> Reader<'a, '_> {
             && self.cpp_depth != 0
             && word == "QSslSocket"
             && previous(1) == Some(&Word("new"));
-        if self.clients.receiver(word) && (caller.is_some() || allocated_socket) {
-            self.client_receiver(at, self.cpp_depth);
-        }
-        // A local of another type can hide a manager until its block ends.
-        if self.clients.qt
-            && caller.is_some()
-            && matches!(next, Some(Sign(b';' | b'=' | b'(' | b'{' | b',')))
-            && is_declared(self.all, at)
-        {
-            if let Some(receiver) = self
-                .client_receivers
-                .iter_mut()
-                .rev()
-                .find(|r| r.name == word)
-            {
-                if receiver.ty == "QNetworkAccessManager" && receiver.depth < self.cpp_depth {
-                    receiver.shadowed_at.get_or_insert(self.cpp_depth);
-                }
+        if self.clients.qt && caller.is_some() {
+            self.leave_client_scopes(at);
+            if matches!(
+                next,
+                Some(Sign(b';' | b'=' | b'(' | b'{' | b',' | b':' | b')'))
+            ) {
+                self.qt_binding(at, word)?;
             }
+        }
+        if self.clients.receiver(word)
+            && word != "QNetworkAccessManager"
+            && (caller.is_some() || allocated_socket)
+        {
+            self.client_receiver(at, self.cpp_depth)?;
         }
         let qualified = next == Some(&Sign(b':'))
             && self
@@ -2321,7 +2301,7 @@ impl<'a> Reader<'a, '_> {
         })
     }
 
-    fn client_receiver(&mut self, at: usize, depth: usize) {
+    fn client_receiver(&mut self, at: usize, depth: usize) -> Option<()> {
         let mut rest = self.all[at + 1..].iter().map(|token| &token.kind);
         let name = match rest.next() {
             Some(Sign(b'*' | b'&')) => rest.next(),
@@ -2340,20 +2320,15 @@ impl<'a> Reader<'a, '_> {
             }
             name => name,
         };
-        if let Some(Word(name)) = name {
-            if self.client_receivers.len() < 32 {
-                if let Word(ty) = self.all[at].kind {
-                    self.client_receivers.push(ClientReceiver {
-                        depth,
-                        name,
-                        ty,
-                        shadowed_at: None,
-                    });
-                }
+        if let (Word(ty), Some(Word(name))) = (&self.all[at].kind, name) {
+            let end = if self.clients.qt && depth == self.cpp_depth && self.in_control(at) {
+                self.control_end(at - 2)?
             } else {
-                self.reasons.insert(ADDRESS);
-            }
+                self.all.len()
+            };
+            self.bind_client(name, ty, depth, end);
         }
+        Some(())
     }
 
     fn cpp_address(&mut self, at: usize, index: usize, place: Occurrence) -> Option<()> {

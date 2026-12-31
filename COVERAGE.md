@@ -603,8 +603,10 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers
   assigned with `new` and used in the same function, and POCO HTTPS sessions
   constructed with `std::make_unique` or `std::make_shared`.
-  Calls to `connectToHostEncrypted` on a `QNetworkAccessManager` object or
-  pointer count as TLS when the matching header is visible.
+  A direct `connectToHostEncrypted` call counts as TLS when the visible local
+  object or pointer is a `QNetworkAccessManager` and its header is included.
+  The reader follows up to 32 client receivers at once. It can miss calls
+  through members, aliases or complex declarations.
   A literal header macro and simple one-URL cpr or Mongoose forwarding macros
   are followed in the same file, up to 32 unconditional definitions at once.
   Other indirect includes, wrappers and

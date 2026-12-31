@@ -2,6 +2,8 @@
 //! Match a library's header and receiver or namespace together.
 use super::{place, Checks, Evidence, Kind::*, Reader, Value, ADDRESS};
 
+const UNCLEAR_RECEIVER: &str = "calls connectToHostEncrypted on a receiver whose type is unclear";
+
 #[derive(Default)]
 pub(super) struct Headers {
     pub(super) cpr: bool,
@@ -70,7 +72,176 @@ pub(super) enum Alias<'a> {
     Forward(&'a str),
 }
 
+#[derive(Clone, Copy)]
+struct Scope {
+    depth: usize,
+    end: usize,
+}
+
+pub(super) struct Receiver<'a> {
+    pub(super) name: &'a str,
+    pub(super) ty: &'a str,
+    scope: Scope,
+    // Only the first intervening declaration matters. A new client gets its
+    // own slot, even if it reuses a name hidden in an enclosing block.
+    hidden: Option<(Scope, bool)>,
+}
+
 impl<'a> Reader<'a, '_> {
+    pub(super) fn leave_client_scopes(&mut self, at: usize) {
+        let active = |scope: Scope| scope.depth <= self.cpp_depth && at < scope.end;
+        self.client_receivers.retain_mut(|r| {
+            r.hidden = r.hidden.filter(|&(scope, _)| active(scope));
+            active(r.scope)
+        });
+    }
+
+    pub(super) fn bind_client(&mut self, name: &'a str, ty: &'a str, depth: usize, end: usize) {
+        let scope = Scope { depth, end };
+        if self.client_receivers.len() < 32 {
+            self.client_receivers.push(Receiver {
+                name,
+                ty,
+                scope,
+                hidden: None,
+            });
+        } else {
+            self.reasons.insert(ADDRESS);
+            self.hide_manager(name, scope, false);
+        }
+    }
+
+    fn hide_manager(&mut self, name: &str, scope: Scope, uncertain: bool) {
+        if let Some(r) = self
+            .client_receivers
+            .iter_mut()
+            .rev()
+            .find(|r| r.name == name)
+        {
+            if r.ty == "QNetworkAccessManager" {
+                r.hidden.get_or_insert((scope, uncertain));
+            }
+        }
+    }
+
+    // Look for a local declaration at the name, so initializers before a later
+    // declarator still see the outer binding. Skip commas inside nested groups.
+    pub(super) fn qt_binding(&mut self, at: usize, name: &'a str) -> Option<()> {
+        let kind = |i: usize| &self.all[i].kind;
+        let mut start = at;
+        while start > 0
+            && matches!(
+                kind(start - 1),
+                Sign(b'*' | b'&') | Word("const" | "volatile")
+            )
+        {
+            self.file.budget.spend(1)?;
+            start -= 1;
+        }
+        if start == 0 {
+            return Some(());
+        }
+        let mut scope = Scope {
+            depth: self.cpp_depth,
+            end: self.all.len(),
+        };
+        let mut ty = start - 1;
+        if kind(ty) == &Sign(b',') {
+            let mut groups = 0;
+            while ty > 0 {
+                self.file.budget.spend(1)?;
+                if at - ty > super::MAX_HEAD {
+                    self.hide_manager(name, scope, true);
+                    return Some(());
+                }
+                match kind(ty - 1) {
+                    Sign(b')' | b']' | b'}') => groups += 1,
+                    Sign(b'(' | b'[' | b'{') if groups > 0 => groups -= 1,
+                    Sign(b';' | b'{' | b'(') if groups == 0 => break,
+                    _ => {}
+                }
+                ty -= 1;
+            }
+            while ty < start && matches!(kind(ty), Word("const" | "volatile" | "static")) {
+                self.file.budget.spend(1)?;
+                ty += 1;
+            }
+            while ty + 3 < start && kind(ty + 1) == &Sign(b':') && kind(ty + 2) == &Sign(b':') {
+                self.file.budget.spend(3)?;
+                ty += 3;
+            }
+            if !matches!(kind(ty + 1), Word(_) | Sign(b'*' | b'&')) {
+                return Some(());
+            }
+        }
+        let Word(class) = kind(ty) else {
+            return Some(());
+        };
+        let manager = *class == "QNetworkAccessManager" && (ty == 0 || kind(ty - 1) != &Sign(b':'));
+        if super::STATEMENTS.contains(class)
+            || !manager
+                && !self
+                    .client_receivers
+                    .iter()
+                    .any(|r| r.name == name && r.ty == "QNetworkAccessManager")
+        {
+            return Some(());
+        }
+        while ty >= 3 && kind(ty - 1) == &Sign(b':') && kind(ty - 2) == &Sign(b':') {
+            self.file.budget.spend(3)?;
+            ty -= 3;
+        }
+        while ty > 0 && matches!(kind(ty - 1), Word("const" | "volatile" | "static")) {
+            self.file.budget.spend(1)?;
+            ty -= 1;
+        }
+        if ty >= 2 && kind(ty - 1) == &Sign(b'(') {
+            if !self.in_control(ty) {
+                return Some(());
+            }
+            scope.end = self.control_end(ty - 2)?;
+        }
+        if manager {
+            self.bind_client(name, class, scope.depth, scope.end);
+        } else {
+            self.hide_manager(name, scope, *class == "auto");
+        }
+        Some(())
+    }
+
+    pub(super) fn in_control(&self, ty: usize) -> bool {
+        ty >= 2
+            && self.all[ty - 1].kind == Sign(b'(')
+            && matches!(
+                self.all[ty - 2].kind,
+                Word("if" | "for" | "while" | "switch" | "catch")
+            )
+    }
+
+    // A condition or initializer belongs to the controlled statement, including
+    // its else arm. Count unbraced nested ifs so each else binds to the nearest.
+    pub(super) fn control_end(&self, at: usize) -> Option<usize> {
+        let mut groups = 0_usize;
+        let mut branches = 0;
+        for (i, token) in self.all.iter().enumerate().skip(at) {
+            self.file.budget.spend(1)?;
+            match token.kind {
+                Word("if") if groups == 0 => branches += 1,
+                Sign(b'(' | b'[' | b'{') => groups += 1,
+                Sign(b')' | b']' | b'}') => groups = groups.saturating_sub(1),
+                _ => {}
+            }
+            if groups == 0 && matches!(token.kind, Sign(b';' | b'}')) {
+                if branches > 0 && self.all.get(i + 1).is_some_and(|t| t.kind == Word("else")) {
+                    branches -= 1;
+                } else {
+                    return Some(i + 1);
+                }
+            }
+        }
+        Some(self.all.len())
+    }
+
     // Remember only literal header names and exact one-argument forwards.
     // A different definition shadows the old one, even when unsupported.
     pub(super) fn client_macro(
@@ -172,18 +343,16 @@ impl Reader<'_, '_> {
             if receiver.ty == "QNetworkAccessManager" {
                 // A member or namespace name is not the local manager.
                 let mut before = self.all[..index].iter().rev().map(|t| &t.kind);
-                if receiver.shadowed_at.is_some()
-                    || matches!(
-                        (before.next(), before.next()),
-                        (Some(Sign(b'.')), _)
-                            | (Some(Sign(b'>')), Some(Sign(b'-')))
-                            | (Some(Sign(b':')), Some(Sign(b':')))
-                    )
-                {
+                if matches!(
+                    (before.next(), before.next()),
+                    (Some(Sign(b'.')), _)
+                        | (Some(Sign(b'>')), Some(Sign(b'-')))
+                        | (Some(Sign(b':')), Some(Sign(b':')))
+                ) {
                     return None;
                 }
             }
-            Some(receiver.ty)
+            Some(receiver)
         };
         let target = at + usize::from(!direct);
         match word {
@@ -218,14 +387,24 @@ impl Reader<'_, '_> {
                 return self.cpp_address(target, 0, occurrence())
             }
             "SslCredentials" if h.grpc && direct && scope() == "grpc" => {}
-            "connectToHostEncrypted"
-                if direct && matches!(receiver(), Some("QSslSocket" | "QNetworkAccessManager")) => {
-            }
-            "startClientEncryption" if direct && receiver() == Some("QSslSocket") => {}
-            "open" if direct && receiver() == Some("QWebSocket") => {
+            "connectToHostEncrypted" if direct => match receiver() {
+                Some(r) if r.ty == "QSslSocket" => {}
+                Some(r) if r.ty == "QNetworkAccessManager" => {
+                    if let Some((_, uncertain)) = r.hidden {
+                        if uncertain {
+                            self.reasons.insert(UNCLEAR_RECEIVER);
+                        }
+                        return Some(());
+                    }
+                }
+                _ => return Some(()),
+            },
+            "startClientEncryption"
+                if direct && receiver().is_some_and(|r| r.ty == "QSslSocket") => {}
+            "open" if direct && receiver().is_some_and(|r| r.ty == "QWebSocket") => {
                 return self.cpp_address(at, 0, occurrence())
             }
-            "connect" if direct && receiver() == Some("websocket_client") => {
+            "connect" if direct && receiver().is_some_and(|r| r.ty == "websocket_client") => {
                 return self.cpp_address(at, 0, occurrence())
             }
             "mg_ws_connect" | "mg_http_connect" if h.mongoose && direct => {

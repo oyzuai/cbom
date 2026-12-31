@@ -208,6 +208,105 @@ fn qt_manager_encrypted_connections_need_the_visible_receiver() {
 }
 
 #[test]
+fn qt_manager_encrypted_connections_follow_declarators() {
+    qt_manager_lines(
+        "void f(const QString &host) {
+    QNetworkAccessManager m;
+    m.connectToHostEncrypted(host);
+    { Plain spare, m; m.connectToHostEncrypted(host);
+      { QNetworkAccessManager m; m.connectToHostEncrypted(host); }
+      m.connectToHostEncrypted(host); }
+    m.connectToHostEncrypted(host);
+    { Plain spare = make(a, b), *m = p; m->connectToHostEncrypted(host); }
+    { Plain spare = make(a, m); use(spare, m); m.connectToHostEncrypted(host); }
+}",
+        &[5, 7, 9, 11],
+    );
+}
+
+#[test]
+fn qt_manager_encrypted_connections_report_uncertain_receiver() {
+    let result = walk::bytes(
+        b"#include <QNetworkAccessManager>\nvoid f(QNetworkAccessManager *m) {
+            { auto *m = acquire(); m->connectToHostEncrypted(host); }
+        }",
+        "client.cpp",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    assert!(
+        result["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{result}"
+    );
+    assert!(
+        result["detectors"][0]["parts"]
+            .to_string()
+            .contains("connectToHostEncrypted on a receiver whose type is unclear"),
+        "{result}"
+    );
+}
+
+#[test]
+fn qt_manager_encrypted_connections_follow_control_scopes() {
+    qt_manager_lines(
+        "void f(Plain *p, const QString &host) {
+    QNetworkAccessManager *m;
+    m->connectToHostEncrypted(host);
+    if (Plain *m = p) { m->connectToHostEncrypted(host); }
+    else { m->connectToHostEncrypted(host); }
+    m->connectToHostEncrypted(host);
+    if (Plain *m = p) m->connectToHostEncrypted(host);
+    else m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+    if (Plain *m = p; m) { m->connectToHostEncrypted(host); }
+    else if (other) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+    for (Plain *m = p; m; ++m) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[5, 8, 11, 14, 16],
+    );
+    qt_manager_lines(
+        "void f(Plain *m, QNetworkAccessManager *p) {
+    if (QNetworkAccessManager *m = p) m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[4],
+    );
+}
+
+fn qt_manager_lines(program: &str, expected: &[u64]) {
+    let code = format!(
+        "#include <QNetworkAccessManager>\n\
+         struct Plain {{ void connectToHostEncrypted(const QString &); }};\n{program}"
+    );
+    let result = walk::bytes(
+        code.as_bytes(),
+        "client.cpp",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    let lines: Vec<_> = result["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["name"] == "TLS")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, expected, "{result}");
+    let parts = result["detectors"][0]["parts"].to_string();
+    assert!(!parts.contains("connects to an address"), "{result}");
+    assert!(
+        !parts.contains("receiver whose type is unclear"),
+        "{result}"
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),
