@@ -692,6 +692,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Front Door policies lack group lists. Google Cloud profiles are recognized
   on Terraform SSL policies. Minimum versions and optional key exchanges
   can further restrict what a profile offers. No negotiated suite is inferred.
+- External ext4 attribute blocks must occupy one block. With metadata_csum
+  their CRC-32C must match. Values in separate inodes require a live inode
+  and matching value and entry hashes even without metadata_csum.
 - Tar PAX attributes on files, links and directories use the same readers as
   file system attributes. SCHILY values are raw and LIBARCHIVE values are
   base64. Matching consecutive LIBARCHIVE and SCHILY records in one header

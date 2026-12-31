@@ -697,6 +697,32 @@ fn extended_attributes_are_read() {
 }
 
 #[test]
+fn extended_attributes_check_the_whole_external_block_when_enabled() {
+    let mut apart = image("apart.ext4");
+    let block = little(&apart, inode(&apart, b"a.txt") + 104) * 4096;
+    assert_eq!(little(&apart, block), 0xea02_0000);
+    let broken = "a.txt (attributes): is damaged";
+    let place = "a.txt (attribute user.cert)";
+    has_certificate("a.img", &apart, place);
+    for at in [block + 16, block + 4095] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+        assert!(!scan("a.img", &bad)["findings"].to_string().contains(place));
+    }
+    // Without metadata_csum the header checksum is unused. The block
+    // count and the external value's own entry hash are still mandatory.
+    apart[1024 + 101] &= !4;
+    apart[block + 16] ^= 1;
+    has_certificate("a.img", &apart, place);
+    for at in [block + 8, position(&apart, b"cert") - 4] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+    }
+}
+
+#[test]
 fn extended_attributes_require_a_live_inode_and_matching_hashes() {
     let mut apart = image("apart.ext4");
     let entry = position(&apart, b"cert") - 16;
