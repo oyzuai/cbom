@@ -900,6 +900,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   countersigners and RFC 3161 message imprints and signers. It follows up to
   four levels and 32 nested values. Neither trust nor signing times are verified.
 - Archives are opened down to 8 levels. What is further down is named as not read.
+- MSI tables with unexpected numeric fields, including nulls in required
+  integer columns, are scanned as files. Custom ranges are not inferred.
 - Cabinet CFDATA checksums cover stored block data and reserved bytes.
   Zero means no checksum. A mismatch leaves readable files in the report.
 - Damaged 7z folders leave independent folders readable. CRC checks cover
