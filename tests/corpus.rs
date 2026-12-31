@@ -2261,6 +2261,9 @@ the lists under the table say what is known to go wrong.
          \x20 Front Door policies lack group lists. Google Cloud profiles are recognized\n\
          \x20 on Terraform SSL policies. Minimum versions and optional key exchanges\n\
          \x20 can further restrict what a profile offers. No negotiated suite is inferred.\n\
+         - External ext4 attribute blocks must occupy one block. With metadata_csum\n\
+         \x20 their CRC-32C must match. Values in separate inodes require a live inode\n\
+         \x20 and matching value and entry hashes even without metadata_csum.\n\
          - Tar PAX attributes on files, links and directories use the same readers as\n\
          \x20 file system attributes. SCHILY values are raw and LIBARCHIVE values are\n\
          \x20 base64. Matching consecutive LIBARCHIVE and SCHILY records in one header\n\
