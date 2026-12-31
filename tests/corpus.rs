@@ -2270,8 +2270,9 @@ the lists under the table say what is known to go wrong.
          \x20 and calls across files remain unresolved.\n\
          - Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors\n\
          \x20 and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration\n\
-         \x20 at each call, including a known `**` dictionary. Variables used as flags,\n\
-         \x20 ambiguous dictionaries and runtime choices give no declaration.\n\
+         \x20 at each call, including a known `**` dictionary or a direct call to the built-in\n\
+         \x20 dict with keyword arguments. Unknown mappings report partial coverage.\n\
+         \x20 Variables used as flags and runtime choices give no declaration.\n\
          - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\

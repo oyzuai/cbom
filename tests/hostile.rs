@@ -3920,6 +3920,11 @@ fn hash_security_declarations_bound_repeated_keywords() {
     }
     text.push_str("}\n");
     text.push_str(&"hashlib.md5(**options)\n".repeat(2000));
+    text.push_str("hashlib.md5(**dict(usedforsecurity=False,");
+    for i in 0..1500 {
+        text.push_str(&format!("k{i}='PRIVATE_MARKER',"));
+    }
+    text.push_str("))\n");
     let answer = is_cheap("many.py", text.as_bytes());
     assert!(!answer.contains("PRIVATE_MARKER"));
 }
