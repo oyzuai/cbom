@@ -162,6 +162,7 @@ fn choice(reader: &mut Reader, key: &str, word: &str, line: u32) {
         | ("ieee80211w", "0" | "1" | "2")
         | ("ieee8021x", "0")
         | ("useOneX", "FALSE") => return,
+        ("key_mgmt" | "wpa_key_mgmt", "SAE-EXT-KEY" | "FT-SAE-EXT-KEY") => ("SAE", None),
         ("key_mgmt" | "wpa_key_mgmt", "WPA-EAP-SUITE-B" | "FT-EAP-SHA384")
         | ("ieee8021x", "1")
         | ("useOneX", "TRUE")

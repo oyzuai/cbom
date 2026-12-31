@@ -2721,6 +2721,7 @@ fn wifi_settings_report_only_explicit_algorithms() {
         assert!(!written(file, text).contains("PRIVATE_MARKER"));
     }
     for (file, text) in [
+        ("cafe.open", "[Settings]\nAutoConnect=true\n"),
         ("home.psk", "[Security]\nPassphrase=PRIVATE_MARKER\n"),
         ("hostapd.conf", "wpa=0\nieee80211w=0\n"),
         ("wpa_supplicant.conf", "network={\nkey_mgmt=NONE\n}\n"),
