@@ -149,6 +149,48 @@ fn cpp_client_addresses() {
 }
 
 #[test]
+fn qt_manager_encrypted_connections() {
+    let header = "#include <QNetworkAccessManager>\n";
+    let program = "void f() {
+    QNetworkAccessManager manager;
+    manager.connectToHostEncrypted(
+        host, 443);
+}";
+    let result = walk::bytes(
+        format!("{header}{program}").as_bytes(),
+        "client.cpp",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    let findings = result["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{result}");
+    assert_eq!(findings[0]["name"], "TLS", "{result}");
+    let places = findings[0]["occurrences"].as_array().unwrap();
+    assert_eq!(places.len(), 1, "{result}");
+    assert_eq!(places[0]["line"], 4, "{result}");
+    assert_eq!(places[0]["symbol"], "connectToHostEncrypted", "{result}");
+
+    check(
+        "client.cpp",
+        header,
+        &[
+            ("void f(QNetworkAccessManager *m) { m->connectToHostEncrypted(host); }", TLS),
+            ("void f(QNetworkAccessManager *m) { m->connectToHost(host, 443); }", NOTHING),
+            ("void f() { QNetworkAccessManager m; m.startClientEncryption(); }", NOTHING),
+            ("void f() { QNetworkAccessManager m; other.connectToHostEncrypted(host); }", NOTHING),
+            ("#include <QWebSocket>\nvoid f() { QWebSocket w; w.connectToHostEncrypted(host); }", NOTHING),
+            ("void f() { QNetworkAccessManager m; } void g() { m.connectToHostEncrypted(host); }", NOTHING),
+        ],
+    );
+    check("client.cpp", "", &[(program, NOTHING)]);
+    check(
+        "client.cpp",
+        "#include <QSslSocket>\n",
+        &[(program, NOTHING)],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),

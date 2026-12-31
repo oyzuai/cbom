@@ -2189,6 +2189,8 @@ the lists under the table say what is known to go wrong.
          \x20 TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers\n\
          \x20 assigned with `new` and used in the same function, and POCO HTTPS sessions\n\
          \x20 constructed with `std::make_unique` or `std::make_shared`.\n\
+         \x20 Calls to `connectToHostEncrypted` on a `QNetworkAccessManager` object or\n\
+         \x20 pointer count as TLS when the matching header is visible.\n\
          \x20 A literal header macro and simple one-URL cpr or Mongoose forwarding macros\n\
          \x20 are followed in the same file, up to 32 unconditional definitions at once.\n\
          \x20 Other indirect includes, wrappers and\n\

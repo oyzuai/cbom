@@ -17003,6 +17003,21 @@ fn native_allocated_clients_share_the_receiver_limit() {
 }
 
 #[test]
+fn qt_manager_encrypted_connections_respect_the_receiver_limit() {
+    let mut code = String::from("#include <QNetworkAccessManager>\nvoid f() {\n");
+    for n in 0..200 {
+        code.push_str(&format!("QNetworkAccessManager manager{n};\n"));
+    }
+    code.push_str("manager199.connectToHostEncrypted(host);\n}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn native_client_options_need_clear_evidence() {
     let answer = scan(
         "example.cpp",

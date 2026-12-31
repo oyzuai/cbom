@@ -202,8 +202,10 @@ impl Reader<'_, '_> {
                 return self.cpp_address(target, 0, occurrence())
             }
             "SslCredentials" if h.grpc && direct && scope() == "grpc" => {}
-            "connectToHostEncrypted" | "startClientEncryption"
-                if direct && receiver() == Some("QSslSocket") => {}
+            "connectToHostEncrypted"
+                if direct && matches!(receiver(), Some("QSslSocket" | "QNetworkAccessManager")) => {
+            }
+            "startClientEncryption" if direct && receiver() == Some("QSslSocket") => {}
             "open" if direct && receiver() == Some("QWebSocket") => {
                 return self.cpp_address(at, 0, occurrence())
             }
