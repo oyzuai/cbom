@@ -793,6 +793,7 @@ fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, 
                             "name": short(name),
                             "location": short(location),
                             "line": place["line"],
+                            "usedforsecurity": place["usedforsecurity"],
                             "caller": short(caller),
                             "evidence": place["evidence"],
                             "shortened": ([name, location, caller].iter().any(|s| short(s) != *s))
