@@ -879,7 +879,11 @@ file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose
 there is part of the app. Who uses it isn't told. Packages that sound like cryptography
 and aren't known are named, and so are files of the known packages that aren't in the
 list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
-so which one it is used with is only told if there is one cipher. Every app has files of
+so which one it is used with is only told if there is one cipher. In PointyCastle
+[3.9.1](https://pub.dev/packages/pointycastle/versions/3.9.1) and
+[4.0.0](https://pub.dev/packages/pointycastle/versions/4.0.0), `block/desede_engine.dart`
+imports the helper `block/des_base.dart`. Only the engine identifies 3DES. Unknown block
+files leave the mode unresolved, even when they share an engine's prefix. Every app has files of
 Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
 that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
 any native one.
