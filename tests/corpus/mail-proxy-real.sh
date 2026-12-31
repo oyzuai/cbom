@@ -108,6 +108,9 @@ resolved_fixture_locations = {
     ("caddy", "auto_https_disable_redirects.caddyfile"): {(2, "auto_https")},
     ("caddy", "auto_https_ignore_loaded_certs.caddyfile"): {(2, "auto_https")},
     ("caddy", "auto_https_off.caddyfile"): {(2, "auto_https")},
+    ("caddy", "bind_fd_fdgram_h123.caddyfile"): {(2, "auto_https")},
+    ("caddy", "import_block_snippet_invalid_subdirective.caddyfile"): {(3, "auto_https")},
+    ("caddy", "tls_automation_policies_10.caddyfile"): {(3, "auto_https")},
 }
 resolved_settings = {
     "caddy": {"ech", "forward_proxy_url", "network_proxy", "tls_curves"},
@@ -133,6 +136,19 @@ for path in sorted(inputs):
         for _, line, symbol, _ in places - old_places
         if line and symbol and symbol.lower() in resolved_settings[program]
     }
+    # The old reader marked the opening block. Require a CA at the very
+    # next line before accepting the more precise location in these samples.
+    if program == "caddy":
+        lines = path.read_text().splitlines()
+        for name, line, symbol, _ in places - old_places:
+            if (name == "TLS" and symbol == "pki ca (certificate authority)"
+                    and line and 1 < line <= len(lines) and lines[line - 2].strip() == "pki {"):
+                allowed.add((line - 1, "pki"))
+    # These filenames formerly reached only the generic text fallback.
+    if (program == "postfix" and path.name in {"main.cf.tls", "master.cf.proto"}
+            and old_unread == [f"{path.name}: is text that names cryptography, and what it sets is not read yet"]
+            and old_state == "not-covered" and state in {"partial", "covered"}):
+        allowed.add((0, ""))
     missing = missing_unread_locations(path.name, old_unread, unread, allowed)
     print(f"{fixture}: {len(old_names)} -> {len(names)} findings, {old_state} -> {state}, {lost} lost")
     for line, setting in sorted(missing):
