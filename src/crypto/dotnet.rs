@@ -20,7 +20,7 @@ mod tokens;
 
 pub(super) use basic::{starts_xml, xml_literal};
 pub(super) use source::{
-    basic_project, follow as finish, project, read as source, DotnetSource, Files,
+    basic_project, follow as finish, project, read as source, unread_input, DotnetSource, Files,
 };
 
 use addresses::Shape;

@@ -329,7 +329,7 @@ fn web<'a>(text: &'a str, handler: bool, budget: &Budget, code: &mut Web<'a>) ->
 }
 
 fn token(what: What) -> Token {
-    Token { what, line: 1 }
+    Token::new(what, 1)
 }
 
 fn sign(value: u8) -> Token {
@@ -1023,10 +1023,7 @@ fn razor_flow(
         }
         stream.take(length);
     } else {
-        out.push(Token {
-            what: What::Name(words.number(keyword)),
-            line,
-        });
+        out.push(Token::new(What::Name(words.number(keyword)), line));
         if keyword == "else"
             && stream
                 .rest
@@ -1086,10 +1083,7 @@ fn implicit(
     let is_space = |c: char| c.is_whitespace() && c != '\n';
     let after = stream.rest.strip_prefix("await");
     if after.is_some_and(|rest| rest.starts_with(is_space)) {
-        out.push(Token {
-            what: What::Name(tokens::AWAIT),
-            line: stream.line,
-        });
+        out.push(Token::new(What::Name(tokens::AWAIT), stream.line));
         stream.take(5);
         let rest = stream.rest.trim_start_matches(is_space);
         stream.take(stream.rest.len() - rest.len());
@@ -1113,17 +1107,11 @@ fn implicit(
             _ => None,
         } {
             stream.take(signs);
-            out.push(Token {
-                what: What::Sign(open),
-                line: stream.line,
-            });
+            out.push(Token::new(What::Sign(open), stream.line));
             let (tokens, left_out) = fence(stream, close, words, budget)?;
             gap = gap.or(left_out);
             out.extend(tokens);
-            out.push(Token {
-                what: What::Sign(close),
-                line: stream.line,
-            });
+            out.push(Token::new(What::Sign(close), stream.line));
             if out.len() > MAX_TOKENS {
                 return Err(PAGE_LIMIT);
             }

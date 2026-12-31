@@ -6,7 +6,12 @@ use crate::{
     crypto::linux_kernel::source_code::{csharp_space, csharp_trim, LineEnds},
     Budget,
 };
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 /// Each token takes many times what the text of a short one does.
 pub(super) const MAX_TOKENS: usize = 4 << 20;
@@ -200,6 +205,17 @@ pub(super) enum What {
 pub(super) struct Token {
     pub what: What,
     pub line: u32,
+    pub guard_depth: u8,
+}
+
+impl Token {
+    pub(super) fn new(what: What, line: u32) -> Self {
+        Self {
+            what,
+            line,
+            guard_depth: 0,
+        }
+    }
 }
 
 // Signs of more than one character.
@@ -260,10 +276,39 @@ const SIGNS: &[(&str, u8)] = &[
 /// Where a part that not every build has starts or ends.
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
-    /// Each says whether what follows it holds.
-    If(bool),
-    Else(bool),
+    If(Guard),
+    Else(Guard),
     End,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Guard {
+    default: bool,
+    fixed: Option<bool>,
+}
+
+struct Branches {
+    starts: Vec<(usize, Option<bool>)>,
+    chosen: Option<usize>,
+    left: Option<bool>,
+    inherited: u8,
+}
+
+impl Branches {
+    fn next(&mut self, start: usize, guard: Guard) {
+        self.chosen = self.chosen.or(guard.default.then_some(self.starts.len()));
+        let active = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), fixed) => fixed,
+            _ => None,
+        };
+        self.starts.push((start, active));
+        self.left = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(true)) => Some(false),
+            (left, Some(false)) => left,
+            _ => None,
+        };
+    }
 }
 
 struct Branch {
@@ -363,33 +408,96 @@ fn together(
 ) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
     let mut out: Vec<Token> = Vec::with_capacity(all.len());
     // For each `#if` around: where its choices start, and which of them holds.
-    let mut open: Vec<(Vec<usize>, Option<usize>)> = Vec::new();
+    let mut open: Vec<Branches> = Vec::new();
     let mut left_out = None;
     let mut from = 0;
     for (at, mark) in marks {
-        out.extend(&all[from..*at]);
+        let depth = open.len() as u8;
+        let guard_depth = open.last().map_or(0, |branch| {
+            if branch
+                .starts
+                .last()
+                .is_some_and(|&(_, active)| active != Some(true))
+            {
+                depth
+            } else {
+                branch.inherited
+            }
+        });
+        if from != *at {
+            out.extend(all[from..*at].iter().map(|token| Token {
+                guard_depth,
+                ..*token
+            }));
+        }
         from = *at;
         match mark {
             Mark::If(_) if open.len() >= MAX_BRANCHES => return Err(NOT_WHOLE),
-            Mark::If(holds) => open.push((vec![out.len()], holds.then_some(0))),
-            Mark::Else(holds) => {
-                let (starts, chosen) = open.last_mut().ok_or(NOT_WHOLE)?;
-                *chosen = chosen.or(holds.then_some(starts.len()));
-                starts.push(out.len());
+            Mark::If(guard) => {
+                let mut branch = Branches {
+                    starts: Vec::new(),
+                    chosen: None,
+                    left: Some(true),
+                    inherited: guard_depth,
+                };
+                branch.next(out.len(), *guard);
+                open.push(branch);
             }
+            Mark::Else(guard) => open.last_mut().ok_or(NOT_WHOLE)?.next(out.len(), *guard),
             Mark::End => {
-                let (mut starts, chosen) = open.pop().ok_or(NOT_WHOLE)?;
-                let first = starts[0];
+                let Branches {
+                    mut starts,
+                    chosen,
+                    left,
+                    inherited,
+                } = open.pop().ok_or(NOT_WHOLE)?;
+                let first = starts[0].0;
                 budget.spend(out.len() - first).ok_or(crate::SPENT)?;
                 let before = out[..first].last().map(|token| token.what);
-                starts.push(out.len());
-                let parts = || starts.windows(2).map(|ends| ends[0]..ends[1]);
-                if parts().all(|part| part.is_empty() || is_whole(before, &out[part])) {
+                starts.push((out.len(), None));
+                let parts = || {
+                    starts
+                        .windows(2)
+                        .map(|ends| (ends[0].0..ends[1].0, ends[0].1))
+                };
+                if parts().all(|(part, active)| {
+                    active == Some(false) || part.is_empty() || is_whole(before, &out[part])
+                }) {
+                    let mut remove = Vec::new();
+                    if left == Some(false)
+                        && out[first..]
+                            .iter()
+                            .any(|token| token.what == What::Name(GLOBAL))
+                    {
+                        let reachable = parts()
+                            .filter_map(|(part, active)| (active != Some(false)).then_some(part));
+                        budget.spend(2 * (out.len() - first)).ok_or(crate::SPENT)?;
+                        remove = agreed_aliases(&mut out, reachable, depth, inherited);
+                    }
+                    remove.extend(parts().filter_map(|(part, active)| {
+                        (active == Some(false) && !part.is_empty()).then_some(part)
+                    }));
+                    if remove.is_empty() {
+                        continue;
+                    }
+                    remove.sort_unstable_by_key(|part| part.start);
+                    let mut read = first;
+                    let mut written = first;
+                    for part in remove {
+                        out.copy_within(read..part.start, written);
+                        written += part.start - read;
+                        read = part.end;
+                    }
+                    out.copy_within(read.., written);
+                    out.truncate(written + out.len() - read);
                     continue;
                 }
-                let kept = chosen.and_then(|chosen| parts().nth(chosen));
-                let kept = kept.unwrap_or(first..first);
-                let mut others = out[first..kept.start].iter().chain(&out[kept.end..]);
+                let kept = chosen
+                    .and_then(|chosen| parts().nth(chosen))
+                    .map_or(first..first, |(part, _)| part);
+                let mut others = parts()
+                    .filter(|(part, active)| *active != Some(false) && *part != kept)
+                    .flat_map(|(part, _)| &out[part]);
                 if others
                     .any(|token| matches!(token.what, What::Name(word) if words.is_telling(word)))
                 {
@@ -405,6 +513,101 @@ fn together(
     }
     out.extend(&all[from..]);
     Ok((out, left_out))
+}
+
+fn branch_aliases(
+    out: &[Token],
+    part: Range<usize>,
+    depth: u8,
+) -> BTreeMap<Word, Option<Range<usize>>> {
+    let mut aliases = BTreeMap::new();
+    let mut at = part.start;
+    while at + 4 <= part.end {
+        let start = at;
+        at += 1;
+        let prefix = &out[start..part.end];
+        if !matches!(
+            (prefix[0].what, prefix[1].what),
+            (What::Name(GLOBAL), What::Name(USING))
+        ) {
+            continue;
+        }
+        let name = 2 + usize::from(prefix[2].what == What::Name(UNSAFE));
+        let (
+            Some(Token {
+                what: What::Name(alias),
+                ..
+            }),
+            Some(Token {
+                what: What::Sign(b'='),
+                ..
+            }),
+        ) = (prefix.get(name), prefix.get(name + 1))
+        else {
+            continue;
+        };
+        let Some(end) = prefix[name + 2..]
+            .iter()
+            .position(|token| token.what == What::Sign(b';'))
+        else {
+            break;
+        };
+        at = start + name + 3 + end;
+        let certain = out[start..at]
+            .iter()
+            .all(|token| token.guard_depth == depth);
+        aliases
+            .entry(*alias)
+            .and_modify(|entry| *entry = None)
+            .or_insert(certain.then_some(start..at));
+    }
+    aliases
+}
+
+fn agreed_aliases(
+    out: &mut [Token],
+    mut parts: impl Iterator<Item = Range<usize>> + Clone,
+    depth: u8,
+    inherited: u8,
+) -> Vec<Range<usize>> {
+    let Some(first) = parts.next() else {
+        return Vec::new();
+    };
+    let mut agreed = branch_aliases(out, first, depth);
+    agreed.retain(|_, range| range.is_some());
+    for part in parts.clone() {
+        if agreed.is_empty() {
+            return Vec::new();
+        }
+        let aliases = branch_aliases(out, part, depth);
+        agreed.retain(|alias, range| {
+            let (Some(range), Some(other)) =
+                (range.as_ref(), aliases.get(alias).and_then(Option::as_ref))
+            else {
+                return false;
+            };
+            out[range.clone()]
+                .iter()
+                .map(|token| token.what)
+                .eq(out[other.clone()].iter().map(|token| token.what))
+        });
+    }
+    for range in agreed.values().flatten() {
+        for token in &mut out[range.clone()] {
+            token.guard_depth = inherited;
+        }
+    }
+    let mut remove = Vec::new();
+    if !agreed.is_empty() {
+        for part in parts {
+            for (alias, range) in branch_aliases(out, part, depth) {
+                if agreed.contains_key(&alias) {
+                    remove.extend(range);
+                }
+            }
+        }
+    }
+    remove
 }
 
 /// Whether this holds for a program that is built for a current .NET, without
@@ -504,7 +707,7 @@ impl<'a, 'b> Scanner<'a, 'b> {
         if self.out.len() >= MAX_TOKENS {
             return Err(TOO_MUCH);
         }
-        self.out.push(Token { what, line });
+        self.out.push(Token::new(what, line));
         Ok(())
     }
 
@@ -661,26 +864,37 @@ impl<'a, 'b> Scanner<'a, 'b> {
     fn directive(&mut self) -> Result<(), &'static str> {
         let (word, rest) = self.after_hash();
         let condition = rest.split("//").next().unwrap_or_default().trim();
+        let mut literal = condition;
+        while let Some(inner) = literal
+            .strip_prefix('(')
+            .and_then(|part| part.strip_suffix(')'))
+        {
+            literal = inner.trim();
+        }
+        let fixed = match literal {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
         if !self.for_kernel {
+            let guard = || Guard {
+                default: fixed.unwrap_or_else(|| holds(condition)),
+                fixed,
+            };
             let mark = match word {
-                "if" => Mark::If(holds(condition)),
-                "elif" => Mark::Else(holds(condition)),
-                "else" => Mark::Else(true),
+                "if" => Mark::If(guard()),
+                "elif" => Mark::Else(guard()),
+                "else" => Mark::Else(Guard {
+                    default: true,
+                    fixed: Some(true),
+                }),
                 "endif" => Mark::End,
                 _ => return Ok(()),
             };
             self.marks.push((self.out.len(), mark));
         }
-        self.conditional(word, condition)
-    }
-
-    fn conditional(&mut self, word: &str, condition: &str) -> Result<(), &'static str> {
+        let condition = fixed;
         let branches = &mut self.branches;
-        let condition = match condition {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        };
         let active = match word {
             "if" if branches.len() < MAX_BRANCHES => {
                 let outer = branches.last().map_or(Some(true), |branch| branch.active);

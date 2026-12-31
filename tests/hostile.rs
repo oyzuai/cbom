@@ -14431,6 +14431,37 @@ fn csharp_global_using_reaches_the_file_with_the_call() {
 }
 
 #[test]
+fn csharp_project_configurations_keep_an_agreed_import() {
+    let bytes = zip(&[
+        (
+            "App.csproj",
+            br#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="ReleaseImports.cs" Condition="'$(Configuration)' == 'Debug'" />
+    <Compile Remove="DebugImports.cs" Condition="'$(Configuration)' != 'Debug'" />
+  </ItemGroup>
+</Project>"#,
+        ),
+        (
+            "DebugImports.cs",
+            b"global using AppCipher = System.Security.Cryptography.Aes;",
+        ),
+        (
+            "ReleaseImports.cs",
+            b"global using AppCipher = System.Security.Cryptography.Aes;",
+        ),
+        (
+            "App.cs",
+            b"class App { object Open() => AppCipher.Create(); }",
+        ),
+    ]);
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(&bytes, "app.zip", &mut [&mut detector], Limits::default());
+    assert_eq!(used(&answer), ["AES"], "{answer}");
+}
+
+#[test]
 fn dotnet_assembly_library_reasons_use_one_example() {
     let bytes = Assembly {
         uses: ("Sodium", "Utilities"),

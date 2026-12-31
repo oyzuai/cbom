@@ -953,7 +953,7 @@ impl<'a> Lower<'a> {
     }
 
     pub fn push(&mut self, what: What, line: u32) {
-        self.out.push(Token { what, line });
+        self.out.push(Token::new(what, line));
     }
 
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
