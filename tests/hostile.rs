@@ -9633,6 +9633,43 @@ fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
 }
 
 #[test]
+fn report_names_distinguish_literal_escapes_from_invisible_characters() {
+    let report = |suffix: &str| {
+        let mut answer = scan("app.jar", &zip(&[("A.class", &md5())]), Limits::default());
+        answer["unread_paths"] = json!([]);
+        let place = &mut answer["findings"]["cryptography"][0]["occurrences"][0];
+        place["caller"] = json!(format!("owner{suffix}"));
+        place["source"] = json!(format!("file{suffix}.java:4"));
+        let artifacts = [Artifact {
+            name: "app.jar",
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        let bill = cyclonedx::bill(&artifacts);
+        let place = &bill["components"][1]["evidence"]["occurrences"][0];
+        assert!(place["bom-ref"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("owner{suffix}")));
+        let log = sarif::log(&artifacts);
+        (
+            place["additionalContext"].clone(),
+            log["runs"][0]["results"][0]["message"]["text"].clone(),
+        )
+    };
+    let hidden = report("\u{200b}");
+    let literal = report(r"\u{200b}");
+    assert_ne!(hidden.0, literal.0);
+    assert_ne!(hidden.1, literal.1);
+    assert!(literal
+        .0
+        .as_str()
+        .unwrap()
+        .contains(r"owner\\u{200b} at file\\u{200b}.java:4"));
+}
+
+#[test]
 fn names_stay_plain_text_in_sarif() {
     let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
