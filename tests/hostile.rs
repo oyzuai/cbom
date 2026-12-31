@@ -4620,6 +4620,38 @@ fn what_a_tar_says_of_the_next_entry_holds_until_then() {
 }
 
 #[test]
+fn a_tar_pairs_libarchive_attributes_only_when_the_raw_value_matches() {
+    let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let encoded = base64(certificate.as_bytes());
+    let libarchive = line(
+        "LIBARCHIVE.xattr.user.sign%20cert",
+        encoded.trim_end_matches('='),
+    );
+    let raw = line("SCHILY.xattr.user.sign%20cert", &certificate);
+    let read = |mut header: Vec<u8>| {
+        header.extend(line("linkpath", "../target"));
+        let bytes = tar(&[
+            ("target", b'0', b""),
+            ("x", b'x', &header),
+            ("lib/link", b'2', b""),
+        ]);
+        scan("a.tar", &bytes, Limits::default())["findings"].to_string()
+    };
+    let decoded = "lib/link (attribute user.sign cert)";
+    let literal = "lib/link (attribute user.sign%20cert)";
+    let both = read([libarchive.clone(), raw.clone()].concat());
+    assert!(both.contains(decoded) && !both.contains(literal), "{both}");
+    assert_eq!(both, read(libarchive));
+    let alone = read(raw.clone());
+    assert!(
+        alone.contains(literal) && !alone.contains(decoded),
+        "{alone}"
+    );
+    let different = line("LIBARCHIVE.xattr.user.sign%20cert", "YQ");
+    assert!(read([different, raw].concat()).contains(literal));
+}
+
+#[test]
 fn a_tar_shows_extended_attributes_of_files_and_folders() {
     let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
     let encoded: String = certificate

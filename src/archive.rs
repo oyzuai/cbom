@@ -317,7 +317,9 @@ fn short_name(block: &[u8]) -> String {
 
 /// Lines of `<length> <key>=<value>`, where the length counts the whole line.
 fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
+    let mut companion = None;
     while !text.is_empty() {
+        let previous = companion.take();
         let space = text.iter().position(|byte| *byte == b' ');
         let length = space
             .and_then(|space| std::str::from_utf8(&text[..space]).ok()?.parse().ok())
@@ -346,17 +348,26 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
             }
             let equal = line.iter().position(|b| *b == b'=').ok_or_else(damaged)?;
             let (key, value) = (&line[..equal], &line[equal + 1..]);
-            let pair = if !key.starts_with(b"LIBARCHIVE.xattr.") {
-                let key = key.strip_prefix(b"SCHILY.xattr.").unwrap_or(key);
-                (
-                    String::from_utf8_lossy(key).into_owned(),
-                    Some(value.to_vec()),
-                )
+            if let Some(key) = key.strip_prefix(b"LIBARCHIVE.xattr.") {
+                if key.contains(&b'%') {
+                    companion = Some((key, value));
+                }
+                about
+                    .extra
+                    .insert((attribute_key(key), attribute_value(value)));
             } else {
-                let key = key.strip_prefix(b"LIBARCHIVE.xattr.").ok_or_else(damaged)?;
-                (attribute_key(key), attribute_value(value))
-            };
-            about.extra.insert(pair);
+                // Libarchive can write the same percent-encoded name twice,
+                // first with base64 and then with raw bytes. In a standalone
+                // SCHILY record a percent sign is literal.
+                let schily = key.strip_prefix(b"SCHILY.xattr.");
+                let paired = previous.is_some_and(|(encoded, body)| {
+                    schily == Some(encoded) && attribute_value(body).as_deref() == Some(value)
+                });
+                if !paired {
+                    let name = String::from_utf8_lossy(schily.unwrap_or(key)).into_owned();
+                    about.extra.insert((name, Some(value.to_vec())));
+                }
+            }
         }
         text = &text[length..];
     }

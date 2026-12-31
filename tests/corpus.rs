@@ -2257,6 +2257,10 @@ the lists under the table say what is known to go wrong.
          \x20 Front Door policies lack group lists. Google Cloud profiles are recognized\n\
          \x20 on Terraform SSL policies. Minimum versions and optional key exchanges\n\
          \x20 can further restrict what a profile offers. No negotiated suite is inferred.\n\
+         - Tar PAX attributes on files, links and directories use the same readers as\n\
+         \x20 file system attributes. SCHILY values are raw and LIBARCHIVE values are\n\
+         \x20 base64. Matching consecutive LIBARCHIVE and SCHILY records in one header\n\
+         \x20 count once. A standalone SCHILY name keeps percent escapes literally.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
