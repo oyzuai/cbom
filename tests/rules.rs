@@ -2530,6 +2530,63 @@ fn saved_tls_lists_keep_allowances_and_conflicting_bounds_stay_open() {
 }
 
 #[test]
+fn same_line_tls_findings_keep_their_rule_and_location() {
+    let files = Files::new("same-line-tls");
+    for (name, contents, line, version_kind) in [
+        (
+            "options.js",
+            "const tls = require('node:tls');\ntls.connect({minVersion: 'TLSv1'}); tls.connect({minVersion: 'TLSv1.1'});\n",
+            2,
+            "min",
+        ),
+        (
+            "options.c",
+            "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *a, SSL_CTX *b) {\n    SSL_CTX_set_min_proto_version(a, TLS1_VERSION); SSL_CTX_set_min_proto_version(b, TLS1_1_VERSION);\n}\n",
+            3,
+            "min",
+        ),
+        (
+            "nginx.conf",
+            "http {\n    server { ssl_protocols TLSv1; } server { ssl_protocols TLSv1.1; }\n}\n",
+            2,
+            "list",
+        ),
+    ] {
+        let input = files.write(name, contents);
+        let output = program()
+            .args(["scan", "--rules", "broken-today", "--format", "sarif"])
+            .arg(input)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{name}: {output:?}");
+        let sarif: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let errors: Vec<_> = sarif["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|result| result["level"] == "error")
+            .collect();
+        assert_eq!(errors.len(), 2, "{name}: {sarif}");
+        for (id, version) in [("tls10", "TLS 1.0"), ("tls11", "TLS 1.1")] {
+            let result = errors
+                .iter()
+                .find(|result| result["properties"]["brokenRule"] == id)
+                .unwrap_or_else(|| panic!("{name}: {id} missing in {sarif}"));
+            let properties = &result["properties"];
+            let expected = if version_kind == "list" {
+                json!([version])
+            } else {
+                json!(version)
+            };
+            assert_eq!(properties["tls_versions"][version_kind], expected, "{name}: {result}");
+            let location = &result["locations"][0]["physicalLocation"];
+            assert_eq!(location["region"]["startLine"], line, "{name}: {result}");
+            assert!(location["artifactLocation"]["uri"].as_str().unwrap().ends_with(name), "{result}");
+        }
+    }
+}
+
+#[test]
 fn saved_version_facts_combine_in_every_order() {
     let facts = [
         json!({"list":["TLS 1.0"]}),
@@ -2685,6 +2742,38 @@ class Password {
     for id in ["des", "3des", "rc4"] {
         assert_eq!(rule(&report, id)["unknown"], 1, "{report}");
     }
+}
+
+#[test]
+fn java_padding_belongs_to_the_cipher() {
+    let files = Files::new("java-padding");
+    let input = files.write(
+        "Ciphers.java",
+        r#"import javax.crypto.Cipher;
+class Ciphers {
+    Object rsa() throws Exception { return Cipher.getInstance("RSA/ECB/NoPadding"); }
+    Object pbe() throws Exception { return Cipher.getInstance("PBEWithMD5AndDES/CBC/PKCS5Padding"); }
+}"#,
+    );
+    let output = program()
+        .args(["scan", "--source"])
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let properties = |name| {
+        &document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|asset| asset["name"] == name)
+            .unwrap_or_else(|| panic!("{name} missing: {document}"))["cryptoProperties"]
+            ["algorithmProperties"]
+    };
+    assert_eq!(properties("RSA")["padding"], "raw");
+    assert_eq!(properties("DES-CBC")["padding"], "pkcs7");
+    assert!(properties("MD5").get("padding").is_none(), "{document}");
 }
 
 #[test]

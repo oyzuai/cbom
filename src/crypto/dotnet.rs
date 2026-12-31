@@ -18,6 +18,7 @@ pub(super) mod sidecar;
 mod source;
 mod tokens;
 
+pub(super) use basic::{starts_xml, xml_literal};
 pub(super) use source::{
     basic_project, follow as finish, project, read as source, DotnetSource, Files,
 };
@@ -1217,10 +1218,10 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
             caller: &method.caller(),
             installed: evidence != Evidence::OwnCall,
             is_fed: false,
-            settings: &[],
+            settings: [],
         };
         match start {
-            Some(start) => settings::started(into, &budget, &place, Some((*start).clone())),
+            Some(start) => settings::started(into, &budget, place, Some((*start).clone())),
             None => into.missed(file.path, RUNS),
         }
     }

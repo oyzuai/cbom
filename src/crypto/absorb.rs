@@ -229,7 +229,7 @@ impl Cryptography {
         self.node.absorb(node)?;
         self.python.absorb(python)?;
         self.rust.absorb(rust);
-        duplicate += self.go.absorb(go);
+        duplicate += self.go.absorb(go)?;
         self.dotnet.absorb(dotnet)?;
         self.shared.absorb(shared);
         self.libraries.absorb(libraries)?;

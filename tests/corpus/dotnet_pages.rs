@@ -67,7 +67,7 @@ fn dotnet_source_names_the_parts_it_cannot_read() {
         ),
         (
             "conditional.vb",
-            "Module M\n#If TRACE Then\nSub F()\nCall Test()\nEnd Sub\n#End If\nEnd Module",
+            "Module M\n#If TRACE Then\nSub F()\n#End If\nEnd Sub\nSub Readable()\nEnd Sub\nEnd Module",
             "conditional compilation",
             "partial",
         ),
@@ -88,6 +88,452 @@ fn dotnet_source_names_the_parts_it_cannot_read() {
         assert_eq!(answer["detectors"][0]["state"], state, "{answer}");
         assert!(
             answer["detectors"][0]["parts"].to_string().contains(gap),
+            "{answer}"
+        );
+    }
+}
+
+fn read_basic(code: &str, state: &str, wanted: &[u64]) {
+    let answer = read("Sample.vb", code);
+    assert_eq!(answer["detectors"][0]["state"], state, "{answer}");
+    let mut lines: Vec<_> = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, wanted, "{answer}");
+}
+
+#[test]
+fn visual_basic_reads_a_balanced_trace_block() {
+    read_basic(
+        "Module M\n#If TRACE Then\nSub F()\nCall Test()\nEnd Sub\n#End If\nEnd Module",
+        "covered",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_continued_attributes() {
+    read_basic(
+        "Imports System.Security.Cryptography\n<Serializable()> _\nPartial Class C\nSub F()\nMD5.Create()\nEnd Sub\nEnd Class",
+        "covered",
+        &[5],
+    );
+}
+
+#[test]
+fn visual_basic_reads_a_designer_shaped_file() {
+    read_basic(
+        include_str!("src/dotnet/basic-forms/Resources.Designer.vb"),
+        "covered",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_type_characters_on_numbers() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read()
+        Dim values As Object() = {9.75!, 1.5#, 10@, 10%, 10&, 10S, 10I, 10L, 10F, 10R, 10D, 10US, 10UI, 10UL, &H10UI}
+        MD5.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[5],
+    );
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read(a As Object)
+        Dim b = a!member
+        Dim c = $"{a}"
+        MD5.Create()
+    End Sub
+End Module"#,
+        "partial",
+        &[6],
+    );
+}
+
+#[test]
+fn visual_basic_keeps_the_value_of_suffixed_integers() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read(salt As Byte())
+        Dim first = New Rfc2898DeriveBytes("example", salt, iterations:=10000%)
+        Dim second = New Rfc2898DeriveBytes("example", salt, iterations:=&H2710I)
+    End Sub
+End Module"#,
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let iterations: Vec<_> = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .filter_map(|place| place["password_stretching"]["iterations"].as_u64())
+        .collect();
+    assert_eq!(iterations, [10000, 10000], "{answer}");
+}
+
+#[test]
+fn visual_basic_reads_each_conditional_branch_in_context() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+#If TRACE Then
+    Sub Read()
+        MD5.Create()
+#ElseIf DEBUG Then
+    Sub Read()
+        SHA256.Create()
+#Else
+    Sub Read()
+        SHA384.Create()
+#End If
+        SHA512.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[5, 8, 11, 13],
+    );
+}
+
+#[test]
+fn visual_basic_resolves_conditional_imports_in_their_own_branch() {
+    read_basic(
+        r#"#If TRACE Then
+Imports Hash = System.Security.Cryptography.MD5
+#Else
+Imports Hash = App.MD5
+#End If
+Namespace App
+    Class MD5
+        Shared Sub Create()
+        End Sub
+    End Class
+End Namespace
+Module Sample
+    Sub Read()
+        Hash.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[14],
+    );
+}
+
+#[test]
+fn visual_basic_uses_the_same_condition_in_imports_and_methods() {
+    read_basic(
+        r#"#If DEBUG Then
+Imports Hash = Example.Hash
+#Else
+Imports Hash = System.Security.Cryptography.MD5
+#End If
+Namespace Example
+    Class Hash
+        Shared Sub Create()
+        End Sub
+    End Class
+End Namespace
+Module Sample
+#If debug Then
+    Sub Read()
+        Hash.Create()
+    End Sub
+#End If
+End Module"#,
+        "covered",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_array_declarations_and_bounds() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Class Sample
+    Private rows() As String
+    Private storage(4096) As Byte
+    Sub Read()
+        Dim bytes(MD5.Create().HashSize) As Byte
+        ReDim bytes(0 To SHA256.Create().HashSize)
+        ReDim Preserve bytes(SHA384.Create().HashSize)
+        Erase bytes, rows
+        SHA512.Create()
+    End Sub
+End Class"#,
+        "partial",
+        &[6, 7, 8, 10],
+    );
+    read_basic(
+        "Imports System.Security.Cryptography\nClass C\nSub F()\nReDim values()\nMD5.Create()\nEnd Sub\nEnd Class",
+        "partial",
+        &[5],
+    );
+}
+
+#[test]
+fn visual_basic_reads_block_lambdas_inside_calls() {
+    read_basic(
+        r#"Imports System
+Imports System.Linq
+Imports System.Security.Cryptography
+Class Sample
+    Sub Run(action As Action)
+        action()
+    End Sub
+    Sub Read()
+        Run(Sub()
+                MD5.Create()
+            End Sub)
+        Dim values = Enumerable.Range(0, 1).Select(Function(i)
+                                                       Return SHA256.Create()
+                                                   End Function).ToList()
+        SHA384.Create()
+    End Sub
+End Class"#,
+        "covered",
+        &[10, 13, 15],
+    );
+}
+
+#[test]
+fn visual_basic_reads_a_lambda_after_a_continued_argument_list() {
+    for continuation in ["", " _"] {
+        let source = format!(
+            "Imports System\nImports System.Security.Cryptography\n\
+             Module Sample\nSub Run(action As Action)\naction()\nEnd Sub\n\
+             Sub Read()\nRun({continuation}\nSub()\nMD5.Create()\nEnd Sub)\n\
+             SHA256.Create()\nEnd Sub\nEnd Module"
+        );
+        read_basic(&source, "covered", &[10, 12]);
+    }
+}
+
+#[test]
+fn visual_basic_keeps_the_prefix_of_a_single_line_if() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read(first As Boolean, second As Boolean)
+        If first Then MD5.Create() : If second Then Return
+        SHA256.Create()
+    End Sub
+End Module"#,
+        "partial",
+        &[4, 5],
+    );
+}
+
+#[test]
+fn visual_basic_reports_an_integer_outside_its_range() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read()
+        Dim count = 18446744073709551615UL
+        MD5.Create()
+    End Sub
+End Module"#,
+    );
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(
+        answer["detectors"][0]["parts"]
+            .to_string()
+            .contains("integer"),
+        "{answer}"
+    );
+    assert_eq!(findings(&answer)[0]["name"], "MD5", "{answer}");
+}
+
+#[test]
+fn visual_basic_follows_commands_across_array_statements() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports Microsoft.VisualBasic
+Module Sample
+    Sub Read()
+        Dim args As String() = {"openssl", "dgst", "-sha256", "input"}
+        Shell(String.Join(" ", args))
+        ReDim Preserve args(0 To 2)
+        Shell(String.Join(" ", args))
+        ReDim Preserve args(0 To 1)
+        Shell(String.Join(" ", args))
+        ReDim args(0)
+        Shell(String.Join(" ", args))
+    End Sub
+End Module"#,
+    );
+    let lines: Vec<_> = findings(&answer)
+        .iter()
+        .filter(|finding| finding["name"] == "SHA-256")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [5, 7], "{answer}");
+}
+
+#[test]
+fn visual_basic_preserves_array_values_with_a_named_bound() {
+    read_basic(
+        r#"Imports Microsoft.VisualBasic
+Module Sample
+    Sub Read()
+        Const Last As Integer = 1 + 1
+        Dim args As String() = {"openssl", "dgst", "-sha256", "input"}
+        ReDim Preserve args(0 To Last)
+        Shell(String.Join(" ", args))
+    End Sub
+End Module"#,
+        "covered",
+        &[7],
+    );
+}
+
+#[test]
+fn visual_basic_reads_generic_construction_and_object_members() {
+    read_basic(
+        r#"Imports System.Collections.Generic
+Class Sample(Of T)
+    Sub Read(value As T)
+        Dim items As New List(Of T)()
+        value.ToString()
+        value.Equals(Nothing)
+        value.GetHashCode()
+        value.GetType()
+    End Sub
+End Class"#,
+        "covered",
+        &[],
+    );
+    read_basic(
+        "Class Sample(Of T As New)\nSub Read()\nDim value = New T()\nEnd Sub\nEnd Class",
+        "partial",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_typed_block_lambdas() {
+    read_basic(
+        r#"Imports System
+Imports System.Security.Cryptography
+Imports System.Threading.Tasks
+Module Sample
+    Sub Run(f As Func(Of Integer, Object))
+    End Sub
+    Sub Read()
+        Dim f = Function(value As Integer) As Object
+                    Return MD5.Create()
+                End Function
+        Run(Function(value As Integer) As Object
+                Return SHA256.Create()
+            End Function)
+        Dim g = Async Function() As Task(Of Object)
+                    Return SHA384.Create()
+                End Function
+        SHA512.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[9, 12, 15, 17],
+    );
+}
+
+#[test]
+fn visual_basic_reads_targets_in_the_sdk_attribute_list() {
+    read_basic(
+        r#"Imports System.Reflection
+<Assembly: AssemblyCompanyAttribute("BasicForms"), _
+ Assembly: AssemblyConfigurationAttribute("Release")>
+<Module: System.CLSCompliant(True)>
+"#,
+        "covered",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_jagged_and_nullable_declarations() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read()
+        Dim empty()() As Byte
+        Dim initialized()() As Byte = New Byte(3)() {}
+        Dim flag? As Boolean = Nothing
+        MD5.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[7],
+    );
+}
+
+#[test]
+fn visual_basic_reads_multiple_parameter_attributes() {
+    read_basic(
+        r#"Imports System.Runtime.InteropServices
+Imports System.Security.Cryptography
+Class Sample
+    Sub Read(<[In], Out> ByRef value As Integer)
+        MD5.Create()
+    End Sub
+End Class"#,
+        "covered",
+        &[5],
+    );
+}
+
+#[test]
+fn visual_basic_reads_constraints_enums_and_single_line_if() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Class Sample(Of T As {Class, New})
+    Enum Color As Byte
+        Red = 1
+        Blue
+    End Enum
+    Sub Read(Of U As T)(flag As Boolean)
+        If flag Then MD5.Create() : SHA256.Create() Else SHA384.Create()
+    End Sub
+End Class"#,
+        "covered",
+        &[8, 8, 8],
+    );
+}
+
+#[test]
+fn visual_basic_reads_the_companion_source_for_the_sdk_build() {
+    read_basic(
+        include_str!("src/dotnet/basic-forms/Forms.vb"),
+        "covered",
+        &[20, 23, 25, 30, 32, 32],
+    );
+}
+
+#[test]
+fn visual_basic_names_forms_it_cannot_resolve() {
+    for line in [
+        "Dim run = Function() As Object\n    Return $\"{1}\"\nEnd Function",
+        "If flag Then If flag Then MD5.Create() Else SHA256.Create()",
+        "Dim xs = From x In {1, 2} Select x",
+        "Dim xs = New System.Collections.Generic.List(Of Integer) From {1, 2}",
+    ] {
+        let source = format!(
+            "Imports System.Security.Cryptography\nClass C\nSub F(flag As Boolean)\n{line}\nEnd Sub\nSub G()\nSHA512.Create()\nEnd Sub\nEnd Class"
+        );
+        let answer = read("Sample.vb", &source);
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert!(
+            findings(&answer).iter().any(|row| row["name"] == "SHA-512"),
             "{answer}"
         );
     }
