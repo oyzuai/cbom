@@ -34,6 +34,7 @@ mod library_meanings;
 mod licence;
 mod marks;
 mod material;
+mod mobile;
 pub(crate) use material::base64;
 mod julia;
 mod linux_kernel;
@@ -845,6 +846,12 @@ pub struct Cryptography {
     short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// The same for Dart. It is only read in a checkout, which has no layers.
+    #[serde(skip)]
+    dart: mobile::DartLater,
+    /// The same for Swift.
+    #[serde(skip)]
+    swift: mobile::SwiftLater,
     /// The same for C#.
     #[serde(skip)]
     dotnet: dotnet::Files,
@@ -968,6 +975,8 @@ enum Kind {
     GoSource,
     Java,
     JavaSource,
+    DartSource,
+    SwiftSource,
     DotnetSource(dotnet::DotnetSource),
     /// All classes of an Android app, or a part of them.
     Android,
@@ -1571,6 +1580,15 @@ impl Cryptography {
                 }
                 // The digests of what `go.mod` names.
                 "go.sum" => return Ok(()),
+                "pubspec.yaml" => {
+                    mobile::pubspec(self, file);
+                    return Ok(());
+                }
+                "pubspec.lock" => return Ok(()),
+                "project.pbxproj" => {
+                    mobile::project(self, file.path);
+                    return Ok(());
+                }
                 name if name.to_ascii_lowercase().ends_with(".vbproj") => {
                     dotnet::basic_project(self, file)?;
                     return Ok(());
@@ -1605,6 +1623,10 @@ impl Cryptography {
             }
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".dart") => Kind::DartSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".swift") => {
+                Kind::SwiftSource
+            }
             Kind::Other(_)
                 if self.is_source
                     && (java::groovy::matches(file.name())
@@ -1704,6 +1726,8 @@ impl Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
+            Kind::DartSource => mobile::dart(self, file)?,
+            Kind::SwiftSource => mobile::swift(self, file)?,
             Kind::DotnetSource(source) => dotnet::source(self, file, source)?,
             Kind::Android => java::read_dex(self, file)?,
             // An app of which only these are read is not read.
@@ -1891,6 +1915,7 @@ impl Detector for Cryptography {
         java::finish(self);
         native::finish(self);
         go::finish(self);
+        mobile::finish(self);
         dotnet::finish(self);
         node::finish(self);
         scripts::finish(self);

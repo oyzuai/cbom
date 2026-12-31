@@ -5,6 +5,15 @@
 # dnssec-keygen -q -K dnssec-samples -a RSASHA256 -b 2048 example.
 # cargo run --locked -- scan dnssec-samples/Kexample.+008+*.private
 
+# To check real TSIG key files on Linux, use dnssec-keygen from BIND 9.11.37:
+# dnssec-keygen -V
+# umask 077
+# sample=$(mktemp -d)
+# key=$(dnssec-keygen -q -K "$sample" -a HMAC-SHA1 -b 160 -n HOST -T KEY example.)
+# cargo run --locked -- scan "$sample/$key.key"
+# cargo run --locked -- scan "$sample/$key.private"
+# rm -r -- "$sample"
+
 from base64 import b64encode
 from pathlib import Path
 from textwrap import wrap

@@ -737,6 +737,11 @@ pub(super) fn trust_anchor(
 impl Action<'_> {
     fn report(self, into: &mut Cryptography, file: &File, line: u32, kind: &str) {
         let label = kind.to_ascii_uppercase();
+        let key_names = if label == "KEY" {
+            bind_key_names
+        } else {
+            signature_names
+        };
         let mut report = |field: &str, code, names: &[&str]| {
             if names.is_empty() {
                 missed(
@@ -755,7 +760,7 @@ impl Action<'_> {
         };
         match self {
             Self::Key(code, _, None) | Self::Sig(code, None) => {
-                report("algorithm number", code, signature_names(code));
+                report("algorithm number", code, key_names(code));
                 missed(
                     into,
                     file,
@@ -789,7 +794,7 @@ impl Action<'_> {
                 }
             }
             Self::Key(code, _, Some(length)) => {
-                report("algorithm number", code, signature_names(code));
+                report("algorithm number", code, key_names(code));
                 let expected = match code {
                     12 | 13 | 17 | 23 => 64,
                     14 => 96,
@@ -964,5 +969,17 @@ pub(super) fn signature_names(code: u8) -> &'static [&'static str] {
         19 => &["MTL-ML-DSA-44"],
         23 => &["GOST R 34.10-2012", "GOST R 34.11-2012-256"],
         _ => &[],
+    }
+}
+
+pub(super) fn bind_key_names(code: u8) -> &'static [&'static str] {
+    match code {
+        157 => &["HMAC-MD5"],
+        161 => &["HMAC-SHA-1"],
+        162 => &["HMAC-SHA-224"],
+        163 => &["HMAC-SHA-256"],
+        164 => &["HMAC-SHA-384"],
+        165 => &["HMAC-SHA-512"],
+        _ => signature_names(code),
     }
 }

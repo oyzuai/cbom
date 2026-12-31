@@ -324,6 +324,7 @@ fn is_for_debuggers(object: &object::File) -> bool {
 }
 
 /// The functions that a file names.
+#[derive(Default)]
 struct Names {
     /// Of others, that it calls.
     calls: BTreeSet<String>,
@@ -350,20 +351,7 @@ struct Names {
 
 impl Names {
     fn read(object: &object::File, file: &File) -> Result<Self, Cow<'static, str>> {
-        let mut names = Self {
-            calls: BTreeSet::new(),
-            offers: BTreeSet::new(),
-            has: BTreeMap::new(),
-            by_number: BTreeSet::new(),
-            bcrypt_open: false,
-            sbom: aot::Sbom::default(),
-            loaders: BTreeSet::new(),
-            is_unclear: false,
-            needs: Vec::new(),
-            itself: None,
-            descriptors: BTreeMap::new(),
-            owners: BTreeMap::new(),
-        };
+        let mut names = Self::default();
         let apple = object.format() == object::BinaryFormat::MachO;
         let mut room = MAX_NAMES;
         let relocatable = object.kind() == ObjectKind::Relocatable;
@@ -502,9 +490,7 @@ impl Names {
             .iter()
             .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
         {
-            names
-                .descriptor_copies(object, file, &mut room)
-                .ok_or(WORK)?;
+            names.descriptor_copies(object, file, &mut room)?;
         }
         Ok(names)
     }
@@ -514,22 +500,22 @@ impl Names {
         object: &object::File,
         file: &File,
         room: &mut usize,
-    ) -> Option<()> {
+    ) -> Result<(), &'static str> {
         if object.format() != object::BinaryFormat::Elf {
-            return Some(());
+            return Ok(());
         }
         let copy = match object.architecture() {
             object::Architecture::I386 => elf::R_386_COPY,
             object::Architecture::X86_64 => elf::R_X86_64_COPY,
             object::Architecture::Arm => elf::R_ARM_COPY,
             object::Architecture::Aarch64 => elf::R_AARCH64_COPY,
-            _ => return Some(()),
+            _ => return Ok(()),
         };
         let Some(table) = object.dynamic_symbol_table() else {
-            return Some(());
+            return Ok(());
         };
         for (address, relocation) in object.dynamic_relocations().into_iter().flatten() {
-            file.budget.spend(32)?;
+            file.budget.spend(32).ok_or(WORK)?;
             if relocation.flags() != (RelocationFlags::Elf { r_type: copy }) {
                 continue;
             }
@@ -541,15 +527,15 @@ impl Names {
                 self.is_unclear = true;
                 continue;
             };
-            let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
+            let name = calls::name(&symbol, file.bytes.len(), file.budget).ok_or(WORK)?;
             if name.len() <= 64 && name.ends_with("_desc") {
                 let name = super::name(name);
-                insert(&mut self.calls, room, &name).ok()?;
-                keep(room, &name).ok()?;
+                insert(&mut self.calls, room, &name)?;
+                keep(room, &name)?;
                 self.descriptors.insert(address, name);
             }
         }
-        Some(())
+        Ok(())
     }
 
     /// A function that a program for Windows takes from this library.
@@ -565,8 +551,6 @@ impl Names {
         if let Some(name) = name {
             self.bcrypt_open |=
                 name == aot::CNG_OPEN.as_bytes() && library.eq_ignore_ascii_case("bcrypt.dll");
-            self.calls
-                .insert(String::from_utf8_lossy(name).into_owned());
             let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
@@ -1826,6 +1810,33 @@ fn is_one_of(name: &str, all: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_import_pays_for_both_copies_only_once() {
+        let budget = crate::Budget::new(1 << 20);
+        budget.begin(0);
+        let file = File {
+            path: "demo.exe",
+            bytes: &[],
+            budget: &budget,
+        };
+        let mut names = Names::default();
+        let name = b"DemoCall";
+        // The call list and its library index each own one copy.
+        let mut room = 2 * (name.len() + 64);
+        for _ in 0..2 {
+            names
+                .windows(Some(name), "demo.dll", &file, &mut room)
+                .unwrap();
+            assert_eq!(room, 0);
+        }
+        assert_eq!(
+            names.windows(Some(b"AnotherCall"), "demo.dll", &file, &mut room),
+            Err(MORE_NAMES.into())
+        );
+        assert_eq!(names.calls.len(), 1);
+        assert_eq!(names.owners.len(), 1);
+    }
 
     #[test]
     fn a_library_is_known_by_its_whole_name() {

@@ -2,7 +2,10 @@
 //! comments and with only those parts that some build can have together.
 
 use super::{api, checks};
-use crate::Budget;
+use crate::{
+    crypto::linux_kernel::source_code::{csharp_space, csharp_trim, LineEnds},
+    Budget,
+};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
@@ -50,7 +53,7 @@ words! {
     INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove" RAISE "raise"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
-    LONG "\0"
+    LONG "\0" LONG_TYPE "\0long"
 }
 /// Up to here they can't be names of anything else.
 fn is_reserved(word: Word) -> bool {
@@ -105,7 +108,10 @@ pub(super) fn is_free(word: Word) -> bool {
 
 /// Whether the language has a type by this name.
 pub(super) fn is_built_in(word: Word) -> bool {
-    matches!(word, BOOL | STRING | INT | BYTE | OBJECT | CHAR | VOID)
+    matches!(
+        word,
+        BOOL | STRING | INT | LONG_TYPE | BYTE | OBJECT | CHAR | VOID
+    )
 }
 
 /// Every name and text once.
@@ -215,6 +221,12 @@ pub(super) const SHIFT: u8 = 141;
 pub(super) const ADDS: u8 = 142;
 /// All others that change what was there.
 pub(super) const CHANGES: u8 = 143;
+/// Visual Basic `ReDim` and `Erase` replace an array.
+pub(super) const RESIZES: u8 = 144;
+pub(super) const PRESERVES: u8 = 145;
+pub(super) const FLOAT_DIV: u8 = 146;
+pub(super) const INT_DIV: u8 = 147;
+pub(super) const BASIC_MOD: u8 = 148;
 
 const SIGNS: &[(&str, u8)] = &[
     // What was there stays possible either way.
@@ -465,19 +477,21 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             let line = self.line;
+            let width = LineEnds::Csharp.width(self.rest());
+            if width != 0 {
+                self.at += width;
+                self.line += 1;
+                is_first = true;
+                continue;
+            }
+            let space = csharp_space(self.rest());
+            if space != 0 {
+                self.at += space;
+                continue;
+            }
             match byte {
-                b'\n' => {
-                    self.skip(1);
-                    is_first = true;
-                    continue;
-                }
-                _ if byte.is_ascii_whitespace() => {
-                    self.at += 1;
-                    continue;
-                }
                 b'/' if self.peek(1) == b'/' => {
-                    let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
-                    self.at += end;
+                    self.at += LineEnds::Csharp.offset(self.rest());
                     continue;
                 }
                 b'/' if self.peek(1) == b'*' => {
@@ -533,7 +547,7 @@ impl<'a> Scanner<'a, '_> {
                 _ if is_word(byte) || matches!(byte, b'@' | b'\\') => {
                     let is_plain = byte == b'@';
                     self.at += usize::from(is_plain);
-                    let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+                    let length = word_length(self.rest());
                     let text = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
                     self.at += length;
                     let mut text = Cow::Borrowed(text);
@@ -595,12 +609,15 @@ impl<'a> Scanner<'a, '_> {
         }
         // On to the line that ends this part, which is read like any other.
         let mut inner = 0_usize;
-        while self.at < self.bytes.len() {
-            self.skip(1);
-            let space = self.rest().iter();
-            let space = space.take_while(|b| matches!(b, b' ' | b'\t')).count();
+        loop {
+            let width = LineEnds::Csharp.width(self.rest());
+            if width == 0 {
+                break;
+            }
+            self.at += width;
+            self.line += 1;
             let start = self.at;
-            let is_directive = self.peek(space) == b'#';
+            let is_directive = csharp_trim(&self.text[start..]).starts_with('#');
             let (word, _) = self.after_hash();
             match word {
                 _ if !is_directive => {}
@@ -620,11 +637,11 @@ impl<'a> Scanner<'a, '_> {
     /// the end of the line.
     fn after_hash(&mut self) -> (&'a str, &'a str) {
         let text = self.text;
-        let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
+        let end = LineEnds::Csharp.offset(self.rest());
         // A line starts and ends with a whole character.
         let line = text.get(self.at..self.at + end).unwrap_or_default();
         self.at += end;
-        let line = line.trim_start().trim_start_matches('#').trim_start();
+        let line = csharp_trim(csharp_trim(line).trim_start_matches('#'));
         let length = line.bytes().take_while(u8::is_ascii_alphabetic).count();
         line.split_at(length)
     }
@@ -640,7 +657,7 @@ impl<'a> Scanner<'a, '_> {
                     && !is_hex
                     && length > 0
                     && matches!(rest[length - 1], b'e' | b'E');
-            if !is_part {
+            if !is_part || ends_word(&rest[length..]) {
                 break;
             }
             length += 1;
@@ -747,8 +764,10 @@ impl<'a> Scanner<'a, '_> {
             }
         }
         // `"a"u8` is bytes.
-        if self.rest().starts_with(b"u8") && !is_word(self.peek(2)) {
-            self.at += 2;
+        if let Some(after) = self.rest().strip_prefix(b"u8") {
+            if !is_word(self.peek(2)) || ends_word(after) {
+                self.at += 2;
+            }
         }
         // The rest of the text isn't kept.
         let is_cut = is_list || value.len() > MAX_TEXT;
@@ -800,7 +819,7 @@ impl<'a> Scanner<'a, '_> {
             }
             let mut letter = String::new();
             self.escape(&mut letter)?;
-            let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+            let length = word_length(self.rest());
             let more = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
             name.push_str(&letter);
             name.push_str(more);
@@ -847,6 +866,17 @@ impl<'a> Scanner<'a, '_> {
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+fn word_length(rest: &[u8]) -> usize {
+    (0..rest.len())
+        .take_while(|&at| is_word(rest[at]) && !ends_word(&rest[at..]))
+        .count()
+}
+
+fn ends_word(rest: &[u8]) -> bool {
+    rest.first().is_some_and(|&byte| byte >= 0x80)
+        && (csharp_space(rest) != 0 || LineEnds::Csharp.width(rest) != 0)
 }
 
 /// The characters of Unicode's class for these (Cf) that text has in practice.
