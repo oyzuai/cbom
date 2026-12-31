@@ -16,6 +16,8 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(super) mod arguments;
+
 /// What Java and others in it take from properties, by how a name ends, that
 /// uses nothing: what is refused, how much one key may encrypt, whose
 /// implementation is taken, and what a log has in it.
@@ -191,28 +193,31 @@ pub(super) fn vm_options(reader: &mut Reader, text: &str) {
     if reader.file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, super::meaning::TOO_MUCH);
     }
+    let mut options = std::collections::BTreeMap::new();
+    let mut unqualified = std::collections::BTreeMap::new();
     for (line, row) in (1..).zip(text.lines()) {
-        let row = super::lines::uncommented(row.trim()).trim();
-        if row.is_empty() {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with('#') {
             continue;
         }
-        let argument = row.split_once(':').map_or(row, |(range, rest)| {
-            if range.starts_with(|c: char| c.is_ascii_digit())
-                && range.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            {
-                rest.trim_start()
-            } else {
-                row
-            }
-        });
+        let (range, argument) = arguments::version_prefix(row);
         if let Some((name, value)) = option(argument) {
-            if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
-                reader.missed(name, line, LEFT);
-            } else {
-                property(reader, name, value, line);
+            if range.is_empty() {
+                unqualified.insert(name, line);
             }
+            options.insert((name, range), (value, line));
         } else if names_any(row) {
             reader.missed("", line, UNKNOWN);
+        }
+    }
+    for ((name, range), (value, line)) in options {
+        if !range.is_empty() && unqualified.get(name).is_some_and(|&later| later > line) {
+            continue;
+        }
+        if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
+            reader.missed(name, line, LEFT);
+        } else {
+            property(reader, name, value, line);
         }
     }
 }

@@ -15,6 +15,14 @@ do
   [ -s "$file" ] || curl --fail --location --silent --show-error \
     "https://repo.maven.apache.org/maven2/$artifact" -o "$file"
 done
+(
+  cd "$out"
+  sha256sum -c <<'SUMS'
+9cd43ea8c79ca3c6ce81e7d4be81c5c8115febd2750f493f699fa41b92e209b3  minio-8.5.17.jar
+69020b3bd20984543e817393f2e6c01a890ef2e37a77dd11d6d8508181d079ab  postgresql-42.7.5.jar
+60aca7428c5a1ff3655b70541a98ff3d70dded48ac1324dae1af39f1b61914af  google-http-client-1.43.3.jar
+SUMS
+)
 for input in "$root/tests/made/rules/DigiCertGlobalRootCA.der" \
   "$root/tests/corpus/built/arrays.jar" "$out/google-http-client-1.43.3.jar" \
   "$out/minio-8.5.17.jar" "$out/postgresql-42.7.5.jar"

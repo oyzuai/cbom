@@ -186,6 +186,9 @@ impl Cryptography {
             short_coverage_paths: _,
             unread_paths,
             go,
+            // These are only read in a checkout.
+            dart: _,
+            swift: _,
             dotnet,
             sidecars,
             shared,
@@ -229,7 +232,7 @@ impl Cryptography {
         self.node.absorb(node)?;
         self.python.absorb(python)?;
         self.rust.absorb(rust);
-        duplicate += self.go.absorb(go);
+        duplicate += self.go.absorb(go)?;
         self.dotnet.absorb(dotnet)?;
         self.shared.absorb(shared);
         self.libraries.absorb(libraries)?;

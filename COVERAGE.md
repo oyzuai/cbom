@@ -245,7 +245,8 @@ the lists under the table say what is known to go wrong.
 | Android network settings | Text XML public-key pin | Yes | – | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
-| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
+| Postfix settings | main.cf and master.cf | Yes | – | 1 of 1 | – | – | – | 2 of 2 | – | – | – |
+| stunnel settings | Groups and cipher suites | In part, and it says so | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
 | stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
@@ -311,6 +312,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
+| Dart | Checkout of source | Yes | 1 of 1 | 3 of 3 | – | 1 of 1 | – | 1 of 1 | – | – | – |
+| Swift | Checkout of source | Yes | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | Erlang source of the BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
@@ -489,11 +492,12 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Linux kernel cryptography | ELF programs and kernel modules | **Started** | **Started** |
-| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
+| Swift | Programs, libraries, frameworks | **Started** | **Started** |
+| Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | **Started** |
 | Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | **Started** |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
@@ -559,6 +563,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Build and CI files | Sigstore bundles, signing commands | **Started** | **Started** |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | stunnel settings | Files | **Started** | **Started** |
+| Postfix settings | main.cf and master.cf | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
 | TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Signature algorithm settings | YAML, JSON and Java properties | **Started** | **Started** |
@@ -741,6 +746,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
   Python function hands on with `**options`.
+- How an app in Swift checks servers is told from its Swift files. What C, C++ or
+  Objective-C in the same checkout sets for that is not read yet.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
@@ -762,6 +769,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   there can be more. A module in a script is found in base64, hex, a list of
   numbers or the bytes themselves, also compressed as zlib or gzip. One that was
   packed in another way is only told by the code that runs it.
+- Native symbol names share a 128 MiB allowance for retained entries in each
+  object. A Windows import can be kept both as a call and in the library index.
+  A report that exceeds this allowance names the program as incompletely read.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,

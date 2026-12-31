@@ -24,12 +24,14 @@ mod meaning;
 pub(super) mod names;
 mod nginx;
 pub(super) mod policy;
+mod postfix;
 mod powershell;
 mod puppet;
 mod recipe;
 mod shell;
 mod signature_names;
 mod sql;
+mod stunnel;
 mod suites;
 mod template;
 mod terraform;
@@ -66,6 +68,7 @@ pub(super) enum Format {
     Wlan,
     Stunnel,
     Postfix,
+    PostfixMaster,
     OpenVpn,
     Kerberos,
     Caddy,
@@ -94,6 +97,7 @@ pub(super) enum Format {
     Properties,
     AndroidPins,
     JvmOptions,
+    JavaArguments,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -215,8 +219,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     {
         return Some(Format::OpenVpn);
     }
-    if name == "main.cf" {
+    if matches!(name, "main.cf" | "main.cf.proto" | "main.cf.tls") {
         return Some(Format::Postfix);
+    }
+    if matches!(name, "master.cf" | "master.cf.proto") {
+        return Some(Format::PostfixMaster);
     }
     if name == "caddyfile" || name.ends_with(".caddyfile") {
         return Some(Format::Caddy);
@@ -304,6 +311,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         }
         _ => None,
     }
+}
+
+pub(super) fn is_java_arguments(name: &str, bytes: &[u8]) -> bool {
+    java::arguments::is_file(name, bytes)
 }
 
 /// How a file begins that Ansible has encrypted.
@@ -498,7 +509,7 @@ impl Words {
 }
 
 /// Where a program is started.
-pub(super) struct Place<'a> {
+pub(super) struct Place<'a, Environment> {
     pub path: &'a str,
     /// Zero if it isn't known.
     pub line: u32,
@@ -510,15 +521,15 @@ pub(super) struct Place<'a> {
     /// It is given something to read.
     pub is_fed: bool,
     /// Names and values that it finds in its environment.
-    pub settings: &'a [(String, String)],
+    pub settings: Environment,
 }
 
 /// A command in code of another language, which has a mark for each value that
 /// isn't known. Without one it is only the settings, which are for all of them.
-pub(super) fn started(
+pub(super) fn started<'a>(
     into: &mut Cryptography,
     budget: &Budget,
-    place: &Place,
+    place: Place<'_, impl IntoIterator<Item = (&'a str, &'a str)>>,
     start: Option<Start>,
 ) {
     let file = File {
@@ -620,8 +631,10 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Wifi(profile) => wifi::read(reader, &text, profile),
         Format::Wlan => wifi::windows(reader, &text),
-        Format::Stunnel => lines::stunnel(reader, &text),
-        Format::Postfix => lines::postfix(reader, &text),
+        Format::Stunnel => stunnel::read(reader, &text),
+        Format::Postfix | Format::PostfixMaster => {
+            postfix::read(reader, &text, format == Format::PostfixMaster);
+        }
         Format::OpenVpn => vpn::openvpn(reader, &text),
         Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
@@ -644,6 +657,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Properties => java::properties(reader, &text),
         Format::AndroidPins => xml::android_pins(reader, &text),
         Format::JvmOptions => java::vm_options(reader, &text),
+        Format::JavaArguments => java::arguments::read(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),

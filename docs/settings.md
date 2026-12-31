@@ -15,7 +15,7 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the HTTP Caddyfile |
+| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, `master.cf`, and the HTTP Caddyfile |
 | OpenSSL and MySQL | `.cnf` |
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
@@ -156,11 +156,6 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists of strings.
   Unread entries get a reason, and the reader retains the entries it understood.
   Other YAML settings use their ordinary interpretation.
-- stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
-  commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
-  there gets a reason. Postfix uses the final assignment of each parameter and
-  reads explicit group lists, cipher lists and plain protocol lists. Cipher grades
-  and protocol expressions get a reason.
 - Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
   properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
   `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
@@ -172,6 +167,46 @@ offer. A default group list is left to the software that supplies it.
 On a line with several nginx settings, each group selector has its own byte
 column in the occurrence context. The TLS finding and the individual group
 findings share that context.
+
+### Postfix
+
+The reader recognizes `main.cf`, `main.cf.proto`, `main.cf.tls`, `master.cf`,
+and `master.cf.proto`. It reads TLS security levels, legacy enable and enforce
+switches, wrapper mode, fingerprint digests, and explicit groups and OpenSSL
+cipher lists. A cipher grade gives the reader only a group of ciphers.
+Certificate and key file parameters name inputs. Session caches and logging
+add no algorithms.
+
+Protocol settings accept named versions, exclusions and inclusive bounds.
+Bounds can use hexadecimal versions. A lower bound without an upper bound
+reports the known versions in range and leaves later versions open. An
+empty protocol list allows all available versions.
+
+The last assignment wins in `main.cf` and in each `master.cf` service. Both
+forms of `-o` use the same settings table. Leading whitespace continues
+a line, even across comments. The reader follows one whole-value `$name` or
+`${name}` reference to a literal in the same settings scope. Other references
+leave a reason. Defaults from other files and TLS policy maps are outside
+this reading. Postfix's `may` and `encrypt` levels do not check the peer
+certificate. The report treats them as mail TLS levels.
+[Postfix 3.11.7 parameter source](https://github.com/vdukhovni/postfix/blob/v3.11.7/postfix/proto/postconf.proto)
+
+### stunnel
+
+The reader reads `curves`, `curve`, `ciphers`, `ciphersuites`, `sslVersion*`
+and recognized TLS commands under `config = COMMAND:VALUE`. An empty curve
+list adds no group. Its handling is left open because stunnel passes the
+list to the linked OpenSSL build. Unknown OpenSSL commands leave a reason.
+
+Client certificate checks use `client`, `verifyChain`, `verifyPeer`, and
+the legacy `verify` levels. Each service starts with the settings above the
+first section and can override them. An include leaves the effective
+service settings open. A pre-shared key is an authentication option.
+
+The report records `securityLevel = 0`, the requested FIPS mode, and use of
+the legacy OpenSSL provider. `PSKsecrets` and session ticket keys are recorded
+by purpose. The values of key and secret settings stay out of the report.
+[stunnel 5.77 manual source](https://github.com/mtrojnar/stunnel/blob/stunnel-5.77/doc/stunnel.8.in)
 
 ### Caddyfile
 
@@ -185,16 +220,15 @@ blocks under proxies and `intercept`. It reports password hash schemes from
 It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
 `key_type` there and in the global options. It recognizes HTTPS upstreams
 and the HTTP transport's `tls`, final `tls_curves` list and
-`tls_insecure_skip_verify`. Caddy supplies its runtime defaults.
+`tls_insecure_skip_verify`. Named HTTPS listeners still use TLS with
+`auto_https off`, which disables automated certificate management and redirects.
+[Caddy 2.11.4 adapter test](https://github.com/caddyserver/caddy/blob/v2.11.4/caddytest/integration/caddyfile_adapt/auto_https_off.caddyfiletest)
 
 The reader leaves coverage reasons for imports and named route invocations,
 unresolved directive and TLS choices, client certificate policies, unmodeled
 TLS options and custom directives. Settings in snippets and named routes
 remain deferred until their use can be resolved. Invalid TLS arguments, unsupported block layouts and
 unclosed blocks also get coverage reasons.
-
-The reported real-file sample counts and resource measurements were taken at
-`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
 
 ## What isn't known
 
@@ -444,7 +478,7 @@ are no such numbers for the others, so their place is a judgement.
 | 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
 | 5 | systemd | `*.service` | The command and variables of each program |
 | 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
-| 7 | Mail: Exim, Dovecot and Postfix service overrides | `exim.conf`, `dovecot.conf`, `master.cf` | TLS, how passwords are kept |
+| 7 | Mail: Exim and Dovecot | `exim.conf`, `dovecot.conf` | TLS, how passwords are kept |
 | 8 | Proxies: Traefik and Squid | `traefik.toml`, `squid.conf` | Settings that need the proxy's own syntax or meanings |
 | 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
 | 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |

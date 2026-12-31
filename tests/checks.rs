@@ -15,7 +15,7 @@ use std::time::Instant;
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
     let mut detector = match name {
-        "a.go" | "a.java" | "a.kt" | "a.cs" => Cryptography::of_source([]),
+        "a.go" | "a.java" | "a.kt" | "a.cs" | "a.dart" | "a.swift" => Cryptography::of_source([]),
         _ => Cryptography::new([]),
     };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
@@ -46,6 +46,56 @@ fn check(name: &str, programs: &[(&str, &str)]) {
         expected.sort_unstable();
         assert_eq!(said, expected, "{name}: {program}: {unread}");
     }
+}
+
+#[test]
+fn ordinary_go_fields() {
+    let report = scan(
+        "a.go",
+        r#"
+package p
+import "crypto/tls"
+import "crypto/x509"
+type ordinary struct { CipherSuites []uint16; SignatureAlgorithm int; InsecureSkipVerify bool }
+func f() {
+    o := ordinary{}
+    o.CipherSuites = []uint16{1}
+    o.SignatureAlgorithm = 2
+    o.InsecureSkipVerify = true
+    _, _ = tls.Config{}, x509.Certificate{}
+}
+"#,
+    );
+    assert_eq!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+    assert_eq!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+}
+
+#[test]
+fn go_embedded_tls_config() {
+    check(
+        "a.go",
+        &[(
+            "package p
+import \"crypto/tls\"
+type config struct { *tls.Config }
+func configure(c *config) {
+    c.InsecureSkipVerify = true
+}",
+            "off",
+        )],
+    );
 }
 
 #[test]
@@ -390,6 +440,10 @@ fn go() {
         ),
         ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
         (
+            "type b struct { InsecureSkipVerify bool }; c := []*tls.Config{f(b{InsecureSkipVerify: true})}",
+            "none",
+        ),
+        (
             "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
             "none",
         ),
@@ -406,10 +460,14 @@ fn go() {
             "none",
         ),
         ("c.InsecureSkipVerify = true", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true", "off"),
         ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("var t struct { TLSClientConfig *tls.Config }; t.TLSClientConfig.InsecureSkipVerify = true", "off"),
         ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true\ngo f()", "off"),
         ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
         ("c.InsecureSkipVerify = false", "none"),
+        ("var c tls.Config; c.InsecureSkipVerify = false", "none"),
         ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
         (
             "c := &tls.Config{InsecureSkipVerify: true && insecure}",
@@ -426,10 +484,15 @@ fn go() {
             "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
             "maybe",
         ),
+        (
+            "var c tls.Config; c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "maybe",
+        ),
         // Nothing is set.
         ("if c.InsecureSkipVerify == true { f() }", "none"),
         ("if c.InsecureSkipVerify { f() }", "none"),
         ("x := other{InsecureSkipVerify: true}", "none"),
+        ("type other struct { InsecureSkipVerify bool }; x := other{InsecureSkipVerify: true}", "none"),
         ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
         ("// c.InsecureSkipVerify = true", "none"),
     ];
@@ -454,6 +517,10 @@ fn go() {
             ),
             (
                 "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "off",
+            ),
+            (
+                "package a\nimport \"net/http\"\nfunc f(t *http.Transport) { t.TLSClientConfig.InsecureSkipVerify = true }",
                 "off",
             ),
         ],
@@ -732,6 +799,138 @@ fn kotlin() {
 }
 
 #[test]
+fn dart() {
+    let programs = [
+        ("client.badCertificateCallback = (cert, host, port) => true;", "off"),
+        ("client..badCertificateCallback = ((X509Certificate cert, String host, int port) => true);", "off"),
+        ("client.badCertificateCallback = (cert, host, port) { print(host); return true; };", "off"),
+        ("g(onBadCertificate: (_) => true);", "off"),
+        ("g(onBadCertificate: allowBadCertificates, a: 1);", "off"),
+        ("client.badCertificateCallback ??= (cert, host, port) => true;", "off"),
+        ("client.badCertificateCallback = (cert, host, port) => false;", "none"),
+        ("client.badCertificateCallback = null;", "none"),
+        ("client.badCertificateCallback = (cert, host, port) => pins.verify(cert);", "none"),
+        ("client.badCertificateCallback = (cert, host, port) => host == 'a.example';", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => kDebugMode;", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => all || pins.verify(cert);", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => all ? true : pins.verify(cert);", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) { if (all) return true; return false; };", "maybe"),
+        ("client.badCertificateCallback = _allow;", "maybe"),
+        ("g(onBadCertificate: onBadCertificate);", "maybe"),
+        // It is only read, or a text.
+        ("final a = client.badCertificateCallback;", "none"),
+        ("final a = 'badCertificateCallback = (a, b, c) => true';", "none"),
+        ("final a = (a, b, c) => true;", "none"),
+    ];
+    for (code, expected) in programs {
+        let text = format!("import 'dart:io';\nvoid f(HttpClient client) {{\n  {code}\n}}\n");
+        check("a.dart", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift() {
+    let take = "completionHandler(.useCredential, URLCredential(trust: trust))";
+    let of_trust =
+        "guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,\n\
+         let trust = challenge.protectionSpace.serverTrust else { return }";
+    let programs = [
+        (format!("{of_trust}\n{take}"), "off"),
+        (
+            format!("if let own = challenge.protectionSpace.serverTrust {{\n{take}\n}}"),
+            "off",
+        ),
+        (
+            format!(
+                "{of_trust}\nvar e: CFError?\nif SecTrustEvaluateWithError(trust, &e) {{ {take} }}"
+            ),
+            "none",
+        ),
+        (
+            format!("{of_trust}\nif challenge.protectionSpace.host == \"a.example\" {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            format!("{of_trust}\nif pins.match(trust) {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            format!("{of_trust}\nlet good = pins.match(trust)\nif good {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            "completionHandler(.performDefaultHandling, nil)".to_owned(),
+            "none",
+        ),
+        (
+            "completionHandler(.useCredential, URLCredential(user: a, password: b))".to_owned(),
+            "none",
+        ),
+        (
+            "let a = [\"a.example\": DisabledTrustEvaluator()]".to_owned(),
+            "off",
+        ),
+        (
+            "let a = [\"a.example\": ServerTrustPolicy.disableEvaluation]".to_owned(),
+            "off",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: false)".to_owned(),
+            "hostname-off",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: true)".to_owned(),
+            "none",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: strict)".to_owned(),
+            "maybe",
+        ),
+        ("func g(validateHost: Bool) {}".to_owned(), "none"),
+        ("policy.allowInvalidCertificates = true".to_owned(), "off"),
+        (
+            "policy.validatesDomainName = false".to_owned(),
+            "hostname-off",
+        ),
+        ("socket.disableSSLCertValidation = true".to_owned(), "off"),
+        // The same answer, written in other ways.
+        (
+            format!("{of_trust}\ncompletionHandler(.useCredential, .init(trust: trust))"),
+            "off",
+        ),
+        (
+            format!(
+                "{of_trust}\ncompletionHandler(.useCredential, URLCredential.init(trust: trust))"
+            ),
+            "off",
+        ),
+        (
+            format!("{of_trust}\ncompletionHandler(.useCredential, Other(trust: trust))"),
+            "off",
+        ),
+        (format!("{of_trust}\nlet a = Named(trust: trust)"), "off"),
+        (format!("{of_trust}\nreturn .init(trust: trust)"), "maybe"),
+        (
+            format!("{of_trust}\nlet a = Pins(trust: trust), b = Pins.init(trust: trust)"),
+            "none",
+        ),
+    ];
+    for (code, expected) in programs {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: A, didReceive challenge: B, \
+             completionHandler: @escaping (C, D?) -> Void) {{\n{code}\n}}\n}}\n\
+             typealias Named = URLCredential\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+    // Outside of a function it isn't seen what was asked before.
+    check(
+        "a.swift",
+        &[("let a = { URLCredential(trust: $0) }", "maybe")],
+    );
+}
+
+#[test]
 fn csharp() {
     // The function that is asked, by its body.
     for (body, expected) in [
@@ -998,6 +1197,23 @@ fn many_settings_take_no_long_time() {
             ),
         ),
         (
+            "a.dart",
+            "f(onBadCertificate: (a) { if (b) return c; ".repeat(2_000) + &"});".repeat(2_000),
+        ),
+        (
+            "a.swift",
+            "func f() { ".repeat(2_000)
+                + &"URLCredential(trust: a) ".repeat(20_000)
+                + &"}".repeat(2_000),
+        ),
+        (
+            "a.swift",
+            format!(
+                "func f() {{ {} }}",
+                "if let a = b { URLCredential(trust: a) }\n".repeat(50_000)
+            ),
+        ),
+        (
             "a.go",
             format!(
                 "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
@@ -1083,6 +1299,533 @@ fn many_settings_take_no_long_time() {
         let took = start.elapsed();
         assert!(took < limit::seconds(20), "{name} took {took:?}");
     }
+}
+
+/// What the system says of a server has to decide whether it is taken.
+#[test]
+fn swift_that_asks_the_system() {
+    let take = "completionHandler(.useCredential, URLCredential(trust: t))";
+    let stop = "completionHandler(.cancelAuthenticationChallenge, nil)";
+    let asks = "SecTrustEvaluateWithError(t, &e)";
+    let old = "var r = SecTrustResultType.invalid\nlet s = SecTrustEvaluate(t, &r)";
+    let decided = [
+        format!("if {asks} {{ {take} }} else {{ {stop} }}"),
+        format!("if !{asks} {{ {stop} }} else {{ {take} }}"),
+        format!("if a, {asks} && b {{ {take} }}"),
+        format!("if ({asks}) == true {{ {take} }}"),
+        format!("guard {asks} else {{ {stop}; return }}\n{take}"),
+        format!("guard a, {asks} else {{ return {stop} }}\ndo {{ {take} }}"),
+        format!("if !{asks} || a {{ {stop}; return }}\n{take}"),
+        format!("if {asks} {{ log() }} else {{ {stop}; return }}\n{take}"),
+        format!("let ok = {asks}\nif ok {{ {take} }}"),
+        format!("let ok: Bool = {asks}\nguard ok else {{ return }}\n{take}"),
+        format!("var ok = false\nok = {asks}\nif ok {{ {take} }}"),
+        format!("let bad = !{asks}\nif bad {{ return }}\n{take}"),
+        format!("_ = {asks}\nif e == nil {{ {take} }}"),
+        format!("_ = {asks}\nif let e = e {{ print(e); return }}\n{take}"),
+        format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c) }}"),
+        format!("let ok = {asks}\ncompletionHandler(ok ? .useCredential : .rejectProtectionSpace, ok ? URLCredential(trust: t) : nil)"),
+        format!("{old}\nif s == errSecSuccess && (r == .unspecified || r == .proceed) {{ {take} }}"),
+        format!("{old}\nif [.unspecified, .proceed].contains(r) {{ {take} }}"),
+        format!("{old}\nif r != .unspecified && r != .proceed {{ return }}\n{take}"),
+        format!("{old}\nswitch r {{ case .unspecified, .proceed: {take}\ndefault: {stop} }}"),
+        format!("SecTrustEvaluateAsyncWithError(t, q) {{ _, ok, _ in\nif ok {{ {take} }} else {{ {stop} }}\n}}"),
+        format!("let trust = challenge.protectionSpace.serverTrust!\nguard SecTrustEvaluateWithError(trust, nil) else {{ return }}\n{take}"),
+        "SecTrustEvaluateAsyncWithError(t, q) { trust, ok, _ in\nif ok { completionHandler(.useCredential, URLCredential(trust: trust)) }\n}".to_owned(),
+        format!("let ok = {asks}\nDispatchQueue.main.async {{ [weak self] in\nif ok {{ {take} }}\n}}"),
+        format!("#if DEBUG\nif {asks} {{ {take} }}\n#endif"),
+        format!("var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nvar c: URLCredential?\nif {asks} {{ d = .useCredential; c = URLCredential(trust: t) }}\ncompletionHandler(d, c)"),
+        format!("var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nvar c: URLCredential?\nif {asks} {{ d = .useCredential\nc = URLCredential(trust: t) }}\ncompletionHandler(d, c)"),
+        format!("var ok = {asks}\nprint(\"a \\(ok)\", ok, [ok])\nlog(ok: ok, (ok))\nguard (ok), !(ok) == false else {{ return }}\n{take}"),
+        format!("_ = {asks}\nif let e = e {{ log(e.localizedDescription) }}\nlog(e?.localizedDescription ?? a, e! as Error)\nguard e == nil else {{ return }}\n{take}"),
+        format!("{old}\nlog(r.rawValue)\nguard r == .proceed else {{ return }}\n{take}"),
+        format!("{asks}\nguard e == nil else {{ return }}\n{take}"),
+        format!("switch a {{\ncase 1: let ok = {asks}\nif ok {{ {take} }}\ndefault: break\n}}"),
+        format!("if a.contains(where: {{ $0 }}), {asks} {{ {take} }}"),
+        format!("if let trust = challenge.protectionSpace.serverTrust {{ guard SecTrustEvaluateWithError(trust, nil) else {{ return }}\n{take} }}"),
+        format!("if a {{ let c = o; print(c) }}\nlet c = t\nguard SecTrustEvaluateWithError(c, nil) else {{ return }}\n{take}"),
+    ];
+    let ignored = [
+        format!("_ = {asks}\n{take}"),
+        format!("let ok = {asks}\nprint(ok)\n{take}"),
+        format!("if false {{ _ = {asks} }}\n{take}"),
+        format!("if {asks} {{ log() }}\n{take}"),
+        format!("if !{asks} {{ log() }}\n{take}"),
+        format!("if !{asks} {{ if a {{ return }} }}\n{take}"),
+        format!("if !{asks} {{ {take} }}"),
+        format!("if {asks} {{ {stop} }} else {{ {take} }}"),
+        format!("if {asks} || a {{ {take} }}"),
+        format!("if !{asks} && a {{ return }}\n{take}"),
+        format!("var ok = {asks}\nok = true\nif ok {{ {take} }}"),
+        format!("let ok = {asks} || a\nif ok {{ {take} }}"),
+        format!(
+            "completionHandler({asks} ? .useCredential : .useCredential, URLCredential(trust: t))"
+        ),
+        format!("_ = {asks}\ne = nil\nif e == nil {{ {take} }}"),
+        // It only says that it could look.
+        format!("{old}\nif s == errSecSuccess {{ {take} }}"),
+        format!("{old}\nr = .proceed\nif r == .proceed {{ {take} }}"),
+        format!("{old}\nif r == .proceed || r == .recoverableTrustFailure {{ {take} }}"),
+        format!(
+            "{old}\nswitch r {{ case .deny: fallthrough\ncase .proceed: {take}\ndefault: {stop} }}"
+        ),
+        format!("SecTrustSetExceptions(t, SecTrustCopyExceptions(t))\nif {asks} {{ {take} }}"),
+        format!("SecTrustEvaluateAsyncWithError(t, q) {{ _, ok, _ in\n{take}\n}}"),
+        // The name is of something else there.
+        format!("let ok = {asks}\n[true].forEach {{ ok in if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nlet go = {{ (ok: Bool) in if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nfor ok in [true] {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nfor (_, ok) in all {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nif case .some(let ok) = a {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nif case let .some(ok) = a {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nif let a = b, let ok = c {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\ndo {{ let a = 1, ok = true; if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\ndo {{ let (ok, _) = (true, 1); if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nfunc go(ok: Bool) {{ if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nswitch a {{ case .b(let ok): if ok {{ {take} }}\ndefault: break }}"),
+        format!("if ok {{ {take}; return }}\ndo {{ let ok = {asks}; print(ok) }}"),
+        format!("do {{ let ok = {asks}; print(ok) }}\nif ok {{ {take} }}"),
+        format!("ok = {asks}\nif ok {{ {take} }}"),
+        // Something else changes it.
+        format!("var ok = {asks}\nforce(&ok)\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nok.toggle()\nif !ok {{ return }}\n{take}"),
+        format!("var ok = {asks}\n(ok, _) = (true, 0)\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nok |= a\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nrun {{ ok = true }}\nif ok {{ {take} }}"),
+        format!("{old}\nbless(&r)\nif r == .proceed {{ {take} }}"),
+        // Nobody was asked yet, or maybe not.
+        format!("if e == nil {{ {take}; return }}\n_ = {asks}"),
+        format!("if a {{ _ = {asks} }}\nif e == nil {{ {take} }}"),
+        format!("_ = a || {asks}\nif e == nil {{ {take} }}"),
+        format!("#if DEBUG\n_ = {asks}\n#endif\nif e == nil {{ {take} }}"),
+        format!("_ = a ||\n{asks}\nif e == nil {{ {take} }}"),
+        format!("_ = a\n? true\n: {asks}\nif e == nil {{ {take} }}"),
+        format!("_ = a?.contains(\n{asks}\n)\nif e == nil {{ {take} }}"),
+        format!("_ = a?.contains({asks})\nif e == nil {{ {take} }}"),
+        format!("switch a {{\ncase true: _ = {asks}\ndefault: if e == nil {{ {take} }}\n}}"),
+        format!("switch a {{\ncase true: let ok = {asks}; print(ok)\ndefault: if ok {{ {take} }}\n}}"),
+        // Any other way to change it.
+        format!("var ok = {asks}\nok[keyPath: \\.self] = true\nif ok {{ {take} }}"),
+        format!("_ = {asks}\ne[keyPath: \\.self] = nil\nif e == nil {{ {take} }}"),
+        format!("_ = {asks}\n_ = e.take()\nif e == nil {{ {take} }}"),
+        format!("{old}\nr[keyPath: \\.self] = .proceed\nif r == .proceed {{ {take} }}"),
+        format!("{old}\nr = SecTrustResultType(rawValue: 1)!\nif r == .proceed {{ {take} }}"),
+        format!("{old}\nr = p\nif r == .proceed {{ {take} }}"),
+        format!("{old}\nr <~ .proceed\nif r == .proceed {{ {take} }}"),
+        format!("var ok = {asks}\n(ok).toggle()\nif !ok {{ return }}\n{take}"),
+        format!("var ok = {asks}\n((ok), _) = (true, 0)\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\n(ok, a) <~ (true, 0)\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nforce(&(ok))\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nok <~ true\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\n^^ok\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\n!!ok\nif ok {{ {take} }}"),
+        format!("var ok = {asks}\nok &&& true\nif ok {{ {take} }}"),
+        "var u = t\nguard SecTrustEvaluateWithError(u, nil) else { return }\nu[keyPath: \\.self] = o\ncompletionHandler(.useCredential, URLCredential(trust: u))".to_owned(),
+        // More that a name can be of.
+        format!("let ok = {asks}\nall.forEach {{ [n = 1] ok in if ok {{ {take} }} }}"),
+        format!("let ok = {asks}\nclass B: C {{ func go() {{ if ok {{ {take} }} }} }}"),
+        format!("if a.contains(where: {{ $0 }}), case let ok = {asks} {{ print(ok) }}\nif ok {{ {take} }}"),
+        format!("if !{asks} || a.contains {{ return $0 }} {{ log() }}\n{take}"),
+        format!("var ok: Bool! = true\nif a {{ ok = {asks} }}\nif ok {{ {take} }}"),
+        format!("var (ok, b) = (true, 1)\nif a {{ ok = {asks} }}\nif ok {{ {take} }}"),
+        format!("var ok: Bool {{ get {{ true }} set {{ }} }}\nok = {asks}\nif ok {{ {take} }}"),
+        format!("@Always var ok = {asks}\nif ok {{ {take} }}"),
+        format!("@Shop.Always(1) var ok = {asks}\nif ok {{ {take} }}"),
+        format!("var r: SecTrustResultType! = .proceed\nif a {{ SecTrustEvaluate(t, &r) }}\nif r == .proceed {{ {take} }}"),
+        format!("a?.b = {asks}\nif e == nil {{ {take} }}"),
+        // What is asked is more than it seems.
+        format!("let ok = {asks}\nif ok && b ? c : d {{ {take} }}"),
+        format!("let ok = {asks}\nif ok && b ^^ c {{ {take} }}"),
+        format!("let ok = {asks}\nif ok && b ||| c {{ {take} }}"),
+        format!("let ok = {asks}\n_ = a ||\nok ? {take} : nil"),
+        // The credential is there for anyone who calls this with a handler of their own.
+        format!("completionHandler({asks} ? .useCredential : .cancelAuthenticationChallenge, URLCredential(trust: t))"),
+        format!("let ok = {asks}\nlet c = URLCredential(trust: t)\ncompletionHandler(ok ? .useCredential : .cancelAuthenticationChallenge, c)"),
+        format!("_ = {asks}\ncompletionHandler(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("var d = URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge\nif {asks} {{ d = .useCredential }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("guard {asks} else {{ completionHandler(.performDefaultHandling, URLCredential(trust: t)); return }}\n{take}"),
+        // Another way to say that it is to be used.
+        format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c); return }}\ncompletionHandler(d, c)"),
+        format!("let c = URLCredential(trust: t)\nlet d = URLSession.AuthChallengeDisposition(rawValue: 0)!\nif {asks} {{ log(.useCredential) }}\ncompletionHandler(d, c)"),
+        format!("var d = URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge\nif {asks} {{ print(1) }}\nd = .useCredential\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet o: URLSession.AuthChallengeDisposition? = .useCredential\ncompletionHandler(o ?? .performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet d = o ?? .performDefaultHandling\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\ncompletionHandler(Shop.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nif a {{ let d = URLSession.AuthChallengeDisposition.performDefaultHandling; print(d) }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\nswitch a {{ case true: let d: URLSession.AuthChallengeDisposition = .performDefaultHandling; print(d)\ndefault: completionHandler(d, URLCredential(trust: t)) }}"),
+        format!("_ = {asks}\nvar d: URLSession.AuthChallengeDisposition! = .useCredential\nif a {{ d = .cancelAuthenticationChallenge }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        // Something of the program takes the credential.
+        format!("_ = {asks}\ncompletionHandler(.useCredential, pass(.performDefaultHandling, URLCredential(trust: t)))"),
+        format!("_ = {asks}\nfinish(.performDefaultHandling, URLCredential(trust: t), completionHandler)"),
+        format!("_ = {asks}\nlet c = URLCredential(trust: t)\nfinish(.cancelAuthenticationChallenge, c, completionHandler)"),
+        format!("_ = {asks}\nself.completionHandler(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet f = {{ _, c in completionHandler(.useCredential, c) }}\nf(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet p = (.performDefaultHandling, URLCredential(trust: t))\ncompletionHandler(.useCredential, p.1)"),
+        format!("_ = {asks}\ncompletionHandler(.useCredential, (.performDefaultHandling, URLCredential(trust: t)).1)"),
+        format!("_ = {asks}\nif a {{ let c: URLCredential? = nil; print(c) }}\nc = URLCredential(trust: t)\ncompletionHandler(.useCredential, c)"),
+        format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c) }}\nself.c = c"),
+        // It doesn't leave.
+        format!("if !{asks} {{ fatalError(a) }}\n{take}"),
+        format!("if !{asks} {{ let `return` = 1; print(`return`) }}\n{take}"),
+        format!("if !{asks} {{\n#if DEBUG\nreturn\n#endif\n}}\n{take}"),
+        format!("#if DEBUG\nguard {asks} else {{ return }}\n#endif\n{take}"),
+        format!("if {asks}\n#if DEBUG\n|| true\n#endif\n{{ {take} }}"),
+        // About another server.
+        format!("for t in all {{ guard {asks} else {{ return }} }}\n{take}"),
+        format!("for t in all {{ if {asks} {{ print(t) }} }}\nif e == nil {{ {take} }}"),
+        format!("if let t = o {{ guard {asks} else {{ return }} }}\n{take}"),
+        format!("guard {asks} else {{ return }}\nif let t = o {{ {take} }}"),
+        format!("guard {asks} else {{ return }}\nall.forEach {{ t in {take} }}"),
+        format!("switch a {{ case .b(let t): guard {asks} else {{ return }}\ncase .c(let t): {take} }}"),
+        "var o = t\nguard SecTrustEvaluateWithError(o, nil) else { return }\no = c\ncompletionHandler(.useCredential, URLCredential(trust: o))".to_owned(),
+        format!("if SecTrustEvaluateWithError(o, nil) {{ {take} }}"),
+        format!("let t = o\nif SecTrustEvaluateWithError(other.serverTrust!, nil) {{ {take} }}"),
+        format!("do {{ let t = o; guard {asks} else {{ return }} }}\n{take}"),
+        format!("guard {asks}, SecTrustEvaluateWithError(o, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: o))"),
+    ];
+    let not_asked = [
+        // The one that decides doesn't ask.
+        format!("_ = {asks}\nfunc go(_ completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {{ completionHandler(.performDefaultHandling, URLCredential(trust: t)) }}\ngo {{ _, c in completionHandler(.useCredential, c) }}"),
+        format!("let SecTrustEvaluateNot = 1\n{take}"),
+        format!("print(\"SecTrustEvaluateWithError(t, nil)\")\n{take}"),
+    ];
+    let all = decided.iter().map(|code| (code, "none"));
+    let all = all.chain(ignored.iter().map(|code| (code, "maybe")));
+    for (code, expected) in all.chain(not_asked.iter().map(|code| (code, "off"))) {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, \
+             completionHandler: @escaping (URLSession.AuthChallengeDisposition, \
+             URLCredential?) -> Void) {{\nlet t = challenge.protectionSpace.serverTrust!\n\
+             var e: CFError?\n{code}\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_that_gives_its_answer_back() {
+    let answer = "(URLSession.AuthChallengeDisposition, URLCredential?)";
+    let made = "URLCredential(trust: t)";
+    let ask = "_ = SecTrustEvaluateWithError(t, nil)";
+    let is_ok = "let ok = SecTrustEvaluateWithError(t, nil)";
+    let kept = format!("return (.performDefaultHandling, {made})");
+    let ternary =
+        format!("{is_ok}\nreturn (ok ? .useCredential : .performDefaultHandling, {made})");
+    for (code, expected) in [
+        (
+            format!("{is_ok}\nif ok {{ return (.useCredential, {made}) }}"),
+            "none",
+        ),
+        (ternary, "maybe"),
+        (
+            format!("{ask}\nif a {{ print(1) }} else {{ {kept} }}"),
+            "maybe",
+        ),
+        (format!("{ask}\nreturn (.useCredential, {made})"), "maybe"),
+        (
+            format!("{ask}\nreturn (.useCredential, (.performDefaultHandling, {made}).1)"),
+            "maybe",
+        ),
+        (
+            format!("{ask}\nlet f = {{ {kept} }}\nreturn (.useCredential, f().1)"),
+            "maybe",
+        ),
+        (
+            format!("{ask}\nlet f = a.map {{ if $0 {{ {kept} }} }}\nreturn (.useCredential, f.1)"),
+            "maybe",
+        ),
+        (
+            format!("{ask}\nfunc f() -> D {{ {kept} }}\nreturn (.useCredential, f().1)"),
+            "off",
+        ),
+    ] {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge) async -> {answer} {{\n\
+             let t = challenge.protectionSpace.serverTrust!\n{code}\nreturn (.cancelAuthenticationChallenge, nil)\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_whose_answer_is_about_another_server() {
+    let ask = "SecTrustEvaluateWithError(t, nil)";
+    let take = "completionHandler(.useCredential, URLCredential(trust: t))";
+    let turn = format!("if ok {{ {take}; return }}\nok = {ask}");
+    let anchors = "SecTrustSetAnchorCertificates";
+    let server = "let t = challenge.protectionSpace.serverTrust!";
+    let is_ok = format!("if {ask} {{ {take} }}");
+    for (code, expected) in [
+        // What was said in the round before.
+        (
+            format!("var ok = false\nwhile let t = all.popLast() {{\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nfor i in 0..<2 {{\nlet t = all[i]\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nrepeat {{\nlet t = all[i]\n{turn}\n}} while a"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nall.forEach {{ x in\nlet t = x\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nfor i in 0..<2 {{\nlet t = all[i]\nif i == 0 {{ ok = {ask} }}\nif ok {{ {take} }}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var r = SecTrustResultType.invalid\nfor i in 0..<2 {{\nlet t = all[i]\nif r == .proceed {{ {take} }}\nSecTrustEvaluate(t, &r)\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var c: URLCredential?\nfor i in 0..<2 {{\nlet t = all[i]\nif {ask} {{ completionHandler(.useCredential, c) }}\nc = URLCredential(trust: t)\n}}"),
+            "maybe",
+        ),
+        (
+            format!("for i in 0..<2 {{\nlet t = all[i]\nlet ok = {ask}\nif ok {{ {take} }}\n}}"),
+            "none",
+        ),
+        (
+            format!("{server}\nvar ok = false\nqueue.sync {{ ok = {ask} }}\nif ok {{ {take} }}"),
+            "none",
+        ),
+        // The server is checked by its own certificate.
+        (
+            format!("{server}\n{anchors}(t, [SecTrustGetCertificateAtIndex(t, 0)!] as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet mine = SecTrustCopyCertificateChain(t)!\n{anchors}(t, mine)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet mine = chain(challenge)\n{anchors}(t, mine)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nvar mine = [SecCertificate]()\nmine.append(chain(t))\n{anchors}(t, mine as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nprepare(t)\n{is_ok}\n}}\nfunc prepare(_ x: SecTrust) {{\n{anchors}(x, SecTrustCopyCertificateChain(x)!)"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nprepare(t)\n{is_ok}\n}}\nfunc prepare(_ x: SecTrust) {{\nSecTrustSetExceptions(x, SecTrustCopyExceptions(x))"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet set = {anchors}\n_ = set(t, chain(t))\n{is_ok}"),
+            "maybe",
+        ),
+        // By others, and which ones isn't followed.
+        (
+            format!("{server}\nlet file = Bundle.main.url(forResource: \"ca\", withExtension: \"der\")!\nlet cert = SecCertificateCreateWithData(nil, try! Data(contentsOf: file) as CFData)!\n{anchors}(t, [cert] as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\n{anchors}(t, pins as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+    ] {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
+             {code}\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_whose_server_can_be_another_one_each_time() {
+    let server = "challenge.protectionSpace.serverTrust!";
+    let ask = "SecTrustEvaluateWithError";
+    let take = "completionHandler(.useCredential, URLCredential(trust: self.t))";
+    let refuse = "completionHandler(.cancelAuthenticationChallenge, nil)";
+    let guard = format!("guard {ask}(self.t, nil) else {{ {refuse}; return }}");
+    for (code, more, expected) in [
+        (
+            format!("if {ask}(self.t, nil) {{\nself.t = {server}\n{take}\n}}"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("{guard}\nreset(challenge)\n{take}"),
+            "var t: SecTrust\nfunc reset(_ c: URLAuthenticationChallenge) { t = c.protectionSpace.serverTrust! }",
+            "maybe",
+        ),
+        (
+            format!("{guard}\n{take}"),
+            "var t: SecTrust { all.removeFirst() }",
+            "maybe",
+        ),
+        (
+            format!("let t = self.t\nguard {ask}(t, nil) else {{ return }}\n{take}"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("{guard}\nlet t = self.t\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("let box = Box()\nguard {ask}(box.t, nil) else {{ return }}\nbox.t = {server}\ncompletionHandler(.useCredential, URLCredential(trust: box.t))"),
+            "",
+            "maybe",
+        ),
+        (
+            format!("guard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust { all.removeFirst() }",
+            "maybe",
+        ),
+        (
+            format!("var n = 0\nvar t: SecTrust {{ n += 1; return n == 1 ? pinned : {server} }}\nguard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "",
+            "maybe",
+        ),
+        (
+            format!("guard {ask}(challenge.serverTrust!, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: challenge.serverTrust!))"),
+            "",
+            "maybe",
+        ),
+        // What the system gives stays the same.
+        (
+            format!("guard {ask}({server}, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: {server}))"),
+            "",
+            "none",
+        ),
+        (
+            format!("let space = challenge.protectionSpace\nguard let t = space.serverTrust, {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "",
+            "none",
+        ),
+        (
+            format!("let t = self.t\nguard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust",
+            "none",
+        ),
+    ] {
+        let text = delegate(&code, more);
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_that_sets_what_servers_are_checked_by() {
+    let host = "challenge.protectionSpace.host as CFString";
+    for (call, expected) in [
+        (
+            "SecTrustSetAnchorCertificates(t, serverChain())".to_owned(),
+            "maybe",
+        ),
+        (
+            "SecTrustSetAnchorCertificates(t, pins as CFArray)".into(),
+            "maybe",
+        ),
+        (
+            "SecTrustSetPolicies(t, SecPolicyCreateBasicX509())".into(),
+            "maybe",
+        ),
+        (
+            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(true, {host}))"),
+            "maybe",
+        ),
+        ("SecTrustSetOptions(t, .implicitAnchors)".into(), "maybe"),
+        ("SecTrustSetVerifyDate(t, then)".into(), "maybe"),
+        ("SecTrustSetNetworkFetchAllowed(t, false)".into(), "none"),
+        ("SecTrustSetOCSPResponse(t, answer)".into(), "none"),
+    ] {
+        let server = "let t = challenge.protectionSpace.serverTrust!";
+        let ask = "if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }";
+        let text = delegate(&format!("{server}\n{call}\n{ask}"), "");
+        check("a.swift", &[(&text, expected)]);
+
+        // Another function of the app does it.
+        let mut text = delegate(&format!("{server}\nHelper().prepare(t)\n{ask}"), "");
+        text += &format!("class Helper {{\nfunc prepare(_ t: SecTrust) {{\n{call}\n}}\n}}\n");
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+/// A class that is asked about servers.
+fn delegate(code: &str, more: &str) -> String {
+    format!(
+        "import Foundation\nclass A {{\n{more}\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
+         {code}\n}}\n}}\n"
+    )
+}
+
+#[test]
+fn an_evaluator_of_alamofire_that_takes_all() {
+    for (code, expected) in [
+        ("throws {}", "off"),
+        ("throws { print(host) }", "off"),
+        ("throws { try? trust.af.evaluate(policies: []) }", "off"),
+        (
+            "throws { try trust.af.performDefaultValidation(forHost: host) }",
+            "none",
+        ),
+        (
+            "throws { try DefaultTrustEvaluator().evaluate(trust, forHost: host) }",
+            "none",
+        ),
+        (
+            "throws { guard SecTrustEvaluateWithError(trust, nil) else { throw E.a } }",
+            "none",
+        ),
+        (
+            "throws { if !SecTrustEvaluateWithError(trust, nil) { throw E.a } }",
+            "none",
+        ),
+        (
+            "throws { if host == a { return }\ntry trust.af.evaluate(policies: []) }",
+            "maybe",
+        ),
+        (
+            "throws { if host == a { try trust.af.evaluate(policies: []) } }",
+            "maybe",
+        ),
+        ("throws { if pins.isEmpty { throw E.a } }", "maybe"),
+        ("throws { try performCheck() }", "maybe"),
+        ("throws { try trust.af.validate(host: host) }", "maybe"),
+        ("throws { try trust.af.evaluate(x: 1) }", "maybe"),
+        ("throws { try self.validate(trust) }", "maybe"),
+        ("throws { try other.af.evaluate(policies: []) }", "maybe"),
+        (
+            "throws { try DefaultTrustEvaluator().evaluate(other, forHost: host) }",
+            "maybe",
+        ),
+        (
+            "throws { guard SecTrustEvaluateWithError(other, nil) else { throw E.a } }",
+            "maybe",
+        ),
+        (
+            "throws {\n#if DEBUG\ntry trust.af.evaluate(policies: [])\n#endif\n}",
+            "maybe",
+        ),
+        ("-> Bool { true }", "off"),
+        ("-> Bool { return true }", "off"),
+        (
+            "-> Bool { return SecTrustEvaluateWithError(trust, nil) }",
+            "none",
+        ),
+        ("-> Bool { return pins.contains(host) }", "maybe"),
+        // It has no code.
+        ("throws", "none"),
+    ] {
+        let text = format!(
+            "import Alamofire\nfinal class A: ServerTrustEvaluating {{\n\
+             func evaluate(_ trust: SecTrust, forHost host: String) {code}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+    let other = "class A { func evaluate(_ a: B) throws {} }";
+    check("a.swift", &[(other, "none")]);
 }
 
 #[test]
@@ -1706,4 +2449,52 @@ fn no_comment_hides_java_behind_a_carriage_return() {
     let found = &answer["findings"]["cryptography"][0];
     assert_eq!(found["name"], "MD5", "{answer}");
     assert_eq!(found["occurrences"][0]["line"], 2, "{answer}");
+}
+
+#[test]
+fn go_named_configuration_fields() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto/tls"
+type Options struct { Child *tls.Config; CipherSuites []uint16 }
+func set(o *Options) { o.CipherSuites = []uint16{1} }
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+}
+
+#[test]
+fn go_hash_method_expression() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto"
+type H = crypto.Hash
+var _ = H.New(crypto.SHA256)
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|finding| finding["name"] == "SHA-256")),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
 }

@@ -2303,6 +2303,8 @@ the lists under the table say what is known to go wrong.
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
          \x20 Python function hands on with `**options`.\n\
+         - How an app in Swift checks servers is told from its Swift files. What C, C++ or\n\
+         \x20 Objective-C in the same checkout sets for that is not read yet.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
@@ -2324,6 +2326,9 @@ the lists under the table say what is known to go wrong.
          \x20 there can be more. A module in a script is found in base64, hex, a list of\n\
          \x20 numbers or the bytes themselves, also compressed as zlib or gzip. One that was\n\
          \x20 packed in another way is only told by the code that runs it.\n\
+         - Native symbol names share a 128 MiB allowance for retained entries in each\n\
+         \x20 object. A Windows import can be kept both as a call and in the library index.\n\
+         \x20 A report that exceeds this allowance names the program as incompletely read.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\

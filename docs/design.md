@@ -256,12 +256,22 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  Postfix reads logical `main.cf` assignments and `master.cf` service overrides
+  with a shared table for TLS settings. Unbraced and braced overrides use the
+  final value in their own service. Whole parameter references resolve once
+  within that scope. Missing, nested and conditional references, unknown TLS
+  parameters and values, and malformed override syntax leave unread reasons.
+  The stunnel reader uses each service's effective settings, starting with
+  the global defaults. Includes
+  and unfamiliar OpenSSL commands leave unread reasons. Secret settings
+  supply a fixed label without their value.
   The Caddyfile reader walks logical lines and directive blocks with a bounded
-  stack. It reads explicit site and HTTP transport TLS settings, certificate
-  key types, HTTPS upstreams and password hash schemes in the supported scopes
-  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
-  unsupported block layouts, unresolved imports and named route invocations,
-  dynamic directives or TLS choices, and the TLS options it leaves open.
+  stack. It reads site addresses and TLS blocks, HTTPS upstreams, HTTP
+  transport settings, certificate authorities, ECH settings and password
+  hashes. Imports and named route invocations, dynamic directives and values,
+  unsupported block layouts, client certificate policies, ECH publication modules
+  and other TLS options leave unread reasons. Settings from reusable blocks are only active at a
+  use of the block.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
@@ -270,9 +280,10 @@ it is, and has a reader for each:
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
 
 DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
-modulus bit length of RSA public keys. DS and CDS name the key algorithm and
-digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
-delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+modulus bit length of RSA public keys. BIND KEY records and private key files
+recognize HMAC algorithm numbers 157 and 161–165. DS and CDS name the key
+algorithm and digest. RRSIG and SIG name the signature algorithm. DNS key,
+signer and delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
 NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
 SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
 `managed-keys` and `trusted-keys` name the algorithms in their key and digest
@@ -808,6 +819,21 @@ runs out, the answer says that the reader could not follow every digest argument
 several files, it reports the possibility of other callers in that package. The
 reader does not check which of those files names the wrapper.
 
+Go source reads certificate-check flags, cipher suites and signature algorithms on resolved
+TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direct assignment
+of true is recognized from a standard TLS import or a TLS configuration field selector when
+there is no custom check. The reader follows known constants, slice literals and built-in
+append calls. It names the suites selected by the configuration field and reads settings in
+composite literals, including values sent on channels. The reader takes verification
+callbacks from keyed literals and assignments and follows possible receivers, including
+cloned TLS configurations. It follows writes to transports and servers in straight-line code
+and leaves the choice open when execution order is unknown. Direct certificate-check
+assignments on declared TLS types can be read independently of value tracking. Certificate checks and
+signature settings share the ordinary findings budget.
+Cipher-suite lists use a separate limit. Suites read from package lists can appear alongside a
+coverage note when other files may affect the choice. Open settings include a source line when
+available.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
@@ -1157,8 +1183,11 @@ file identifies its own SunJSSE list. With several JDKs, the finding says
 that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
-`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
-reader or reports that the program's choice was not followed.
+`jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
+accepts Java version prefixes in VM options and quoted or continued arguments
+in launcher files up to the class, JAR or module entry point. Java launch
+settings include coverage reasons for unresolved arguments. The launcher does
+not recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
 crate evidence can identify ring or AWS-LC. The reader follows an implicit

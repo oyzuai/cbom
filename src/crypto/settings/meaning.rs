@@ -529,6 +529,29 @@ impl Reader<'_, '_> {
         self.into.found(tls(), None, place);
     }
 
+    pub(super) fn go_curves(&mut self, name: &str, value: &str, shown: &str, line: u32) -> bool {
+        let name = low(name);
+        if is_prose(&name) || is_secret(&name) {
+            return false;
+        }
+        let tls = is_tls(shown) || super::tls_groups::selector(&name, false);
+        let value = value.trim().trim_matches(['\'', '"']).trim();
+        let mut words = value
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ':'))
+            .filter(|word| !word.is_empty())
+            .peekable();
+        if words.peek().is_none()
+            || !words.all(|word| {
+                names::go_curve(word).is_some()
+                    && (tls || matches!(word, "CurveP256" | "CurveP384" | "CurveP521"))
+            })
+        {
+            return false;
+        }
+        super::tls_groups::offers(self, value, shown, line, false);
+        true
+    }
+
     pub(super) fn at_setting<T>(
         &mut self,
         context: String,
@@ -748,7 +771,11 @@ impl Reader<'_, '_> {
         }
         if is_name(&leaf) && leaf != "checksum" {
             // `tls_group`, and not where a file is.
-            if is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
+            if is_crypto(name)
+                && value.len() <= MAX_VALUE
+                && !is_place(&leaf, value)
+                && !self.go_curves(name, value, &path.shown(name), line)
+            {
                 self.unnamed(path, name, &leaf, value, line);
             }
             return;
@@ -783,7 +810,9 @@ impl Reader<'_, '_> {
             && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            self.unnamed(path, name, &leaf, value, line);
+            if !self.go_curves(name, value, &path.shown(name), line) {
+                self.unnamed(path, name, &leaf, value, line);
+            }
             return;
         }
         let shown = path.shown(name);
@@ -991,6 +1020,9 @@ impl Reader<'_, '_> {
             }
         }
         if self.by_own_name(&one) || self.by_name(&one) {
+            return;
+        }
+        if self.go_curves(setting.name, value, setting.shown, setting.line) {
             return;
         }
         // Any program that takes such a name means the algorithm.
@@ -1268,18 +1300,27 @@ impl Reader<'_, '_> {
         line: u32,
         evidence: Evidence,
     ) {
-        let mut suites = Vec::new();
-        for (suite, algorithms) in &list.on {
-            suites.extend(*suite);
+        self.cipher_inventory(list, shown, line, evidence)
+            .suites
+            .extend(list.on.iter().filter_map(|(suite, _)| *suite));
+    }
+
+    pub(super) fn cipher_inventory(
+        &mut self,
+        list: &CipherList,
+        shown: &str,
+        line: u32,
+        evidence: Evidence,
+    ) -> &mut Finding {
+        for (_, algorithms) in &list.on {
             for algorithm in algorithms {
                 self.found(*algorithm, None, shown, line, evidence);
             }
         }
-        let tls = self.found(tls(), None, shown, line, evidence);
-        tls.suites.extend(suites);
         for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
+        self.found(tls(), None, shown, line, evidence)
     }
 
     fn groups(&mut self, one: &One) {

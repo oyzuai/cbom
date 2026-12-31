@@ -669,6 +669,9 @@ pub(in crate::crypto) fn version(name: &str, is_tls: bool) -> Option<&'static st
 
 /// A key exchange of TLS, by the names the other readers use.
 pub(super) fn group(name: &str) -> Option<&'static str> {
+    if let Some(group) = go_curve(name) {
+        return Some(group);
+    }
     Some(match plain(name).as_str() {
         "X25519" => "X25519",
         "X448" => "X448",
@@ -711,6 +714,21 @@ pub(super) fn group(name: &str) -> Option<&'static str> {
         "CURVEP384" => "P-384",
         "CURVEP521" => "P-521",
         _ => return curve(name),
+    })
+}
+
+/// Exported CurveID names in Go's crypto/tls documentation.
+pub(super) fn go_curve(name: &str) -> Option<&'static str> {
+    Some(match name.strip_prefix("tls.").unwrap_or(name) {
+        "CurveP256" => "P-256",
+        "CurveP384" => "P-384",
+        "CurveP521" => "P-521",
+        "X25519" => "X25519",
+        "X25519MLKEM768" => "X25519MLKEM768",
+        "SecP256r1MLKEM768" => "SecP256r1MLKEM768",
+        "SecP384r1MLKEM1024" => "SecP384r1MLKEM1024",
+        "MLKEM1024" => "MLKEM1024",
+        _ => return None,
     })
 }
 

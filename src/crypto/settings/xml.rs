@@ -447,6 +447,7 @@ pub(in crate::crypto) struct Xml<'a> {
     done: bool,
     unresolved: Option<u32>,
     doctype_allowed: bool,
+    basic: bool,
 }
 
 impl<'a> Xml<'a> {
@@ -459,6 +460,14 @@ impl<'a> Xml<'a> {
             done: false,
             unresolved: None,
             doctype_allowed: true,
+            basic: false,
+        }
+    }
+
+    pub(in crate::crypto) fn basic(text: &'a str) -> Self {
+        Self {
+            basic: true,
+            ..Self::new(text)
         }
     }
 
@@ -502,11 +511,45 @@ impl<'a> Xml<'a> {
         (end > 0).then(|| self.take(end))
     }
 
+    fn embedded(&self) -> bool {
+        self.basic && self.rest.starts_with("<%=")
+    }
+
+    fn skip_expression(&mut self) -> Option<()> {
+        self.take(3);
+        let mut rest = self.rest;
+        let mut quoted = false;
+        while let Some(at) = rest.find(['"', '\u{201c}', '\u{201d}', '\'', '%']) {
+            rest = &rest[at..];
+            let ch = rest.chars().next()?;
+            if !quoted && rest.starts_with("%>") {
+                self.take(self.rest.len() - rest.len() + 2);
+                return Some(());
+            }
+            rest = &rest[ch.len_utf8()..];
+            match ch {
+                '"' | '\u{201c}' | '\u{201d}' => quoted = !quoted,
+                '\'' if !quoted => rest = &rest[rest.find(['\n', '\r'])?..],
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn literal_name(&mut self) -> Option<Option<&'a str>> {
+        let name = self.name();
+        if name.is_none_or(|name| name.ends_with(':')) && self.embedded() {
+            self.skip_expression()?;
+            return Some(None);
+        }
+        name.map(Some)
+    }
+
     fn element(&mut self) -> Option<Event<'a>> {
         self.doctype_allowed = false;
         let line = self.line;
         self.take(1);
-        let name = self.name()?;
+        let name = self.literal_name()?.unwrap_or("");
         let mut attributes = Vec::new();
         loop {
             let apart = self.space();
@@ -523,10 +566,17 @@ impl<'a> Xml<'a> {
                 return None;
             }
             let line = self.line;
-            let name = self.name()?;
+            let name = self.literal_name()?;
+            if name.is_none() && !self.rest.trim_start().starts_with('=') {
+                continue;
+            }
             self.space();
             self.rest.starts_with('=').then(|| self.take(1))?;
             self.space();
+            if self.embedded() {
+                self.skip_expression()?;
+                continue;
+            }
             let quote = match self.rest.as_bytes().first()? {
                 b'"' => "\"",
                 b'\'' => "'",
@@ -534,7 +584,9 @@ impl<'a> Xml<'a> {
             };
             self.take(1);
             let value = decoded(self.until(quote)?)?;
-            attributes.push(Attribute { name, value, line });
+            if let Some(name) = name {
+                attributes.push(Attribute { name, value, line });
+            }
         }
         self.open.push(name);
         Some(Event::Open {
@@ -629,10 +681,16 @@ impl<'a> Xml<'a> {
                 }
             } else if self.rest.starts_with("</") {
                 self.take(2);
-                let name = self.name()?;
+                let name = if self.basic && self.rest.starts_with('>') {
+                    ""
+                } else {
+                    self.name()?
+                };
                 self.space();
                 self.rest.starts_with('>').then(|| self.take(1))?;
                 return (self.open.pop()? == name).then_some(Some(Event::Close));
+            } else if self.embedded() {
+                self.skip_expression()?;
             } else if self.rest.starts_with('<') {
                 return self.element().map(Some);
             } else {

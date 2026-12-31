@@ -1,7 +1,15 @@
 //! Settings and scripts that are made to fool this tool, to break it, or to get
 //! a password out of it.
 
+#[path = "settings/caddy.rs"]
+mod caddy;
+#[path = "settings/launcher.rs"]
+mod launcher;
 mod limit;
+#[path = "settings/postfix.rs"]
+mod postfix;
+#[path = "settings/stunnel.rs"]
+mod stunnel;
 
 use oyzu_cbom::{
     crypto::Cryptography,

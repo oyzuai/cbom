@@ -198,6 +198,13 @@ done
 g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
+# Source of Dart and Swift, without its tests.
+source_of() {
+  tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=go=rX,u+rw \
+    --exclude=test --exclude=Tests -cf - -C "$2" . | gzip -n > "$out/$1"
+}
+source_of dart-source.tar.gz "$here/src/dart-source"
+source_of swift-source.tar.gz "$here/src/joined/apple"
 "$here/apple.sh" "$out"
 "$here/dart.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
@@ -336,6 +343,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" 
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-servers.tar.gz" -C "$settings/java-servers" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/postfix.tar.gz" -C "$settings/postfix" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/machines.tar.gz" -C "$settings/machines" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
