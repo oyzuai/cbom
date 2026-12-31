@@ -7,7 +7,7 @@ use super::{
     name, settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MAX_NAME,
     MORE_PLACES,
 };
-use crate::{finder, Budget};
+use crate::{finder, Budget, UNKNOWN};
 use aho_corasick::AhoCorasick;
 use eccoxide::curve::sec2::{p224r1, p256r1, p384r1, p521r1};
 use num_bigint::BigUint;
@@ -22,9 +22,9 @@ mod plain;
 use plain::{is_structure, plain};
 pub(super) mod extension;
 mod identity;
+pub(super) mod openpgp;
 use identity::{Fingerprint, DSA, EC, ED25519, RSA};
 
-const UNKNOWN: &str = "its format is not known";
 /// Structures in structures. Real ones stay under ten.
 const MAX_DEPTH: usize = 24;
 /// The largest certificate or key anyone makes is far smaller.
@@ -1477,8 +1477,8 @@ fn block(
         into.missed(file.path, "has a private key behind a password");
         return;
     }
-    if label.starts_with("PGP ") && body.len() > 64 {
-        into.missed(file.path, "has an OpenPGP block, which is not read yet");
+    if label.starts_with("PGP ") || label == "AGE ENCRYPTED FILE" {
+        openpgp::armor(into, file, label, body, offset);
         return;
     }
     let Some(der) = base64(body).filter(|der| !der.is_empty()) else {

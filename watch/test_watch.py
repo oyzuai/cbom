@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import box
+import cloud_tls
 import hello
 import publish
 import reader
@@ -35,6 +36,11 @@ def file(*reasons):
 
 
 class Releases(unittest.TestCase):
+    def test_pq_watch_reports_unreviewed_releases(self):
+        with mock.patch("builtins.print") as tell:
+            watch.pq_to_check({"openssl": ["3.5.0", "99.0.0"], "java": ["24+36"]})
+        tell.assert_called_once_with("OpenSSL 99.0.0: no reviewed post-quantum availability row")
+
     def test_defaults_watch_only_reports_a_release_without_a_row(self):
         with mock.patch.object(releases, "tags", return_value=["10_0_P2", "9_9_P1", "10_1_P1"]):
             self.assertEqual(releases.unverified_default("OpenSSH", [{"versions": ["10.0p2"]}]), "10.1p1")
@@ -44,6 +50,22 @@ class Releases(unittest.TestCase):
         table = [{"versions": ["11.0.33", "11.0.33.1"]}]
         self.assertTrue(releases.default_checked(table, "11.0.33.1+2", java=True))
         self.assertFalse(releases.default_checked(table, "11.0.34+1", java=True))
+
+    def test_policy_watch_distinguishes_table_changes_from_page_layout(self):
+        table = b"<table><tr><td>MODERN</td><td>Yes</td></tr></table>"
+        digest = cloud_tls.fingerprint(table)
+        self.assertEqual(cloud_tls.fingerprint(b"banner" + table.replace(b"Yes", b" Yes  ")), digest)
+        self.assertNotEqual(cloud_tls.fingerprint(table.replace(b"Yes", b"No")), digest)
+        with self.assertRaises(ValueError):
+            cloud_tls.fingerprint(b"no table")
+
+    def test_cloudfront_watch_includes_the_service_lists_and_version_note(self):
+        page = (b"<table><tr><td>policy</td></tr></table>"
+                b"<ul><li>group-A<p>TLS 1.3 only</p></li></ul>")
+        digest = cloud_tls.fingerprint(page, lists=True)
+        for change in [page.replace(b"group-A", b"group-B"), page.replace(b"1.3", b"1.2")]:
+            self.assertNotEqual(cloud_tls.fingerprint(change, lists=True), digest)
+            self.assertEqual(cloud_tls.fingerprint(change), cloud_tls.fingerprint(page))
 
     def test_newest_of_each_line(self):
         go = ["1.27", "1.27.5", "1.27.10", "1.28rc1", "1.28beta2", "1.26.12", "1.25.9"]
@@ -327,11 +349,12 @@ class PullRequest(unittest.TestCase):
         self.fetched()
         listed = mock.Mock(side_effect=lambda library, settings: {"go": ["1.27.6"], "node": ["26.15.1"]}.get(library) or 1 / 0)
         with (mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}), mock.patch.object(releases, "listed", listed),
-              mock.patch.object(watch, "defaults_to_check"),
+              mock.patch.object(watch, "defaults_to_check"), mock.patch.object(cloud_tls, "check") as policies,
               mock.patch.object(watch, "MEASURED", self.checkout / "watch/measured")):
             self.assertEqual(publish.look(False), 1, "some publishers couldn't be reached")
             self.assertEqual(out.read_text(), "releases=go=1.27.6\nbranch=\n")
             publish.look(True)
+            self.assertEqual(policies.call_count, 2)
             self.assertIn("releases=go=1.27.6 node=26.15.1\n", out.read_text())
 
 
