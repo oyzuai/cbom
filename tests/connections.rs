@@ -191,6 +191,23 @@ fn qt_manager_encrypted_connections() {
 }
 
 #[test]
+fn qt_manager_encrypted_connections_need_the_visible_receiver() {
+    let header = "#include <QNetworkAccessManager>\n";
+    check(
+        "client.cpp",
+        header,
+        &[
+            ("void f() { QNetworkAccessManager m; other.m.connectToHostEncrypted(host); }", NOTHING),
+            ("void f() { QNetworkAccessManager *m; other->m->connectToHostEncrypted(host); }", NOTHING),
+            ("void f() { QNetworkAccessManager m; other::m.connectToHostEncrypted(host); }", NOTHING),
+            ("void f() { QNetworkAccessManager m; { Plain m; m.connectToHostEncrypted(host); } }", NOTHING),
+            ("void f(QNetworkAccessManager *m) { { Plain *m; m->connectToHostEncrypted(host); } }", NOTHING),
+            ("void f() { QNetworkAccessManager m; { Plain m; } m.connectToHostEncrypted(host); }", TLS),
+        ],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),

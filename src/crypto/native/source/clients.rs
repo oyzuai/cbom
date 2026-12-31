@@ -160,14 +160,30 @@ impl Reader<'_, '_> {
                 Some(Sign(b'>')) if at >= 2 && kind(at - 2) == Some(&Sign(b'-')) => 3,
                 _ => return None,
             };
-            let Word(name) = kind(at.checked_sub(offset)?)? else {
+            let index = at.checked_sub(offset)?;
+            let Word(name) = kind(index)? else {
                 return None;
             };
-            self.client_receivers
+            let receiver = self
+                .client_receivers
                 .iter()
                 .rev()
-                .find(|(_, manager, _)| manager == name)
-                .map(|(_, _, ty)| *ty)
+                .find(|r| r.name == *name)?;
+            if receiver.ty == "QNetworkAccessManager" {
+                // A member or namespace name is not the local manager.
+                let mut before = self.all[..index].iter().rev().map(|t| &t.kind);
+                if receiver.shadowed_at.is_some()
+                    || matches!(
+                        (before.next(), before.next()),
+                        (Some(Sign(b'.')), _)
+                            | (Some(Sign(b'>')), Some(Sign(b'-')))
+                            | (Some(Sign(b':')), Some(Sign(b':')))
+                    )
+                {
+                    return None;
+                }
+            }
+            Some(receiver.ty)
         };
         let target = at + usize::from(!direct);
         match word {

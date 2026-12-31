@@ -796,6 +796,13 @@ fn system_bindings<'a>(
     Some((local, changed))
 }
 
+struct ClientReceiver<'a> {
+    depth: usize,
+    name: &'a str,
+    ty: &'a str,
+    shadowed_at: Option<usize>,
+}
+
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
@@ -809,7 +816,7 @@ struct Reader<'a, 'b> {
     changed: HashSet<&'a str>,
     clients: clients::Headers,
     client_macros: HashMap<&'a str, clients::Alias<'a>>,
-    client_receivers: Vec<(usize, &'a str, &'a str)>,
+    client_receivers: Vec<ClientReceiver<'a>>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
@@ -989,13 +996,15 @@ impl<'a> Reader<'a, '_> {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
                     self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
-                    while self
-                        .client_receivers
-                        .last()
-                        .is_some_and(|(depth, ..)| *depth > self.cpp_depth)
-                    {
-                        self.client_receivers.pop();
-                    }
+                    self.client_receivers.retain_mut(|receiver| {
+                        if receiver
+                            .shadowed_at
+                            .is_some_and(|depth| depth > self.cpp_depth)
+                        {
+                            receiver.shadowed_at = None;
+                        }
+                        receiver.depth <= self.cpp_depth
+                    });
                     while self
                         .cpp_imports
                         .last()
@@ -1451,6 +1460,23 @@ impl<'a> Reader<'a, '_> {
         if self.clients.receiver(word) && (caller.is_some() || allocated_socket) {
             self.client_receiver(at, self.cpp_depth);
         }
+        // A local of another type can hide a manager until its block ends.
+        if self.clients.qt
+            && caller.is_some()
+            && matches!(next, Some(Sign(b';' | b'=' | b'(' | b'{' | b',')))
+            && is_declared(self.all, at)
+        {
+            if let Some(receiver) = self
+                .client_receivers
+                .iter_mut()
+                .rev()
+                .find(|r| r.name == word)
+            {
+                if receiver.ty == "QNetworkAccessManager" && receiver.depth < self.cpp_depth {
+                    receiver.shadowed_at.get_or_insert(self.cpp_depth);
+                }
+            }
+        }
         let qualified = next == Some(&Sign(b':'))
             && self
                 .all
@@ -1745,7 +1771,7 @@ impl<'a> Reader<'a, '_> {
             });
             let first = self.all.get(at + 2).map(|token| &token.kind);
             if first == Some(&Word("QNetworkRequest"))
-                || matches!(receiver, Some(Word(name)) if self.client_receivers.iter().any(|(_, manager,ty)| manager == name && *ty=="QNetworkAccessManager"))
+                || matches!(receiver, Some(Word(name)) if self.client_receivers.iter().any(|r| r.name == *name && r.ty == "QNetworkAccessManager"))
             {
                 return self.cpp_address(at, 0, place(&format!("QNetworkAccessManager::{word}")));
             }
@@ -2317,7 +2343,12 @@ impl<'a> Reader<'a, '_> {
         if let Some(Word(name)) = name {
             if self.client_receivers.len() < 32 {
                 if let Word(ty) = self.all[at].kind {
-                    self.client_receivers.push((depth, name, ty));
+                    self.client_receivers.push(ClientReceiver {
+                        depth,
+                        name,
+                        ty,
+                        shadowed_at: None,
+                    });
                 }
             } else {
                 self.reasons.insert(ADDRESS);
