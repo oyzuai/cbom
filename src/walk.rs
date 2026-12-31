@@ -974,7 +974,7 @@ impl Walk<'_, '_> {
         if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held.get());
             let meter = Meter::new(&self.budget);
-            let needs = compress::needs(kind, head);
+            let needs = compress::reservation(kind, head, memory);
             let reserved = self.counts.is_some() && needs <= memory;
             if reserved {
                 self.hold(needs)?;

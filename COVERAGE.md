@@ -694,6 +694,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   file system attributes. SCHILY values are raw and LIBARCHIVE values are
   base64. Matching consecutive LIBARCHIVE and SCHILY records in one header
   count once. Standalone SCHILY names decode only GNU tar’s %25 and %3D.
+- Lzip members can change dictionaries within one compressed archive. The
+  reader reserves the first dictionary plus overhead, or up to 65 MiB
+  within half the available memory, whichever is larger. A larger later
+  member starts a separate stream and can interrupt a split file.
 - A tar that ends exactly between two of its files looks like a whole one,
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the

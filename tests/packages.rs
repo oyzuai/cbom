@@ -191,6 +191,41 @@ fn kind_is_a_size(head: &[u8]) -> bool {
 }
 
 #[test]
+fn lzip_members_can_grow_inside_tar_cpio_and_rpm_entries() {
+    // A producer can shrink the first dictionary when that member is short.
+    // The second uses 6 KiB (8 KiB less four sixteenths), not a power of two.
+    let split = |plain: &[u8], at| {
+        let mut first = lzip(&plain[..at]);
+        let mut second = lzip(&plain[at..]);
+        first[5] = 12;
+        second[5] = 13 | (4 << 5);
+        [first, second].concat()
+    };
+    let archive = tar(&[("A.class", &md5())]);
+    let packed = split(&archive, 512 + 4);
+    is_found("sample.tar.lz", &packed);
+    // A small allowance should still fit these two small dictionaries, but
+    // an allowance below the first dictionary plus overhead must refuse it.
+    let limited = |held| {
+        let mut detector = Cryptography::new([]);
+        let limits = Limits {
+            held,
+            ..Limits::default()
+        };
+        walk::bytes(&packed, "sample.tar.lz", &mut [&mut detector], limits)
+    };
+    let small = limited(3 << 20);
+    assert!(small["findings"].to_string().contains("MD5"), "{small}");
+    let short = limited(1 << 20);
+    assert!(unread(&short).contains("more memory"), "{short}");
+    let files = [cpio("./A.class", FILE, &md5()), last()].concat();
+    let packed = split(&files, 128);
+    is_found("initramfs.cpio.lz", &packed);
+    let none = header(&[]);
+    is_found("sample.rpm", &rpm(&none, &none, &packed));
+}
+
+#[test]
 fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
     let (first, second) = (
         entry("c.txt", b'0', b"hello"),
