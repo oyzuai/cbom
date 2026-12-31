@@ -14556,6 +14556,41 @@ fn dart_pointycastle_modes_and_random_generators() {
     );
 }
 
+#[test]
+fn dart_pointycastle_des_base_is_not_a_second_engine() {
+    // Both PointyCastle 3.9.1 and 4.0.0 import des_base from desede_engine.
+    let engine = "package:pointycastle/block/desede_engine.dart\0";
+    let base = "package:pointycastle/block/des_base.dart\0";
+    let cbc = "package:pointycastle/block/modes/cbc.dart\0";
+    let ctr = "package:pointycastle/random/block_ctr_random.dart\0";
+    for (mode, name) in [(cbc, "3DES-CBC"), (ctr, "3DES-CTR")] {
+        let answer = told_of_dart(&format!("{engine}{base}{mode}"));
+        assert!(finds(&answer, name), "{answer}");
+        assert!(
+            !unread(&answer).contains("a cipher that is not told"),
+            "{answer}"
+        );
+    }
+    let other = "package:pointycastle/block/rc2_engine.dart\0";
+    for files in [
+        format!("{base}{cbc}"),
+        format!("package:pointycastle/block/desede_other.dart\0{cbc}"),
+        format!("{engine}package:pointycastle/block/desede_other.dart\0{cbc}"),
+        format!("{engine}{base}{other}{cbc}"),
+        format!("{engine}{base}{cbc}{ctr}"),
+    ] {
+        let answer = told_of_dart(&files);
+        assert!(
+            !finds(&answer, "3DES-CBC") && !finds(&answer, "3DES-CTR"),
+            "{answer}"
+        );
+        assert!(
+            unread(&answer).contains("a cipher that is not told"),
+            "{answer}"
+        );
+    }
+}
+
 /// A library with OpenSSL inside can also offer a name that Dart looks for.
 #[test]
 fn a_name_of_dart_hides_no_cryptography_from_c() {
