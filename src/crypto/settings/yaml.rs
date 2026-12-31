@@ -803,7 +803,14 @@ impl<'t> Yaml<'t> {
         // A document itself has no name, and what is in it is right in it.
         let inner = match key {
             None if deferred => Some(level),
-            None if self.documents.last().is_some_and(|(top, _)| *top == level) => Some(level),
+            None if self.documents.last().is_some_and(|(top, _)| *top == level) => {
+                // Top-level items share one level, but their fields must
+                // not combine to identify a single inventory document.
+                if is_list || !self.open.is_empty() {
+                    self.tree.list_document(level);
+                }
+                Some(level)
+            }
             _ => self.tree.inside(level, key),
         };
         let inner = self.full(inner)?;

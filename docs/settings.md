@@ -76,6 +76,13 @@ Bare labels such as `AES`, `DES` and `RSA`, and lists of features or keywords su
 choice and give no reason. Fields for exclusions and disabled algorithms supply none either. A checksum digest is data.
 An explicit hash name in a checksum setting can name the algorithm.
 
+In a CycloneDX or SPDX inventory, a checksum identifies an artifact. For example,
+listing SHA3-256 in a component's `hashes` does not mean the component uses SHA3-256.
+The JSON and YAML reader recognizes CycloneDX component, tool and external reference
+hashes and SPDX 2.x package, file and external document checksums. It checks that the
+entry pairs a known hash name with a hexadecimal digest of the expected length.
+Other settings in the same file are still read.
+
 A setting that is turned on and has a version of TLS in its name allows that version.
 Where the program isn't known, a number other than `0` under a name for cryptography
 gives an unread reason, unless the name says that it is an amount, such as a time limit,
