@@ -114,7 +114,9 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
     }
     used.push((files_from, at));
     for (index, (folder, files)) in all.into_iter().enumerate() {
-        content(disk, (index + 1, &folder), files, kept_block, out)?;
+        // A broken compressed block can still have a readable CFDATA record.
+        // Keep the decode error until its independent checksum pass has run.
+        let decoded = content(disk, (index + 1, &folder), files, kept_block, out);
         let (mut at, mut start) = (folder.start, folder.start);
         for block in 1..=folder.blocks {
             meter.pay(16)?;
@@ -140,6 +142,7 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
             at = content + size;
         }
         used.push((start, at));
+        decoded?;
     }
     outside(disk, used, "unused", out)
 }
