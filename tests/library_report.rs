@@ -745,3 +745,72 @@ fn upstream_pq_rustls_uses_the_lock_and_scopes_provider_defaults() {
         assert!(sources[2].as_str().unwrap().ends_with("/Cargo.toml"));
     }
 }
+
+#[test]
+fn lock_evidence_tracks_resolved_constructors_and_beam_calls() {
+    for (file, lock, source, code, asset) in [
+        ("composer.lock", r#"{"packages":[{"name":"phpseclib/phpseclib","version":"3.0.1"}]}"#,
+        "app.php", "<?php\nuse phpseclib3\\Crypt\\AES;\n$c = new AES('cbc');", "AES-CBC"),
+        ("packages.lock.json", r#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#,
+        "App.cs", "using Org.BouncyCastle.Crypto.Digests;\nclass App { object F(){ return new Sha256Digest(); } }", "SHA-256"),
+        ("mix.lock", r#"%{
+  "bcrypt_elixir": {:hex, :bcrypt_elixir, "3.2.1", "abcd", [:mix], [], "hexpm", "xyz"},
+}"#,
+        "app.ex", "defmodule App do\n def f(input) do\n Bcrypt.hash_pwd_salt(input)\n end\nend", "bcrypt"),
+        ("mix.lock", r#"%{
+  "bcrypt": {:hex, :bcrypt, "1.2.0", "abcd", [:rebar3], [], "hexpm", "xyz"},
+}"#,
+        "app.erl", "-module(app).\nf() -> bcrypt:gen_salt().\n", "bcrypt"),
+        ("packages.lock.json", r#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#,
+        "App.vb", "Imports Org.BouncyCastle.Crypto.Digests\nModule App\nFunction F() As Object\nReturn New Sha256Digest()\nEnd Function\nEnd Module", "SHA-256"),
+    ] {
+        let only = report(&[(file, lock.as_bytes())], true);
+        let named = libraries(&only).next().unwrap();
+        assert!(named.to_string().contains("named-only"), "{only}");
+        assert!(dependency(&only, &named["bom-ref"])["provides"].is_null());
+
+        let bill = report(&[(file, lock.as_bytes()), (source, code.as_bytes())], true);
+        let libs: Vec<_> = libraries(&bill).collect();
+        assert_eq!(libs.len(), 1, "{bill}");
+        let lib = libs[0];
+        let algorithm = bill["components"].as_array().unwrap().iter()
+            .find(|item| item["type"]=="cryptographic-asset" && item["name"]==asset).unwrap();
+        assert_eq!(lib["purl"],named["purl"]);
+        assert!(lib.to_string().contains("named-and-used"), "{bill}");
+        assert_eq!(dependency(&bill,&lib["bom-ref"])["provides"],serde_json::json!([algorithm["bom-ref"]]));
+        let places=lib["evidence"]["occurrences"].as_array().unwrap();
+        assert_eq!(places.len(),2);
+        assert_eq!(places[0],named["evidence"]["occurrences"][0]);
+        assert_eq!(places[1]["location"],format!("example/{source}"));
+        assert!(places[1]["line"].is_number());
+    }
+}
+
+#[test]
+fn lock_evidence_keeps_unrelated_packages_separate() {
+    let bill=report(&[
+        ("mix.lock", br#"%{
+ "bcrypt": {:hex, :bcrypt, "1.2.0", "abcd", [:rebar3], [], "hexpm", "xyz"},
+}"#),
+        ("app.ex", b"defmodule App do\n def f(input) do\n Bcrypt.hash_pwd_salt(input)\n end\nend"),
+        ("packages.lock.json", br#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#),
+        ("App.cs",b"using System.Security.Cryptography; class App { object F(){ return SHA256.Create(); } }"),
+    ],true);
+    assert_eq!(libraries(&bill).count(), 2);
+    for library in libraries(&bill) {
+        assert!(library.to_string().contains("named-only"), "{bill}");
+        assert!(dependency(&bill, &library["bom-ref"])["provides"].is_null());
+    }
+}
+
+#[test]
+fn multiple_locked_versions_cannot_choose_a_call_owner() {
+    let lock = br#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}},"net9.0":{"BouncyCastle.Cryptography":{"resolved":"2.6.0"}}}}"#;
+    let code = b"using Org.BouncyCastle.Crypto.Digests; class App { object F(){ return new Sha256Digest(); } }";
+    let bill = report(&[("packages.lock.json", lock), ("App.cs", code)], true);
+    assert_eq!(libraries(&bill).count(), 2, "{bill}");
+    for library in libraries(&bill) {
+        assert!(library.to_string().contains("named-only"), "{bill}");
+        assert!(dependency(&bill, &library["bom-ref"])["provides"].is_null());
+    }
+}

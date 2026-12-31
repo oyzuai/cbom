@@ -629,6 +629,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven
   dependencies identify known cryptography libraries. Go sums must match go.mod.
   Direct lock file inputs and pip pins with hash options retain line numbers.
+  Calls can identify phpseclib constructors, BouncyCastle.Cryptography types
+  in C# and Visual Basic, and the separate Hex bcrypt and bcrypt_elixir modules.
   A lock record alone names a library without proving a call. Aliases, calculated
   versions and alternate layouts may be missed.
 - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS
