@@ -1121,7 +1121,7 @@ impl Cryptography {
         let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
         if matches!(kind, NativeExtra::Cng) {
             place.limit_text();
-            let key = (place.clone(), WorkParameters::default());
+            let key = (place.clone(), CallParameters::Work(Box::default()));
             if self.findings.get(&algorithm).is_some_and(|finding| {
                 [&finding.places, &finding.aot_places, &finding.cng_places]
                     .iter()
