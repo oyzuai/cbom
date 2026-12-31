@@ -3787,6 +3787,12 @@
       {"name": "ML-KEM-1024", "kind": "key exchange"}
     ],
     "native-parameters": [
+      {"name": "LMS_SHA256_H5_W1", "kind": "signature"},
+      {"name": "ML-DSA-87", "kind": "signature"},
+      {"name": "LMS-SHA256_192_L1_H20_W2", "kind": "signature"},
+      {"name": "XMSS-SHA2_10_256", "kind": "signature"},
+      {"name": "ML-KEM-1024", "kind": "key exchange"},
+      {"name": "ML-DSA-44", "kind": "signature"},
       {"name": "ML-KEM-768", "kind": "key exchange"},
       {"name": "ML-KEM-512", "kind": "key exchange"},
       {"name": "ML-DSA-65", "kind": "signature"},

@@ -2282,6 +2282,9 @@ the lists under the table say what is known to go wrong.
          \x20 Dilithium (0.16.1), ML-KEM, ML-DSA and simple SPHINCS+ variants (0.18.1).\n\
          \x20 Legacy labels stay distinct. Unknown parameter modules and wildcard\n\
          \x20 imports from kem, sign and parameter modules leave a partial result.\n\
+         - C and C++ and linked programs recognize 55 wolfSSL LMS enum labels or\n\
+         \x20 values. Unlisted values and multi-argument LMS calls in objects stay\n\
+         \x20 unresolved. See [native selectors](docs/native-parameters.md).\n\
          - Julia source reports direct one-shot SHA calls after a module or explicit\n\
          \x20 function import. Unknown syntax stops the scan. Macros, aliases, contexts\n\
          \x20 and calls across files remain unresolved.\n\
