@@ -75,6 +75,49 @@ impl Report {
             self.coverage("  Note: ", note);
         }
 
+        for library in record["details"]["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let component = &library["component"];
+            for item in component["properties"].as_array().into_iter().flatten() {
+                if item["name"] != "oyzu-cbom:upstream-pq" {
+                    continue;
+                }
+                let Some(detail) = item["value"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                else {
+                    continue;
+                };
+                self.line(
+                    &format!(
+                        "  Upstream {} {}",
+                        detail["project"].as_str().unwrap_or_default(),
+                        component["version"].as_str().unwrap_or_default()
+                    ),
+                    false,
+                );
+                for (key, label) in [("first", "Available"), ("defaults", "Enabled by default")] {
+                    if let Some(facts) = detail[key].as_object() {
+                        for (feature, since) in facts {
+                            if let Some(since) = since.as_str() {
+                                self.line(&format!("    {label} since {since}: {feature}"), false);
+                            }
+                        }
+                    }
+                }
+                if let Some(scope) = detail["scope"].as_str() {
+                    self.line(&format!("    {scope}"), false);
+                }
+                self.line(
+                    "    Build options and distribution backports can change availability.",
+                    false,
+                );
+            }
+        }
+
         let tls = findings(answer).find(|finding| finding["name"] == "TLS");
         if let Some(tls) = tls {
             let check = tls["certificate_check"].as_str();
@@ -204,20 +247,23 @@ impl Report {
 
     fn uses(&mut self, finding: &Value, name: &str) {
         let first = &finding["occurrences"][0];
-        let evidence = match first["evidence"].as_str() {
-            Some("own-call") => "used by its own code",
-            Some("dependency-call") => "used by a dependency",
-            Some("source") => "used in the source",
-            Some("config") => "chosen in settings",
-            Some("linked") => "kept by the linker",
-            Some("certificate") => "used by a certificate or key",
-            Some("library-name") => "only there",
-            _ => "evidence unknown",
-        };
+        let evidence = evidence(first);
         let count = finding["seen"].as_u64().unwrap_or_default();
         let word = plural(count, "place", "places");
         self.line(&format!("  {name} | {evidence} | {count} {word}"), false);
         self.place(first);
+        let declared = places(finding)
+            .filter(|p| p["usedforsecurity"] == false)
+            .count();
+        if declared > 0 {
+            self.line(
+                &format!(
+                    "    Author declares usedforsecurity=False at {declared} listed {}",
+                    plural(declared as u64, "place", "places")
+                ),
+                false,
+            );
+        }
     }
 
     fn not_shipped(&mut self, finding: &Value) {
@@ -332,7 +378,7 @@ fn name(finding: &Value) -> &str {
     finding["name"].as_str().unwrap_or("unknown")
 }
 
-fn label(finding: &Value) -> Cow<'_, str> {
+pub(crate) fn label(finding: &Value) -> Cow<'_, str> {
     let name = name(finding);
     if finding["kind"] == "protocol" {
         let versions: Vec<_> = finding["versions"]
@@ -454,4 +500,17 @@ fn edge(letters: impl Iterator<Item = char>, room: usize) -> (usize, usize) {
         width += columns;
     }
     (bytes, width)
+}
+
+pub(crate) fn evidence(first: &Value) -> &'static str {
+    match first["evidence"].as_str() {
+        Some("own-call") => "used by its own code",
+        Some("dependency-call") => "used by a dependency",
+        Some("source") => "used in the source",
+        Some("config") => "chosen in settings",
+        Some("linked") => "kept by the linker",
+        Some("certificate") => "used by a certificate or key",
+        Some("library-name") => "only there",
+        _ => "evidence unknown",
+    }
 }

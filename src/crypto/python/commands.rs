@@ -16,6 +16,7 @@ const MAX_COMMANDS: usize = 16;
 const MAX_DEEP: u32 = 8;
 /// Longer ones aren't put together.
 const MAX_LENGTH: usize = 64 << 10;
+const PAIR_STEPS: u64 = 4;
 
 /// How a function takes the program that it starts.
 #[derive(Clone, Copy)]
@@ -101,6 +102,26 @@ pub(super) fn is_environment(path: &str) -> bool {
 pub(super) struct Settings {
     all: Vec<(SettingWord, SettingWord)>,
     pub is_open: bool,
+    spent: bool,
+    skipped: usize,
+}
+
+impl Settings {
+    fn len(&self) -> usize {
+        self.all.len() + self.skipped
+    }
+
+    /// The loop charges even the pair that trips the limit. It accepts
+    /// another pair at exactly MAX_LENGTH, but none at zero remaining steps.
+    fn skip_literals(&mut self, count: usize, steps: &mut u64) {
+        let room = (MAX_LENGTH + 1).saturating_sub(self.len());
+        let affordable = steps.saturating_sub(1) / PAIR_STEPS;
+        let kept = count.min(room).min(affordable as usize);
+        self.skipped += kept;
+        self.is_open |= kept < count;
+        let tried = count.min(kept + 1);
+        *steps = steps.saturating_sub(PAIR_STEPS * tried as u64);
+    }
 }
 
 #[derive(Clone)]
@@ -146,12 +167,16 @@ impl Program<'_> {
             })
         };
         // What comes after `*others` has a place that isn't known.
-        let places = args.iter().take_while(|(pass, _)| *pass != Pass::Spread);
+        let places = args
+            .iter()
+            .take_while(|(pass, _)| !matches!(pass, Pass::Spread | Pass::Keywords));
         let places: Vec<At> = places
             .filter(|(pass, _)| *pass == Pass::Place)
             .map(|(_, at)| *at)
             .collect();
-        let is_spread = args.iter().any(|(pass, _)| *pass == Pass::Spread);
+        let is_spread = args
+            .iter()
+            .any(|(pass, _)| matches!(pass, Pass::Spread | Pass::Keywords));
         let mut out = Vec::new();
         match takes {
             Takes::Whole => {
@@ -216,7 +241,7 @@ impl Program<'_> {
     }
 
     /// The settings that a call gives to the program that it starts.
-    pub(super) fn environment(&mut self, call: (u32, u32), takes: Takes) -> Settings {
+    pub(super) fn environment(&mut self, call: (u32, u32), takes: Takes, spent: bool) -> Settings {
         let (module, number) = call;
         let args = &self.modules[module as usize].calls[number as usize].args;
         let is_env =
@@ -235,7 +260,10 @@ impl Program<'_> {
             } => places.next_back(),
             _ => None,
         };
-        let mut out = Settings::default();
+        let mut out = Settings {
+            spent,
+            ..Settings::default()
+        };
         if let Some((_, at)) = named.or(place) {
             self.settings(module, *at, 0, &mut out);
         }
@@ -245,7 +273,7 @@ impl Program<'_> {
     /// The names and values in a dictionary. What is taken from the program's own
     /// environment is there without it too.
     pub(super) fn settings(&mut self, module: u32, at: At, deep: u32, out: &mut Settings) {
-        if deep > MAX_DEEP || out.all.len() > MAX_LENGTH || self.steps == 0 {
+        if deep > MAX_DEEP || out.len() > MAX_LENGTH || self.steps == 0 {
             out.is_open = true;
             return;
         }
@@ -294,9 +322,18 @@ impl Program<'_> {
             out.is_open = true;
             return;
         };
-        for pair in here.part(from, count).as_chunks::<2>().0 {
-            self.steps = self.steps.saturating_sub(4);
-            if out.all.len() > MAX_LENGTH || self.steps == 0 {
+        let pairs = here.part(from, count).as_chunks::<2>().0;
+        let before = out.len();
+        for (index, pair) in pairs.iter().enumerate() {
+            // Once command inspection is out of work, it reports the first
+            // setting and stops. Keep that pair. For a known literal dictionary
+            // the remaining lookups are cached and cost just four steps each.
+            if index == 1 && out.spent && self.literal_settings == Some((module, at)) {
+                out.skip_literals(pairs.len() - index, &mut self.steps);
+                return;
+            }
+            self.steps = self.steps.saturating_sub(PAIR_STEPS);
+            if out.len() > MAX_LENGTH || self.steps == 0 {
                 out.is_open = true;
                 return;
             }
@@ -306,6 +343,15 @@ impl Program<'_> {
                 continue;
             }
             self.setting_pair(module, pair[0], pair[1], out);
+        }
+        if pairs.len() > 1
+            && out.len() - before == pairs.len()
+            && pairs
+                .iter()
+                .flatten()
+                .all(|at| matches!(here.nodes[*at as usize], Node::Text(_)))
+        {
+            self.literal_settings = Some((module, at));
         }
     }
 
@@ -669,5 +715,34 @@ mod tests {
         let words: Vec<_> = settings.words(program.names).collect();
         assert_eq!(words, [("FIRST", "same"), ("SECOND", "same")]);
         assert!(std::ptr::eq(words[0].1, words[1].1));
+    }
+
+    #[test]
+    fn repeated_literal_pairs_keep_the_same_limits() {
+        for before in [0, MAX_LENGTH - 1, MAX_LENGTH, MAX_LENGTH + 1] {
+            for count in 1..=5 {
+                for available in 0..=6 * PAIR_STEPS {
+                    let mut settings = Settings {
+                        skipped: before,
+                        ..Settings::default()
+                    };
+                    let mut steps = available;
+                    settings.skip_literals(count, &mut steps);
+                    let (mut length, mut left, mut open) = (before, available, false);
+                    for _ in 0..count {
+                        left = left.saturating_sub(PAIR_STEPS);
+                        if length > MAX_LENGTH || left == 0 {
+                            open = true;
+                            break;
+                        }
+                        length += 1;
+                    }
+                    assert_eq!(
+                        (settings.len(), steps, settings.is_open),
+                        (length, left, open)
+                    );
+                }
+            }
+        }
     }
 }

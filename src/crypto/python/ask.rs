@@ -432,7 +432,7 @@ impl Asker<'_, '_> {
         let modules = self.program.modules;
         for (number, module) in modules.iter().enumerate() {
             for (scope, one) in module.scopes.iter().enumerate() {
-                let ScopeKind::Class { bases } = &one.kind else {
+                let ScopeKind::Class { bases, .. } = &one.kind else {
                     continue;
                 };
                 let class = (number as u32, scope as u32);
@@ -593,7 +593,7 @@ impl Asker<'_, '_> {
                     return Ok(*value);
                 }
                 Pass::Name(_) => {}
-                Pass::Spread => spread = true,
+                Pass::Spread | Pass::Keywords => spread = true,
             }
         }
         // It could be in what is spread.
@@ -886,7 +886,9 @@ impl Asker<'_, '_> {
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
         let commands = self.program.commands((self.module, number), takes);
-        let settings = self.program.environment((self.module, number), takes);
+        let settings =
+            self.program
+                .environment((self.module, number), takes, self.budget.is_spent());
         self.set(&settings);
         for command in commands {
             match command {
@@ -1052,7 +1054,15 @@ impl Asker<'_, '_> {
                     let work =
                         call.map_or_else(WorkParameters::default, |call| self.work(path, call));
                     if work.is_empty() {
-                        self.found(algorithm.with(bits), function, path, own);
+                        if path.starts_with("hashlib.")
+                            && matches!(algorithm.primitive, Some("hash" | "xof"))
+                            && !path.contains("()")
+                            && call.is_some_and(|call| self.declared_non_security(call))
+                        {
+                            self.declared_hash(algorithm.with(bits), function, path);
+                        } else {
+                            self.found(algorithm.with(bits), function, path, own);
+                        }
                     } else {
                         self.found_work(algorithm.with(bits), function, path, work);
                     }
@@ -1094,6 +1104,120 @@ impl Asker<'_, '_> {
                 None => {}
             },
         }
+    }
+
+    // Python 3.9+ hashlib constructors. Only literal False records the
+    // author's declaration. Do not infer it from a variable or truthiness.
+    fn declared_non_security(&mut self, call: (u32, u32)) -> bool {
+        matches!(
+            self.hash_keyword(call, "usedforsecurity"),
+            Some(Node::Bool(false))
+        )
+    }
+
+    // Accept one literal keyword, including an unmodified ** dictionary.
+    // A runtime key could override an earlier value.
+    fn hash_keyword(&mut self, call: (u32, u32), wanted: &str) -> Option<Node> {
+        match self.read_hash_keyword(call, wanted) {
+            Ok(value) => value,
+            Err(()) => {
+                self.missed("has hashlib keyword arguments that could not be resolved");
+                None
+            }
+        }
+    }
+
+    fn read_hash_keyword(
+        &mut self,
+        (module, number): (u32, u32),
+        wanted: &str,
+    ) -> Result<Option<Node>, ()> {
+        let modules = self.program.modules;
+        let here = &modules[module as usize];
+        let mut found = None;
+        for (pass, value) in &here.calls[number as usize].args {
+            self.program.steps = self.program.steps.saturating_sub(1);
+            if self.program.steps == 0 {
+                return Err(());
+            }
+            match pass {
+                Pass::Name(key) if self.program.names.text(*key) == wanted => {
+                    if found.replace(here.nodes[*value as usize]).is_some() {
+                        return Err(());
+                    }
+                }
+                Pass::Keywords => {
+                    // A fresh dict made entirely from keyword arguments has
+                    // no positional mapping or later mutations to account for.
+                    if let Node::Call(index) = here.nodes[*value as usize] {
+                        let call = &here.calls[index as usize];
+                        let target = self.program.terms(module, call.function);
+                        if matches!(target.as_slice(), [Term::Library { path, .. }]
+                            if self.program.names.text(*path) == "builtins.dict")
+                        {
+                            for (pass, at) in &call.args {
+                                self.program.steps = self.program.steps.saturating_sub(1);
+                                if self.program.steps == 0 {
+                                    return Err(());
+                                }
+                                let Pass::Name(key) = pass else {
+                                    return Err(());
+                                };
+                                if self.program.names.text(*key) == wanted
+                                    && found.replace(here.nodes[*at as usize]).is_some()
+                                {
+                                    return Err(());
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let terms = self.program.terms(module, *value);
+                    let [Term::Many(m, at)] = terms.as_slice() else {
+                        return Err(());
+                    };
+                    let whole = self.program.whole(*m, *at);
+                    if !whole.is_all || whole.parts.len() != 1 {
+                        return Err(());
+                    }
+                    let dict = &modules[*m as usize];
+                    let Node::Dict(from, count) = dict.nodes[*at as usize] else {
+                        return Err(());
+                    };
+                    for [key, value] in dict.part(from, count).as_chunks::<2>().0 {
+                        self.program.steps = self.program.steps.saturating_sub(1);
+                        if self.program.steps == 0 {
+                            return Err(());
+                        }
+                        let Node::Text(key) = dict.nodes[*key as usize] else {
+                            return Err(());
+                        };
+                        if self.program.names.text(key) == wanted
+                            && found.replace(dict.nodes[*value as usize]).is_some()
+                        {
+                            return Err(());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
+    fn declared_hash(&mut self, algorithm: Algorithm, function: Option<&'static str>, path: &str) {
+        self.derives.uses((self.module, self.scope), &algorithm);
+        let place = self.occurrence(path, Evidence::OwnCall);
+        self.into.add_place(
+            algorithm,
+            function,
+            place,
+            &std::collections::BTreeSet::new(),
+            Default::default(),
+            super::super::CallParameters::Hash {
+                usedforsecurity: false,
+            },
+        );
     }
 
     fn found_work(
@@ -1172,7 +1296,7 @@ impl Asker<'_, '_> {
         let mut keyword = None;
         for &(pass, value) in args {
             match pass {
-                Pass::Spread => may_shift = true,
+                Pass::Spread | Pass::Keywords => may_shift = true,
                 Pass::Place => {
                     if index == arg.0 && !may_shift {
                         position = Some(value);
@@ -1227,8 +1351,24 @@ impl Asker<'_, '_> {
         let own = Evidence::OwnCall;
         match means {
             Means::Hash(arg, default) => {
-                for hash in self.hashes(call, arg, default) {
-                    self.found(hash, None, path, own);
+                let declared = path == "hashlib.new" && self.declared_non_security(call);
+                let spread_name = if path == "hashlib.new" && self.argument(call, arg) == Err(true)
+                {
+                    match self.hash_keyword(call, "name") {
+                        Some(Node::Text(key)) => hash(self.program.names.text(key)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let hashes =
+                    spread_name.map_or_else(|| self.hashes(call, arg, default), |h| vec![h]);
+                for hash in hashes {
+                    if declared {
+                        self.declared_hash(hash, None, path);
+                    } else {
+                        self.found(hash, None, path, own);
+                    }
                 }
             }
             Means::Hmac(arg, default) => {
@@ -1324,6 +1464,28 @@ impl Asker<'_, '_> {
                     }
                 } else {
                     self.missed(CHOSEN);
+                }
+            }
+            Means::Oqs(family) => {
+                let Some(terms) = self.arg(call, Arg(0, "alg_name")) else {
+                    self.missed(CHOSEN);
+                    return;
+                };
+                if terms.is_empty() {
+                    self.missed(CHOSEN);
+                }
+                for &term in terms.iter() {
+                    let known = match term {
+                        Term::Text(text) => crate::crypto::native::oqs_parameter(
+                            family,
+                            self.program.names.text(text),
+                        ),
+                        _ => None,
+                    };
+                    match known {
+                        Some(algorithm) => self.found(algorithm, None, path, own),
+                        None => self.missed(CHOSEN),
+                    }
                 }
             }
             Means::Jose(arg, default) => self.jose(path, call, arg, default),
@@ -1445,7 +1607,7 @@ impl Asker<'_, '_> {
         let mut out = Vec::new();
         for term in terms.iter() {
             let known = match term {
-                Term::Text(text) => {
+                Term::Text(text) | Term::EnumText(text, true) => {
                     let text = self.program.names.text(*text).to_owned();
                     // Stands for none in Python's own, which then refuses it.
                     if text.is_empty() {
