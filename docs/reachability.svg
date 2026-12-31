@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="378" viewBox="0 0 980 378" role="img" aria-labelledby="title desc">
+  <title id="title">One inventory, three possible answers about a call</title>
+  <desc id="desc">A direct path from main reaches used. The spare method is unknown unless the application and every entry point are known to be complete.</desc>
+  <defs>
+    <marker id="end" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8z" fill="#495d73"/>
+    </marker>
+    <style>
+      text {font: 17px system-ui,sans-serif;fill:#152a3f}
+      .heading {font-size:22px;font-weight:700}
+      .mono {font:17px monospace}
+      .edge {fill:none;stroke:#495d73;stroke-width:2;marker-end:url(#end)}
+    </style>
+  </defs>
+  <rect width="980" height="378" rx="16" fill="#f7fafc"/>
+  <text class="heading" x="30" y="40">Two calls to MessageDigest.getInstance</text>
+  <g fill="#e7edf5" stroke="#72879c">
+    <rect x="30" y="85" width="175" height="60" rx="9"/>
+    <rect x="264" y="85" width="182" height="60" rx="9"/>
+    <rect x="264" y="228" width="182" height="60" rx="9"/>
+  </g>
+  <g text-anchor="middle" class="mono">
+    <text x="117" y="121">Trial.main</text>
+    <text x="355" y="121">Trial.used</text>
+    <text x="355" y="264">Trial.spare</text>
+  </g>
+  <path class="edge" d="M205 115H264"/>
+  <path class="edge" d="M446 115H614"/>
+  <path class="edge" d="M446 258H508V220H614"/>
+  <path class="edge" d="M446 258H508V310H614"/>
+  <g text-anchor="middle">
+    <text x="530" y="99">Direct path</text>
+    <text x="116" y="250">No path found</text>
+    <text x="116" y="274">from main</text>
+  </g>
+  <rect x="614" y="70" width="340" height="85" rx="10" fill="#d5f2e6"/>
+  <rect x="614" y="180" width="340" height="80" rx="10" fill="#fff0cc"/>
+  <rect x="614" y="270" width="340" height="80" rx="10" fill="#dfe9fb"/>
+  <text class="heading" x="633" y="105">Reached</text>
+  <text x="633" y="132">A static path exists.</text>
+  <text class="heading" x="633" y="214">Unknown</text>
+  <text x="633" y="241">Other callers may exist.</text>
+  <text class="heading" x="633" y="304">Not reached</text>
+  <text x="633" y="331">Only in the closed fixture.</text>
+  <text x="30" y="340">Keep both calls in every report.</text>
+</svg>

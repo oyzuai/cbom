@@ -63,13 +63,19 @@ pub fn files(bytes: &[u8]) -> (Vec<Packed<'_>>, Option<&'static str>) {
 }
 
 /// What `dart compile exe` makes is the program that runs Dart, with a library
-/// behind it, and at the end where that begins. On a Mac the library is in a
+/// behind it, and at the end where that begins. Newer versions for Macs put it in a
 /// section instead. `None` if it is something else.
 fn dart(bytes: &[u8]) -> Option<Option<Packed<'_>>> {
-    let library = if bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
-        let program = object::File::parse(bytes).ok()?;
-        let section = program.section_by_name_bytes(b"__dart_app_snap")?;
-        section.data().ok().filter(|library| !library.is_empty())
+    let section = bytes
+        .starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        .then(|| object::File::parse(bytes).ok())
+        .flatten()
+        .and_then(|program| {
+            let section = program.section_by_name_bytes(b"__dart_app_snap")?;
+            Some(section.data().ok().filter(|library| !library.is_empty()))
+        });
+    let library = if let Some(library) = section {
+        library
     } else {
         let (rest, mark) = bytes.split_last_chunk()?;
         let (all, start) = rest.split_last_chunk()?;
@@ -77,7 +83,7 @@ fn dart(bytes: &[u8]) -> Option<Option<Packed<'_>>> {
             return None;
         }
         let start = usize::try_from(u64::from_le_bytes(*start)).ok();
-        let start = start.filter(|start| *start > 0);
+        let start = start.filter(|start| *start > 0 && *start < all.len());
         start.and_then(|start| all.get(start..))
     };
     Some(library.map(|bytes| Packed {

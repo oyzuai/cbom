@@ -1,31 +1,81 @@
 # What comes next
 
-The open gaps, in the order in which they matter to someone who tries oyzu-cbom on a
-project of their own. A silent miss comes before one that the answer names, and a common
-stack before a rare one. What everyone runs into in the answer itself ranks high too.
-[COVERAGE.md](../COVERAGE.md) has the state of each. A stack is
-only called supported once planted artifacts show it.
+These are selected open tasks as of 30 December 2026, in the order of
+[the backlog](https://github.com/oyzuai/cbom/issues/255). Some issues have
+merged changes. The list names the work or verification still needed.
+[Coverage](../COVERAGE.md) describes current support. The
+[comparison](comparison.md) records measurements from 27 December 2026.
 
-| | What is missing | Who notices | State |
-| --- | --- | --- | --- |
-| 1 | Certificates in [Chrome's plan for P-256 authorities](chrome-p256.md) | Whoever runs a public site | Reported in CycloneDX and SARIF |
-| 2 | Libraries for cryptography in Java, Kotlin and C# source that aren't on our lists | Larger servers. What isn't on a list isn't named | Java and Kotlin in review, #147 |
-| 3 | How strong each algorithm is, against a quantum computer too, and its object identifier | Everyone who reads a CBOM to plan for post-quantum cryptography. The document has none of them | In review, #149 |
-| 4 | An answer that people can read. In a terminal there is JSON, and a line on how much was found and read | Everyone, on the first try | In review, #150 |
-| 5 | TLS through less common libraries in C, C++ and Rust source (#40), and clients that never check the certificate of the server (#46) | Programs that talk to a server. The answer looks clean | Rust in review, #151 |
-| 6 | Cryptography libraries other than OpenSSL and its like in C and C++, such as libtomcrypt, Crypto++, Botan and NSS | Packages of Linux systems, and devices. The answer lists little of what is there | Next |
-| 7 | Which library, in which version, an algorithm comes from, and libraries that a project names and never uses | Whoever has to change something about a find | Next |
-| 8 | Ciphers that a project writes out itself: Salsa20, ChaCha20, BLAKE2 and scrypt in minified JavaScript, stripped programs and apps | Front ends and small tools | Open |
-| 9 | A project's own functions that hand on the name of an algorithm, in Go, Java and Python | Services with a wrapper around their library. The answer can look clean | Open |
-| 10 | Swift, Objective-C and Dart source | Apps for iPhone and Mac, and Flutter. The apps are read already | Swift and Dart in review, #133 |
-| 11 | Browser and editor extensions, and functions for AWS Lambda and its like | Mostly zip files of what is read already, so little is missing but the proof | In review, #134 |
-| 12 | Scala, Groovy and Clojure | Their source is named as not read | Their jars in review, #135 |
-| 13 | F# source | Programs written in F#. Their assemblies are read | Open |
-| 14 | .NET and Java compiled ahead (Native AOT, GraalVM) | New services and command line tools. The answer says that they are read in part | In review, #146 |
-| 15 | Elixir and Erlang | Named as not read | Open |
-| 16 | Files made to hide something: #80, #81, #83, #95, #111, #114, #115 | Those who look for bad intent, and not those who look over their own project | Open |
-| 17 | Checksums that packages keep of their files (#32), attributes in a tar (#49), lzip (#33), a large 7z inside another archive (#103) | Few | Open |
-| 18 | Files that say how to build, such as those of CI | Not read as such yet | Open |
-| 19 | Zig, Haskell, OCaml, Nim, Crystal, D, Ada, R, Julia, Solidity, COBOL, models and notebooks | Named as not read, or read in part as native code | Open |
-| 20 | Generators used for secrets in Java, Kotlin, C#, Go, C and C++. Zig's `DefaultPrng` is also open | Projects that generate credentials or give random values to cryptography libraries | Open |
-| 21 | Newer post-quantum and stateful algorithms and hybrid key exchange in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | People planning post-quantum migration | Java and Kotlin first. The other languages follow |
+## Next up
+
+- [Follow C and C++ TLS clients through wrappers and indirect includes · #40](https://github.com/oyzuai/cbom/issues/40)
+- [Account for OpenSSL clients that leave certificate checks at their defaults · #46](https://github.com/oyzuai/cbom/issues/46)
+- [Resolve multi-argument wolfSSL LMS choices in compiled code · #222](https://github.com/oyzuai/cbom/issues/222)
+- [Check CycloneDX 1.6 import in a running Dependency-Track instance · #225](https://github.com/oyzuai/cbom/issues/225)
+
+## Then
+
+- [Check both signers and timestamps on dual-signed Windows programs and installers · #82](https://github.com/oyzuai/cbom/issues/82)
+- [Follow certificate checks through variables and helpers in Java and Kotlin · #111](https://github.com/oyzuai/cbom/issues/111)
+- [Distinguish random values used for secrets in C and C++ · #228](https://github.com/oyzuai/cbom/issues/228)
+- [Match more reviewed library releases to observed versions · #233](https://github.com/oyzuai/cbom/issues/233)
+- [Check the GitLab template with CI Lint and a real pipeline · #239](https://github.com/oyzuai/cbom/issues/239)
+- [Recognize ambiguous C calls beyond the macro patterns already covered · #83](https://github.com/oyzuai/cbom/issues/83)
+- [Import saved TLS and SSH reports with their provenance · #241](https://github.com/oyzuai/cbom/issues/241)
+- [Check DEFAULT and LEGACY policies on UBI 9, UBI 10 and Fedora images · #257](https://github.com/oyzuai/cbom/issues/257)
+
+## Later
+
+- [Distinguish more algorithms in stripped native programs · #249](https://github.com/oyzuai/cbom/issues/249)
+- [Identify documented public example keys and cite their sources · #251](https://github.com/oyzuai/cbom/issues/251)
+- [Compare policy findings from real Windows registry hives and exports · #252](https://github.com/oyzuai/cbom/issues/252)
+- [Check caller names across readers and report formats · #59](https://github.com/oyzuai/cbom/issues/59)
+- [Preserve mapped paths in JSON and distinguish literal escapes in reports · #112](https://github.com/oyzuai/cbom/issues/112)
+
+For measured limits, see the [native selector counts](native-parameters.md)
+and [library coverage](../watch/INTERFACES.md).
+
+## Which reader to add next
+
+The [29 December 2026 study](https://github.com/oyzuai/cbom/issues/250)
+ranked **Solidity** first because the scanner reported a complete read of
+a contract while missing two digest calls. **Julia** came second because
+the SHA import was easy to identify and the scanner already reported
+the file as unread.
+
+Both initial readers have merged. A source scan on
+30 December 2026 at `5705fa98` gave these results on the original files.
+
+- [Solidity #314](https://github.com/oyzuai/cbom/issues/314) was completed
+  in [#316](https://github.com/oyzuai/cbom/pull/316). The
+  [Solidity reader](source.md#solidity-contracts) found Keccak-256 on
+  lines 74 and 75. Imports and inheritance left the contract partly read.
+- [Julia #315](https://github.com/oyzuai/cbom/issues/315) was completed
+  in [#317](https://github.com/oyzuai/cbom/pull/317). The
+  [Julia reader](source.md#how-julia-source-is-read) recognizes direct SHA
+  calls. The sample still reports unread because an earlier unrelated
+  import stops the scan. An import alone cannot establish which digest is used.
+
+**Haskell** is the next unstarted reader in the original ranking below.
+The table preserves the initial estimates and the reasons for the order.
+
+The [sample and method](language-sample/README.md) cover ten code searches and
+[twelve scans](language-sample/scans.tsv), one per language or format. Counts are
+distinct repositories with a matching reference among the first 100 files.
+They do not measure adoption. Imports alone do not establish use. A dash
+means the available data did not support a project count.
+
+| Language or format | Projects | Name sought | First increment and reason for its position |
+| --- | ---: | --- | --- |
+| Solidity | 81 | `keccak256` | Small. Resolve built-ins and shadowing to close a silent gap. |
+| Julia | 93 | `using SHA` | Small. Start with qualified names and explicit imports in one standard library. |
+| Haskell | 69 | `Crypto.Hash` | Medium. Reuse digest names after resolving qualified imports and types. |
+| D | 47 | `std.digest.sha` | Medium. Standard imports narrow the scope. Templates add work. |
+| R | 25 | `openssl` | Medium. Start with namespace calls. Local bindings can hide functions. |
+| OCaml | 24 | `Mirage_crypto.Hash` | Medium. Direct module paths come before functor applications. |
+| Nim | 19 | `nimcrypto` | Medium. Normalize identifiers and resolve imports before handling macros. |
+| Crystal | 18 | `require "openssl"` | Medium. Check Ruby reader patterns against Crystal syntax before reuse. |
+| Ada | 15 | `GNAT.SHA256` | Medium. Fold case and resolve package renames. |
+| COBOL | 5 | `SHA256` | Large. Fixed and free layouts and external routines need distinct handling. |
+| ONNX | — | Model metadata | Large. Reuse bounded field parsing once there is evidence of a cryptographic operation. |
+| pickle | — | Serialized references | Large. A static opcode reader needs stack and memo limits. Never unpickle the sample. |

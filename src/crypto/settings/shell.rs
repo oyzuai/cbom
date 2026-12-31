@@ -835,6 +835,10 @@ pub(super) fn is_program(word: &str) -> bool {
         "sftp",
         "gpg",
         "gpg2",
+        "codesign",
+        "minisign",
+        "jarsigner",
+        "cosign",
         "keytool",
         "java",
         "java.exe",
@@ -1053,6 +1057,42 @@ fn run(reader: &mut Reader, command: &Command) {
             all(remote(words));
             connect(reader, &call);
         }
+        "cosign"
+            if matches!(
+                call.first(),
+                Some("sign" | "sign-blob" | "attest" | "attest-blob")
+            ) =>
+        {
+            call.missed(reader, SIGNING_KEY);
+        }
+        "jarsigner" if !call.has(&["-verify", "-help", "--help"]) && !words.is_empty() => {
+            if let Some(algorithm) = call.after(&["-sigalg"]) {
+                call.uses(reader, algorithm, Some("sign"));
+            } else {
+                call.missed(reader, SIGNING_KEY)
+            }
+            for option in ["-digestalg", "-tsadigestalg"] {
+                if let Some(digest) = call.after(&[option]) {
+                    call.uses(reader, digest, None)
+                }
+            }
+        }
+        "codesign" if call.has(&["-s", "--sign"]) || call.after(&["--sign"]).is_some() => {
+            if let Some(digests) = call.after(&["--digest-algorithm"]) {
+                for digest in digests.split(',') {
+                    call.uses(reader, digest, None)
+                }
+            }
+            if call.after(&["-s", "--sign"]) == Some("-") {
+                call.missed(
+                    reader,
+                    "makes an ad hoc code signature without a signing identity",
+                );
+            } else {
+                call.missed(reader, SIGNING_KEY)
+            }
+        }
+        "minisign" if call.has(&["-S"]) => call.uses(reader, "Ed25519", Some("sign")),
         "openssl" => openssl(reader, &call),
         "ssh-keygen" => ssh_keygen(reader, &call),
         "scp" | "sftp" | "ssh-copy-id" | "ssh-keyscan" => {
@@ -1401,6 +1441,9 @@ impl<'a> Call<'a> {
     }
 }
 
+pub(super) const SIGNING_KEY: &str =
+    "requests a signature whose algorithm depends on the signing key or provider";
+
 fn openssl(reader: &mut Reader, call: &Call) {
     let Some((verb, rest)) = call.words.split_first() else {
         return;
@@ -1413,6 +1456,9 @@ fn openssl(reader: &mut Reader, call: &Call) {
         _ => None,
     };
     if verb == "dgst" {
+        if call.has(&["-sign"]) {
+            call.missed(reader, SIGNING_KEY)
+        }
         for (option, does) in [("-sign", "sign"), ("-verify", "verify")] {
             if rest.iter().any(|word| word == option) {
                 function = Some(does);
@@ -1790,6 +1836,24 @@ fn connect(reader: &mut Reader, call: &Call) {
 
 fn gpg(reader: &mut Reader, call: &Call) {
     let before = reader.said;
+    // Read common armored forms only in command position. Later words
+    // like -ab could be an output filename or another option's argument.
+    let armored_sign = matches!(
+        call.first(),
+        Some("-ab" | "-ba" | "-as" | "-sa" | "-abs" | "-asb" | "-bas" | "-bsa" | "-sab" | "-sba")
+    );
+    if armored_sign
+        || call.has(&[
+            "--sign",
+            "--detach-sign",
+            "--clearsign",
+            "--clear-sign",
+            "-s",
+            "-b",
+        ])
+    {
+        call.missed(reader, SIGNING_KEY)
+    }
     for option in [
         "--cipher-algo",
         "--digest-algo",

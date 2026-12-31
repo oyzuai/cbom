@@ -18,11 +18,26 @@ them into a draft. Nothing is published until an owner publishes the draft.
    ```
    release/build.sh /tmp/release
    release/bills.py /tmp/release
-   { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1; cat /tmp/release/SHA256SUMS; } > action/release.txt
+   version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+   if [ "$version" != "$(head -n 1 action/release.txt)" ]; then
+     cp action/release.txt action/previous.txt
+   fi
+   { echo "$version"; cat /tmp/release/SHA256SUMS; } > action/release.txt
    ```
 
-   This list is what the action checks its download against. It is the last change before
-   the release, by itself in a pull request. It doesn't change what is built.
+   Check that `previous.txt` names the last published release. Keep it unchanged if
+   you repeat a draft build. Commit both lists together in the last pull request
+   before publication. They do not change what is built. Only when GitHub returns 404
+   for both the new download and its release page does the action try the previous
+   list and check its digest. A missing asset on a published release, a failed
+   publication check or a digest mismatch stops the action.
+
+   To rehearse the fallback locally on Linux, run
+   `bash action/test.sh target/release/oyzu-cbom` from the repository root
+   after building the release binary. The test uses local archives and mock
+   responses. It checks that a later run starts with the current version
+   again and that a network error on either download stops the action.
+   It does not publish a release.
 4. Once that is merged, start Release again with *draft*. It builds everything anew, stops
    if a single byte differs from the list, signs it, and checks its own signatures.
 5. An owner reads the [draft](https://github.com/oyzuai/cbom/releases) and publishes it,

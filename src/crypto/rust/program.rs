@@ -39,6 +39,7 @@ struct Symbol<'a> {
 }
 
 pub(super) struct Program<'a> {
+    pub(super) object: object::File<'a>,
     machine: Machine,
     /// Everything that is loaded, and of that the code.
     loaded: Vec<Part<'a>>,
@@ -95,13 +96,14 @@ impl<'a> Program<'a> {
             machine,
             loaded: apart(loaded.collect()),
             code: apart(code.collect()),
+            object,
             symbols: Vec::new(),
             lost_names: false,
             table: Vec::new(),
         };
-        program.table = table(&object, bytes, budget)?;
+        program.table = table(&program.object, bytes, budget)?;
         let mut symbols = Vec::new();
-        for symbol in object.symbols().take(MAX_SYMBOLS) {
+        for symbol in program.object.symbols().take(MAX_SYMBOLS) {
             budget.spend(32)?;
             let kept = symbol.is_definition()
                 && !matches!(
@@ -131,6 +133,10 @@ impl<'a> Program<'a> {
         self.symbols
             .iter()
             .map(|symbol| (symbol.address, symbol.name))
+    }
+
+    pub(super) fn start(&self, function: usize) -> u64 {
+        self.symbols[function].address
     }
 
     /// The name of a function, as it is in the source.

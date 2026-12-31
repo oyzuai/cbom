@@ -9,9 +9,11 @@ mod batch;
 mod bicep;
 mod caddy;
 mod chef;
+mod cloud;
 mod docker;
 mod dotnet;
 mod haproxy;
+pub(super) mod hive;
 mod iis;
 mod java;
 mod jetty;
@@ -21,6 +23,7 @@ mod meaning;
 pub(super) mod names;
 mod nginx;
 mod postfix;
+pub(super) mod policy;
 mod powershell;
 mod puppet;
 mod recipe;
@@ -34,7 +37,9 @@ mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
+mod vpn;
 mod web;
+mod wifi;
 mod wildfly;
 pub(super) mod xml;
 mod yaml;
@@ -57,9 +62,13 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    Wifi(wifi::Profile),
+    Wlan,
     Stunnel,
     Postfix,
     PostfixMaster,
+    OpenVpn,
+    Kerberos,
     Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
@@ -183,8 +192,23 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if let Some(profile) = wifi::Profile::from_name(name) {
+        return Some(Format::Wifi(profile));
+    }
+    if name.ends_with(".xml") && wifi::profile(bytes) {
+        return Some(Format::Wlan);
+    }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
         return Some(Format::Stunnel);
+    }
+    if matches!(name, "krb5.conf" | "kdc.conf") {
+        return Some(Format::Kerberos);
+    }
+    if name.ends_with(".ovpn")
+        || name.ends_with(".conf")
+            && (path.split('/').any(|part| part == "openvpn") || name.starts_with("openvpn"))
+    {
+        return Some(Format::OpenVpn);
     }
     if matches!(name, "main.cf" | "main.cf.proto" | "main.cf.tls") {
         return Some(Format::Postfix);
@@ -351,7 +375,9 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
             Format::Batch | Format::Powershell | Format::Registry
         )
     };
-    is_marked && format(path, b"").is_some_and(is_known)
+    is_marked
+        && (format(path, b"").is_some_and(is_known)
+            || path.to_ascii_lowercase().ends_with(".xml") && wifi::profile(bytes))
 }
 
 /// A file in a language that is known.
@@ -568,10 +594,14 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::Wifi(profile) => wifi::read(reader, &text, profile),
+        Format::Wlan => wifi::windows(reader, &text),
         Format::Stunnel => stunnel::read(reader, &text),
         Format::Postfix | Format::PostfixMaster => {
             postfix::read(reader, &text, format == Format::PostfixMaster);
         }
+        Format::OpenVpn => vpn::openvpn(reader, &text),
+        Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
@@ -937,6 +967,9 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
 pub(super) const UNREAD_TEXT: &str = NOT_READ;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
+    if is_wireguard(file.bytes, 1000) {
+        return known(into, file, Format::Plain, marks);
+    }
     let mut named = None;
     // The body of a key can spell a word by chance.
     let mut inside = false;
@@ -960,15 +993,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             });
         }
     }
-    if named.is_some() || is_wireguard(file.bytes) {
+    if named.is_some() {
         into.missed(file.path, NOT_READ);
     }
 }
 
 /// Settings of WireGuard never name what it uses, because there is no choice.
-fn is_wireguard(bytes: &[u8]) -> bool {
+fn is_wireguard(bytes: &[u8], max_rows: usize) -> bool {
     let has = |start: &[u8]| {
-        let mut lines = bytes.split(|byte| *byte == b'\n').take(1000);
+        let mut lines = bytes.split(|byte| *byte == b'\n').take(max_rows);
         lines.any(|line| line.trim_ascii().starts_with(start))
     };
     has(b"[Interface]") && (has(b"PrivateKey") || has(b"[Peer]"))

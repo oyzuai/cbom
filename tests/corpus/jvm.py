@@ -197,6 +197,14 @@ def clojure_constructor(clean):
 def main():
     corpus = Path(__file__).parent
     hostile = corpus.parent / "made" / "jvm"
+    trial = Class("Trial", 65)
+    get = trial.ref(0xb8, DIGEST, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;")
+    body = trial.load(trial.string("SHA-256")) + get + b"\x57\xb1"
+    trial.method("main", "([Ljava/lang/String;)V",
+                 trial.ref(0xb8, "Trial", "used", "()V") + b"\xb1", 1)
+    for method in ("used", "spare"):
+        trial.method(method, "()V", body, flags=10)
+    (hostile / "reachability.class").write_bytes(trial.build())
     for name, build in [("scala3", scala3), ("groovy4-dispatch", groovy_calls),
                         ("clojure12-constructor", clojure_constructor)]:
         for suffix in ["planted", "clean"]:

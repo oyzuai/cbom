@@ -1362,9 +1362,9 @@ impl Run<'_, '_> {
         given: &[Value],
     ) -> Value {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
+        let own = given.len() - shape.arguments.len();
         if let Some(index) = opened(namespace, kind, name) {
             // The others have the object in front.
-            let own = given.len() - shape.arguments.len();
             let kind = index
                 .checked_sub(own)
                 .and_then(|at| shape.arguments.get(at));
@@ -1374,7 +1374,7 @@ impl Run<'_, '_> {
             }
         }
         if is_client(member) {
-            for (value, kind) in given[1..].iter().zip(&shape.arguments) {
+            for (value, kind) in given[own..].iter().zip(&shape.arguments) {
                 if matches!(*kind, TEXT | CLASS) {
                     self.program.kept += 8;
                     self.handed.push(value.clone());
@@ -1441,7 +1441,6 @@ impl Run<'_, '_> {
         match gives.flatten() {
             // Between the language and the text, as in `Format(culture, text, …)`.
             Some(Gives::Begins(index)) => {
-                let own = given.len() - shape.arguments.len();
                 let is_other = |at: usize| {
                     let kind = at.checked_sub(own).and_then(|at| shape.arguments.get(at));
                     name == "Format" && kind != Some(&TEXT)

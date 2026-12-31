@@ -395,7 +395,7 @@ impl Reader<'_, '_> {
         self.into.found(algorithm, function, place)
     }
 
-    fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
+    pub(super) fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
         self.said += 1;
         let evidence = match evidence {
             Evidence::OwnCall if self.installed => Evidence::DependencyCall,
@@ -439,10 +439,10 @@ impl Reader<'_, '_> {
         let mut place = self.place(symbol, line, Evidence::Config);
         place.limit_text();
         if self.into.findings.get(&tls()).is_some_and(|finding| {
-            finding
-                .places
-                .all
-                .contains_key(&(place.clone(), Box::default()))
+            finding.places.all.contains_key(&(
+                place.clone(),
+                crate::crypto::CallParameters::Work(Box::default()),
+            ))
         }) {
             self.missed(
                 symbol,
@@ -1094,6 +1094,22 @@ impl Reader<'_, '_> {
             "sslnegotiationpolicy",
             "securitypolicy",
         ]) || one.tls && low == "policyname"
+            || low == "profile"
+                && matches!(
+                    one.of.kind,
+                    "google_compute_ssl_policy" | "google_compute_region_ssl_policy"
+                )
+            || low == "minimumprotocolversion"
+                && (value.contains('_') && value.starts_with("TLSv")
+                    || one.of.kind.contains("CloudFront")
+                    || one.of.kind == "aws_cloudfront_distribution")
+            || low == "predefinedtlspolicyname"
+            || low == "ciphersuitesettype"
+                && one
+                    .of
+                    .kind
+                    .eq_ignore_ascii_case("Microsoft.Cdn/profiles/customDomains")
+                && one.of.shown == "properties.tlsSettings.cipherSuiteSetType"
         {
             self.policy(one);
         } else if one.is_version() {
@@ -1208,20 +1224,13 @@ impl Reader<'_, '_> {
 
     fn policy(&mut self, one: &One) {
         let Setting { shown, line, .. } = *one.of;
-        let versions = names::policy(one.value);
         if is_place(one.low, one.value) {
             return;
         }
         if is_open(one.value) {
             return self.missed(shown, line, CHOSEN);
         }
-        let tls = self.tls(shown, line);
-        tls.versions.extend(versions.into_iter().flatten());
-        self.missed(
-            shown,
-            line,
-            "names cryptography as a policy of a cloud, and what is in it is not listed",
-        );
+        super::cloud::report(self, one.of, one.value, one.low);
     }
 
     fn versions(&mut self, one: &One) -> bool {
