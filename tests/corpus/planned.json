@@ -85,6 +85,7 @@
     {"name": "Build and CI files", "forms": "Sigstore bundles, signing commands", "artifact": "Build and CI files", "source": "Build and CI files"},
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
     {"name": "stunnel settings", "forms": "Files", "artifact": "stunnel settings", "source": "stunnel settings"},
+    {"name": "Postfix settings", "forms": "main.cf and master.cf", "artifact": "Postfix settings", "source": "Postfix settings"},
     {"name": "Plain settings of other programs", "forms": "Assignments and sections", "artifact": "Plain settings", "source": "Plain settings"},
     {"name": "TOML settings of other programs", "forms": "Tables and arrays", "artifact": "TOML settings", "source": "TOML settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},

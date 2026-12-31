@@ -2336,6 +2336,15 @@ fn kind(file: &File) -> Kind {
         }
         "html" | "htm" | "xhtml" | "svg" | "vue" | "svelte" if is_text => Kind::Page,
         "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
+        _ if is_text
+            && !matches!(
+                extension,
+                "go" | "java" | "kt" | "kts" | "cs" | "vb" | "fs" | "fsx"
+            )
+            && settings::is_java_arguments(name, bytes) =>
+        {
+            Kind::Settings(settings::Format::JavaArguments)
+        }
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,
     }
