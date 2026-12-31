@@ -16217,6 +16217,7 @@ fn wifi_settings_bound_repeated_values() {
 fn native_parameter_calls() {
     let source = include_bytes!("corpus/built/native-parameters.cpp");
     for answer in [
+        scan("demo.c", source, Limits::default()),
         scan("demo.cpp", source, Limits::default()),
         scan(
             "demo.so",
@@ -16225,6 +16226,12 @@ fn native_parameter_calls() {
         ),
     ] {
         for name in [
+            "LMS_SHA256_H5_W1",
+            "ML-DSA-87",
+            "SHA256_192_L1_H20_W2",
+            "XMSS-SHA2_10_256",
+            "ML-KEM-1024",
+            "ML-DSA-44",
             "ML-KEM-768",
             "ML-DSA-65",
             "ML-KEM-512",
@@ -16272,6 +16279,18 @@ fn native_parameter_lms_triples_need_an_exact_header_choice() {
             Limits::default(),
         );
         assert!(!finds(&a, "L2_H10_W8"), "{a}");
+    }
+}
+
+#[test]
+fn native_parameter_lms_enum_requires_a_known_choice() {
+    for value in ["0", "56", "WC_LMS_PARM_SHA256_192_L1_H20_W1", "runtime"] {
+        let source = format!("#include <wolfssl/wolfcrypt/lms.h>\nvoid f(void) {{ wc_LmsKey_SetLmsParm(k, {value}); }}");
+        let a = scan("demo.c", source.as_bytes(), Limits::default());
+        assert!(
+            !finds(&a, "LMS") && unread(&a).contains("chooses an algorithm"),
+            "{a}"
+        );
     }
 }
 
