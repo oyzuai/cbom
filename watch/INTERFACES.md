@@ -7,7 +7,7 @@ estimate what fraction of actual uses the scanner will recognize.
 
 | Scope | Library | Release | Names | Known | Chooses nothing | Unknown | Share |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| bc | Bouncy Castle Java | 1.87 | 988 | 56 | 0 | 932 | 5.67% |
+| bc | Bouncy Castle Java | 1.87 | 988 | 73 | 0 | 915 | 7.39% |
 | dotnet-10.0 | .NET | 10.0.16 | 1609 | 622 | 961 | 26 | 95.99% |
 | dotnet-11.0 | .NET | 11.0.1 | 1766 | 768 | 972 | 26 | 96.73% |
 | dotnet-9.0 | .NET | 9.0.23 | 1380 | 434 | 922 | 24 | 94.76% |

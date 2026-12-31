@@ -27,8 +27,10 @@ on a reader list does not establish correct behavior for every use. A zero under
   counts only the getInstance factory class table.
   [Bouncy Castle Java 1.87](https://downloads.bouncycastle.org/java/docs/bcprov-jdk18on-javadoc/type-search-index.js)
   includes types under org.bouncycastle.crypto and org.bouncycastle.pqc.crypto.
-  The check counts literal class cases in bouncy_castle. Both indices include
-  interfaces and nested types, without separate method counts.
+  The check counts literal class cases in `bouncy_castle` and classes ending
+  in `Digest` whose stem matches a literal in the reader’s `hash` table,
+  ignoring case. Both indices include interfaces and nested types, without
+  separate method counts.
 - [Python cryptography 45.0.7](https://cryptography.io/en/45.0.7/objects.inv)
   includes fully qualified documented classes, functions and methods. Only exact
   reader rows count. Explicit Quiet rows count as choosing nothing.

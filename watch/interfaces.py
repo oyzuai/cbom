@@ -93,6 +93,10 @@ def table(key, names):
     if key == "bc":
         rows = source("algorithms.rs", "fn bouncy_castle(", "\n}")
         keys = set(re.findall(r'"(\w+)"\s*(?=\||=>)', rows))
+        if 'class.strip_suffix("digest")' in rows and "return hash(name)" in rows:
+            hashes = source("algorithms.rs", "fn hash(", "\n}")
+            keys.update(stem.lower() + "digest"
+                        for stem in re.findall(r'"([A-Z0-9]+)"\s*(?=\||=>)', hashes))
         return {n: "known" if n.split(".")[-1].lower() in keys else "unknown" for n in names}
     rows = source("python/libraries.rs", "const ROWS:", "\n];")
     lookup = {k.replace("@", "cryptography.hazmat.primitives."): v
