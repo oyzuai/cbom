@@ -116,6 +116,10 @@ impl Tree {
         self.leaves.len()
     }
 
+    pub(super) fn list_document(&mut self, level: usize) {
+        self.levels[level].is_item = true;
+    }
+
     pub(super) fn skip_level(&mut self, level: usize) {
         self.levels[level].is_label = true;
     }

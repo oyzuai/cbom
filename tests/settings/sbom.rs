@@ -94,3 +94,41 @@ fn checksum_context_stays_with_its_document_and_path() {
     ]}]});
     assert_eq!(names(&scan("mixed.json", &doc.to_string())), ["SHA3-256"]);
 }
+
+#[test]
+fn cyclonedx_nested_components_and_references_are_inventory_too() {
+    let hash = json!({"alg":"SHA3-256", "content":"a".repeat(64)});
+    let widget = json!({"type":"library","name":"widget","hashes":[hash]});
+    let reference =
+        json!({"type":"distribution","url":"https://example.org/widget","hashes":[hash]});
+    let doc = json!({
+        "bomFormat":"CycloneDX","specVersion":"1.6","version":1,
+        "components":[{"type":"library","name":"new","pedigree":{
+            "ancestors":[widget],"descendants":[widget],"variants":[widget]
+        }}],
+        "services":[{"name":"api","externalReferences":[reference]}],
+        "formulation":[{"components":[widget]}],
+        "annotations":[{"subjects":["a"],"annotator":{"component":widget},
+            "timestamp":"2026-01-01T00:00:00Z","text":"note"}]
+    });
+    let answer = scan("inventory.json", &doc.to_string());
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn a_nested_array_is_not_an_inventory_object() {
+    let hash = json!({"alg":"SHA3-256", "content":"a".repeat(64)});
+    for doc in [
+        json!([{"bomFormat":"CycloneDX"},{"components":[{"hashes":[hash]}]}]),
+        json!({"bomFormat":"CycloneDX","components":[[[{"hashes":[hash]}]]]}),
+        json!({"bomFormat":"CycloneDX","components":[{"hashes":[[[hash]]]}]}),
+        json!({"bomFormat":"CycloneDX","metadata":[{"component":{"hashes":[hash]}}]}),
+        json!({"spdxVersion":"SPDX-2.3","files":[[{"checksums":[
+            {"algorithm":"SHA3-256","checksumValue":"a".repeat(64)}
+        ]}]]}),
+    ] {
+        let answer = scan("inventory.json", &doc.to_string());
+        assert_eq!(names(&answer), ["SHA3-256"], "{answer}");
+    }
+}

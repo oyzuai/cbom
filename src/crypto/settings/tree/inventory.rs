@@ -1,5 +1,5 @@
 //! A checksum identifies a packaged file. It doesn't configure the program.
-use super::Tree;
+use super::{Level, Tree};
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -10,12 +10,16 @@ pub(super) enum Bill {
 
 impl Tree {
     pub(super) fn checksums(&mut self, doc: usize, range: Range<usize>, bill: Bill) {
+        if self.levels[doc].is_item {
+            return;
+        }
         // Only a complete two-field object, in either order. A child level
         // means the object also contains other settings; leave those alone.
         let (key, value) = match bill {
             Bill::CycloneDx => ("alg", "content"),
             Bill::Spdx => ("algorithm", "checksumValue"),
         };
+        let slots = slots(&self.levels[doc..], doc, bill);
         for group in self.leaves[range].chunk_by(|a, b| a.level == b.level) {
             let [a, b] = group else { continue };
             let (alg, hex) = if *a.name == *key { (a, b) } else { (b, a) };
@@ -29,55 +33,134 @@ impl Tree {
             {
                 continue;
             }
-            let entry = &self.levels[a.level];
-            let list = &self.levels[entry.up];
-            let checksum = match (bill, &*entry.name, entry.is_item) {
-                (Bill::CycloneDx, "hashes", true) => self.cyclonedx_owner(list.up, doc),
-                (Bill::Spdx, "checksums", true) => {
-                    let owner = &self.levels[list.up];
-                    owner.is_item
-                        && matches!(&*owner.name, "packages" | "files")
-                        && self.levels[owner.up].up == doc
-                }
-                (Bill::Spdx, "checksum", false) => {
-                    list.is_item
-                        && &*list.name == "externalDocumentRefs"
-                        && self.levels[list.up].up == doc
-                }
-                _ => false,
-            };
-            if checksum {
+            if matches!(slots.get(a.level - doc), Some(Slot::Checksum)) {
                 self.levels[a.level].is_label = true;
             }
         }
     }
+}
 
-    fn cyclonedx_owner(&self, mut at: usize, doc: usize) -> bool {
-        let owner = &self.levels[at];
-        if owner.is_item && &*owner.name == "externalReferences" {
-            at = self.levels[owner.up].up;
-            if at == doc {
-                return true;
-            }
+// Follow the checksum-bearing branches of the inventory once, even when
+// many entries share a deeply nested component. A named list and an item
+// in that list are separate levels. An extra anonymous array is neither.
+fn slots(levels: &[Level], doc: usize, bill: Bill) -> Vec<Slot> {
+    let mut slots = vec![match bill {
+        Bill::CycloneDx => Slot::CycloneDx,
+        Bill::Spdx => Slot::Spdx,
+    }];
+    for level in &levels[1..] {
+        if level.up < doc {
+            break;
         }
-        // Components may themselves contain components.
-        let component = at;
-        while self.levels[at].is_item && &*self.levels[at].name == "components" {
-            at = self.levels[self.levels[at].up].up;
-            if at == doc {
-                return true;
+        let parent = level.up - doc;
+        let owner = if level.is_item {
+            let list = &levels[parent];
+            if list.is_item || list.up < doc {
+                slots.push(Slot::Other);
+                continue;
             }
-        }
-        let level = &self.levels[at];
-        let parent = &self.levels[level.up];
-        match (&*level.name, level.is_item) {
-            ("component", false) => &*parent.name == "metadata" && parent.up == doc,
-            ("tools", false) if component != at => &*parent.name == "metadata" && parent.up == doc,
-            ("tools", true) => {
-                let metadata = &self.levels[parent.up];
-                &*metadata.name == "metadata" && metadata.up == doc
-            }
-            _ => false,
+            list.up - doc
+        } else {
+            parent
+        };
+        slots.push(slots[owner].child(&level.name, level.is_item));
+    }
+    slots
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Other,
+    Checksum,
+    Spdx,
+    PackageOrFile,
+    ExternalDocument,
+    CycloneDx,
+    Metadata,
+    Tools,
+    Tool,
+    Component,
+    Service,
+    Pedigree,
+    Reference,
+    Vulnerability,
+    Annotation,
+    Annotator,
+    Declarations,
+    Targets,
+    Affirmation,
+    Signatory,
+    Definitions,
+    Standard,
+    WithReferences,
+    ModelCard,
+    Considerations,
+    Environment,
+    Consumption,
+    Formula,
+    Workflow,
+    Task,
+    Trigger,
+    Event,
+    InputOrOutput,
+    Workspace,
+    Resource,
+}
+
+impl Slot {
+    fn child(self, key: &str, item: bool) -> Self {
+        use Slot::*;
+        match (self, key, item) {
+            (Spdx, "files" | "packages", true) => PackageOrFile,
+            (PackageOrFile, "checksums", true) => Checksum,
+            (Spdx, "externalDocumentRefs", true) => ExternalDocument,
+            (ExternalDocument, "checksum", false) => Checksum,
+
+            (CycloneDx, "metadata", false) => Metadata,
+            (CycloneDx, "vulnerabilities", true) => Vulnerability,
+            (Metadata | Vulnerability, "tools", true) => Tool,
+            (Metadata | Vulnerability, "tools", false) => Tools,
+            (CycloneDx, "annotations", true) => Annotation,
+            (Annotation, "annotator", false) => Annotator,
+            (Metadata | Annotator, "component", false) => Component,
+            (Annotator, "service", false) => Service,
+            (CycloneDx | Tools | Formula | Targets | Component, "components", true) => Component,
+            (CycloneDx | Tools | Formula | Targets | Service, "services", true) => Service,
+            (Component, "pedigree", false) => Pedigree,
+            (Pedigree, "ancestors" | "descendants" | "variants", true) => Component,
+            (Component | Tool | Reference, "hashes", true) => Checksum,
+
+            (CycloneDx, "declarations", false) => Declarations,
+            (Declarations, "targets", false) => Targets,
+            (Declarations, "claims", true) => WithReferences,
+            (Declarations, "affirmation", false) => Affirmation,
+            (Affirmation, "signatories", true) => Signatory,
+            (CycloneDx, "definitions", false) => Definitions,
+            (Definitions, "standards", true) => Standard,
+            (Definitions, "patents", true) | (Standard, "requirements", true) => WithReferences,
+            (Component, "modelCard", false) => ModelCard,
+            (ModelCard, "considerations", false) => Considerations,
+            (Considerations, "environmentalConsiderations", false) => Environment,
+            (Environment, "energyConsumptions", true) => Consumption,
+            (Consumption, "energyProviders", true) => WithReferences,
+            (
+                CycloneDx | Component | Service | Tool | Standard | WithReferences,
+                "externalReferences",
+                true,
+            ) => Reference,
+
+            (CycloneDx, "formulation", true) => Formula,
+            (Formula, "workflows", true) => Workflow,
+            (Workflow, "tasks", true) => Task,
+            (Workflow | Task, "trigger", false) => Trigger,
+            (Trigger, "event", false) => Event,
+            (Workflow | Task, "workspaces", true) => Workspace,
+            (Workflow | Task | Trigger, "inputs" | "outputs", true) => InputOrOutput,
+            (Workflow | Task | Trigger | Workspace, "resourceReferences", true)
+            | (InputOrOutput, "resource", false)
+            | (InputOrOutput | Event, "source" | "target", false) => Resource,
+            (Resource | Signatory, "externalReference", false) => Reference,
+            _ => Other,
         }
     }
 }
@@ -89,14 +172,14 @@ fn digest(bill: Bill, name: &str, value: &str) -> bool {
         (Bill::Spdx, "SHA1") | (Bill::CycloneDx, "SHA-1") => 40,
         (Bill::Spdx, "SHA224") => 56,
         (Bill::Spdx, "SHA256")
-        | (Bill::CycloneDx, "SHA-256")
+        | (Bill::CycloneDx, "SHA-256" | "Streebog-256")
         | (_, "SHA3-256" | "BLAKE2b-256" | "BLAKE3") => 64,
         (Bill::Spdx, "SHA384") | (Bill::CycloneDx, "SHA-384") | (_, "SHA3-384" | "BLAKE2b-384") => {
             96
         }
-        (Bill::Spdx, "SHA512") | (Bill::CycloneDx, "SHA-512") | (_, "SHA3-512" | "BLAKE2b-512") => {
-            128
-        }
+        (Bill::Spdx, "SHA512")
+        | (Bill::CycloneDx, "SHA-512" | "Streebog-512")
+        | (_, "SHA3-512" | "BLAKE2b-512") => 128,
         _ => return false,
     };
     value.len() == width && value.bytes().all(|b| b.is_ascii_hexdigit())
