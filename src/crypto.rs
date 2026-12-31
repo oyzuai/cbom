@@ -70,6 +70,13 @@ const MAX_REASONS: usize = 1_000;
 /// All texts of the artifact that are kept, in bytes.
 const MAX_KEPT: usize = 256 << 20;
 const MAX_AOT_KEPT: usize = 8 << 20;
+const MAX_CNG_KEPT: usize = 8 << 20;
+
+#[derive(Clone, Copy)]
+enum NativeExtra {
+    Aot,
+    Cng,
+}
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
@@ -536,18 +543,36 @@ impl Places {
     }
 
     fn render(&self, out: &mut Value, named: usize) {
-        out["seen"] = json!(self.all.len());
+        self.render_with(out, named, None);
+    }
+
+    fn render_with(&self, out: &mut Value, named: usize, extra: Option<&Self>) {
+        let additional = extra
+            .into_iter()
+            .flat_map(|places| places.all.iter())
+            .filter(|(key, _)| !self.all.contains_key(*key));
+        let seen = self.all.len() + additional.clone().count();
+        out["seen"] = json!(seen);
         let has_group_use = out["functions"].is_array();
         if let Some(word) = self.checks.word().filter(|word| *word != "on") {
             out["certificate_check"] = json!(word);
         }
-        let selected = self.named(named);
-        if selected.len() < self.all.len()
-            && matches!(out["kind"].as_str(), Some("algorithm" | "protocol"))
-        {
+        let mut selected = self.named(named);
+        let room = named.saturating_sub(selected.len());
+        selected.extend(
+            additional
+                .clone()
+                .take(room)
+                .map(|(key, facts)| (key, *facts)),
+        );
+        if selected.len() < seen && matches!(out["kind"].as_str(), Some("algorithm" | "protocol")) {
             let visible: BTreeSet<_> = selected.iter().map(|(key, _)| *key).collect();
             let mut retained = BTreeMap::new();
-            for ((place, work), facts) in self.all.iter().filter(|(key, _)| !visible.contains(key))
+            for ((place, work), facts) in self
+                .all
+                .iter()
+                .chain(additional)
+                .filter(|(key, _)| !visible.contains(key))
             {
                 let password = work.work().iter().any(|(key, _)| *key == "scheme");
                 let key = (
@@ -664,6 +689,8 @@ struct Finding {
     places: Places,
     #[serde(default)]
     aot_places: Places,
+    #[serde(default)]
+    cng_places: Places,
 }
 
 impl Finding {
@@ -774,7 +801,8 @@ impl Finding {
                 });
             out["key_exchange_defaults"] = Value::Array(defaults.collect());
         }
-        self.places.render(&mut out, named);
+        self.places
+            .render_with(&mut out, named, Some(&self.cng_places));
         out
     }
 }
@@ -872,6 +900,8 @@ pub struct Cryptography {
     kept: usize,
     #[serde(default)]
     aot_kept: usize,
+    #[serde(default)]
+    cng_kept: usize,
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
@@ -1091,26 +1121,50 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
-    fn found_aot(&mut self, algorithm: Algorithm, place: Occurrence) {
+    fn found_native_extra(
+        &mut self,
+        algorithm: Algorithm,
+        mut place: Occurrence,
+        kind: NativeExtra,
+    ) {
+        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
+        if matches!(kind, NativeExtra::Cng) {
+            place.limit_text();
+            let key = (place.clone(), CallParameters::Work(Box::default()));
+            if self.findings.get(&algorithm).is_some_and(|finding| {
+                [&finding.places, &finding.aot_places, &finding.cng_places]
+                    .iter()
+                    .any(|places| places.all.contains_key(&key))
+            }) {
+                return;
+            }
+        }
         let path = place.location.clone();
-        if self.aot_kept + Places::size(&place, &[]) > MAX_AOT_KEPT {
-            self.missed(&path, MORE_AOT_PLACES);
+        let (kept, limit, unread) = match kind {
+            NativeExtra::Aot => (&mut self.aot_kept, MAX_AOT_KEPT, MORE_AOT_PLACES),
+            NativeExtra::Cng => (&mut self.cng_kept, MAX_CNG_KEPT, MORE_CNG_PLACES),
+        };
+        if *kept + Places::size(&place, &[]) > limit {
+            self.missed(&path, unread);
             return;
         }
-        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
         let finding = self.findings.entry(algorithm).or_default();
         finding.is_used_elsewhere = true;
         finding
             .functions
             .extend(function.filter(|function| *function != "signature"));
-        if !finding.aot_places.add_with_work(
+        let places = match kind {
+            NativeExtra::Aot => &mut finding.aot_places,
+            NativeExtra::Cng => &mut finding.cng_places,
+        };
+        if !places.add_with_work(
             place,
             CallParameters::Work(Box::default()),
             facts,
-            &mut self.aot_kept,
+            kept,
             None,
         ) {
-            self.missed(&path, MORE_AOT_PLACES);
+            self.missed(&path, unread);
         }
     }
 
@@ -1515,6 +1569,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 const MORE_AOT_PLACES: &str = "has more native runtime evidence than is listed";
+const MORE_CNG_PLACES: &str = "has more Windows library-name evidence than is listed";
 
 impl Cryptography {
     fn look(&mut self, file: &File) -> Look {

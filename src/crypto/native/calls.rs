@@ -764,8 +764,8 @@ fn windows_slots<Pe: ImageNtHeaders>(
     let look = 32 + 2 * file.section_table().len();
     while let Ok(Some(descriptor)) = descriptors.next() {
         budget.spend(32)?;
-        let is_loader = text_of_windows(file, descriptor.name.get(object::LittleEndian))
-            .is_some_and(windows_loader_library);
+        let library = text_of_windows(file, descriptor.name.get(object::LittleEndian));
+        let is_loader = library.is_some_and(windows_loader_library);
         let first = descriptor.first_thunk.get(object::LittleEndian);
         let named = descriptor.original_first_thunk.get(object::LittleEndian);
         let names = if named == 0 { first } else { named };
@@ -783,7 +783,17 @@ fn windows_slots<Pe: ImageNtHeaders>(
                     let is_lookup = super::WINDOWS_LOADS
                         .iter()
                         .any(|(loader, ..)| *loader == name);
-                    if let Some(wanted) = wanted.get(name).filter(|_| !is_lookup || is_loader) {
+                    let is_cng = super::cng_selector(name).is_none_or(|(_, libraries)| {
+                        library.is_some_and(|library| {
+                            libraries
+                                .iter()
+                                .any(|dll| library.eq_ignore_ascii_case(dll))
+                        })
+                    });
+                    if let Some(wanted) = wanted
+                        .get(name)
+                        .filter(|_| is_cng && (!is_lookup || is_loader))
+                    {
                         let base = file.relative_address_base();
                         let at = u64::from(first).wrapping_add(index.wrapping_mul(8));
                         slots.insert(base.wrapping_add(at), *wanted);
@@ -801,9 +811,15 @@ fn windows_slots<Pe: ImageNtHeaders>(
 #[derive(Default)]
 pub(super) struct Imports<'a> {
     pub libraries: Vec<&'a [u8]>,
-    pub functions: Vec<(&'a [u8], Option<&'a [u8]>)>,
+    pub functions: Vec<Import<'a>>,
     /// Whether something of this could not be read.
     pub is_unclear: bool,
+}
+
+pub(super) struct Import<'a> {
+    pub library: &'a [u8],
+    pub name: Option<&'a [u8]>,
+    pub delayed: bool,
 }
 
 /// Compilers make no longer ones.
@@ -841,7 +857,7 @@ fn imports_of<'a, Pe: ImageNtHeaders>(
     let sections = file.section_table();
     let text = |address| text_of_windows(file, address);
     let look = 32 + 2 * sections.len();
-    let mut tables: Vec<(&[u8], object::read::Result<ImportThunkList<'a>>)> = Vec::new();
+    let mut tables: Vec<(&[u8], object::read::Result<ImportThunkList<'a>>, bool)> = Vec::new();
     // The usual ones, and those that are only loaded when they are needed.
     let usual = file.import_table();
     found.is_unclear |= usual.is_err();
@@ -859,7 +875,7 @@ fn imports_of<'a, Pe: ImageNtHeaders>(
                 names => names,
             };
             match text(one.name.get(LE)) {
-                Some(library) => tables.push((library, table.thunks(names))),
+                Some(library) => tables.push((library, table.thunks(names), false)),
                 None => found.is_unclear = true,
             }
         }
@@ -880,13 +896,13 @@ fn imports_of<'a, Pe: ImageNtHeaders>(
             match text(one.dll_name_rva.get(LE)).filter(|_| is_known) {
                 Some(library) => {
                     let names = one.import_name_table_rva.get(LE);
-                    tables.push((library, table.thunks(names)));
+                    tables.push((library, table.thunks(names), true));
                 }
                 None => found.is_unclear = true,
             }
         }
     }
-    for (library, thunks) in tables {
+    for (library, thunks, delayed) in tables {
         found.libraries.push(library);
         let Ok(mut thunks) = thunks else {
             found.is_unclear = true;
@@ -899,17 +915,23 @@ fn imports_of<'a, Pe: ImageNtHeaders>(
                 break;
             };
             let Some(thunk) = next else { break };
-            if thunk.is_ordinal() {
-                found.functions.push((library, None));
-                continue;
-            }
-            // A hint of two bytes comes first.
-            let name = thunk.address().checked_add(2).and_then(text);
-            budget.spend(name.map_or(MAX_NAME, <[u8]>::len))?;
-            match name {
-                Some(name) => found.functions.push((library, Some(name))),
-                None => found.is_unclear = true,
-            }
+            let name = if thunk.is_ordinal() {
+                None
+            } else {
+                // A hint of two bytes comes first.
+                let name = thunk.address().checked_add(2).and_then(text);
+                budget.spend(name.map_or(MAX_NAME, <[u8]>::len))?;
+                let Some(name) = name else {
+                    found.is_unclear = true;
+                    continue;
+                };
+                Some(name)
+            };
+            found.functions.push(Import {
+                library,
+                name,
+                delayed,
+            });
         }
     }
     Some(())
