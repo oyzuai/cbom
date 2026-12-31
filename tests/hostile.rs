@@ -1369,6 +1369,18 @@ fn dotenv_export_is_an_assignment_and_words_cannot_wrap_assignments() {
 }
 
 #[test]
+fn cloud_tls_front_door_does_not_echo_unrecognized_values() {
+    let text = format!(
+        "resource a 'Microsoft.Cdn/profiles/customDomains@2025-04-15' = {{\n properties: {{\n tlsSettings: {{\n cipherSuiteSetType: 'TLS12_2023_REDACT_ME{}'\n }}\n }}\n}}",
+        "x".repeat(1024)
+    );
+    let answer = scan("domain.bicep", text.as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("not known"), "{answer}");
+    assert!(!answer.to_string().contains("REDACT_ME"));
+    assert!(!finds(&answer, "TLS_AES_256_GCM_SHA384"));
+}
+
+#[test]
 fn cloud_tls_policy_lookups_are_bounded() {
     let text = "sslPolicy: ELBSecurityPolicy-2016-08\n".repeat(256);
     let answer = scan(
