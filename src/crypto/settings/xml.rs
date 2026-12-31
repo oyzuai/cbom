@@ -7,6 +7,108 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(in crate::crypto) const DEPENDENCY_INJECTION: &str = "Microsoft.Extensions.DependencyInjection";
+pub(in crate::crypto) const WEB_USINGS: [&str; 2] =
+    ["Microsoft.AspNetCore.Builder", DEPENDENCY_INJECTION];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::crypto) enum WebImportFile {
+    Project,
+    Props,
+    Targets,
+}
+
+/// A bit for each Web SDK import that remains available.
+pub(in crate::crypto) fn web_implicit_usings(
+    text: &str,
+    budget: &crate::Budget,
+    kind: WebImportFile,
+) -> Option<u8> {
+    budget.spend(1 + text.len() / 4)?;
+    let project = kind == WebImportFile::Project;
+    let mut imports = (1 << WEB_USINGS.len()) - 1;
+    let mut depth = 0;
+    let mut web = false;
+    let mut group = false;
+    let mut in_target = false;
+    let mut property = false;
+    let mut enabled = !project;
+    for event in Xml::new(text) {
+        budget.spend(1)?;
+        match event.ok()? {
+            Event::Open {
+                name, attributes, ..
+            } => {
+                depth += 1;
+                match (depth, name) {
+                    (1, "Project") => {
+                        web = !project
+                            || attributes.iter().any(|attribute| {
+                                attribute.name == "Sdk"
+                                    && attribute.value.split('/').next()
+                                        == Some("Microsoft.NET.Sdk.Web")
+                            });
+                    }
+                    (1, _) => return None,
+                    (2, "PropertyGroup") => group = attributes.is_empty(),
+                    (2, "Target") => in_target = true,
+                    (_, name)
+                        if name.eq_ignore_ascii_case("DirectoryBuildTargetsPath")
+                            || name.eq_ignore_ascii_case("DirectoryBuildPropsPath") =>
+                    {
+                        return None;
+                    }
+                    (_, name)
+                        if kind != WebImportFile::Props
+                            && name.eq_ignore_ascii_case("ImplicitUsings") =>
+                    {
+                        if !project || depth != 3 || !group || !attributes.is_empty() {
+                            return None;
+                        }
+                        property = true;
+                        enabled = false;
+                    }
+                    (_, name)
+                        if (kind != WebImportFile::Props || in_target)
+                            && name.eq_ignore_ascii_case("Using") =>
+                    {
+                        for removal in attributes
+                            .iter()
+                            .filter(|a| a.name.eq_ignore_ascii_case("Remove"))
+                        {
+                            for value in removal.value.split(';').map(str::trim) {
+                                budget.spend(1)?;
+                                if value.contains(['$', '@', '%', '*', '?']) {
+                                    imports = 0;
+                                } else if let Some(index) = WEB_USINGS
+                                    .iter()
+                                    .position(|namespace| namespace.eq_ignore_ascii_case(value))
+                                {
+                                    imports &= !(1 << index);
+                                }
+                            }
+                        }
+                    }
+                    (_, "Import" | "ImportGroup") => return None,
+                    _ if property => return None,
+                    _ => {}
+                }
+            }
+            Event::Text(text, _) if property => {
+                enabled = matches!(text.trim().to_ascii_lowercase().as_str(), "enable" | "true");
+            }
+            Event::Text(..) => {}
+            Event::Close => {
+                property &= depth != 3;
+                group &= depth != 2;
+                in_target &= depth != 2;
+                depth -= 1;
+            }
+        }
+    }
+    Some(if web && enabled { imports } else { 0 })
+}
+
 pub(in crate::crypto) enum Event<'a> {
     Open {
         name: &'a str,

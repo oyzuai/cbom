@@ -72,7 +72,7 @@ for triple; do
   name=${name/-unknown-linux-musl/-linux} name=${name/-apple-darwin/-macos}
   name=${name/-pc-windows-gnullvm/-windows}
   mkdir "$work/$name"
-  install -m 644 README.md COVERAGE.md LICENSE "$work/$name"
+  install -m 644 README.md COVERAGE.md LICENSE NOTICE "$work/$name"
   # What the licences of all that is linked in ask for.
   release/notices.py "$triple" "$work/$name/licences"
   case $triple in

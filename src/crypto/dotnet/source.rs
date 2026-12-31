@@ -21,7 +21,7 @@ use crate::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{hash, tls, Algorithm},
         derivations, name as short, rust, settings, Cryptography, Evidence, File, Occurrence,
-        LIBRARY, MAX_KEPT, MORE_PLACES,
+        WorkValue, LIBRARY, MAX_KEPT, MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -50,6 +50,9 @@ const MAX_DEFERRED: usize = 16 << 20;
 /// What starts a program, and what says how.
 const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
+
+/// The names that BCrypt.Net has had. Its calls are read, and other ways to use it not.
+const BCRYPT: [&str; 2] = ["BCrypt.Net", "BCryptNet"];
 const PROJECT_MEMBERSHIP: &str = "has C# project membership that could not be read";
 const PROJECT_IMPORTS: &str = "has C# project imports whose conditions are not evaluated";
 
@@ -68,6 +71,9 @@ pub(in crate::crypto) struct Files {
     directory_build: [BTreeMap<String, BuildFile>; 2],
     directory_build_full: bool,
     globals: Vec<ProjectUsing>,
+    web_projects: BTreeMap<String, u8>,
+    directory_targets: BTreeMap<String, u8>,
+    directory_props: BTreeMap<String, u8>,
     basic_names: basic::Names,
     basic_projects: BTreeMap<String, BasicProject>,
 }
@@ -251,6 +257,9 @@ impl Files {
             && !self.unread_inputs_full
             && self.directory_build.iter().all(BTreeMap::is_empty)
             && !self.directory_build_full
+            && self.web_projects.is_empty()
+            && self.directory_targets.is_empty()
+            && self.directory_props.is_empty()
             && self.globals.is_empty()
             && self.basic_names.is_pristine()
             && self.basic_projects.is_empty()
@@ -268,6 +277,9 @@ impl Files {
             unread_inputs_full,
             directory_build,
             directory_build_full,
+            web_projects,
+            directory_targets,
+            directory_props,
             globals,
             basic_names,
             basic_projects,
@@ -288,6 +300,18 @@ impl Files {
             return None;
         }
         self.projects.extend(projects);
+        for (folders, entries) in [
+            (&mut self.web_projects, web_projects),
+            (&mut self.directory_targets, directory_targets),
+            (&mut self.directory_props, directory_props),
+        ] {
+            for (folder, imports) in entries {
+                folders
+                    .entry(folder)
+                    .and_modify(|same| *same &= imports)
+                    .or_insert(imports);
+            }
+        }
         Some(())
     }
 
@@ -967,6 +991,30 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     if kept {
         into.dotnet.projects.insert(folder.to_owned());
     }
+    let text = std::str::from_utf8(file.bytes);
+    use settings::WebImportFile;
+    let imports = match file.name() {
+        _ if kept => Some(WebImportFile::Project),
+        "Directory.Build.targets" => Some(WebImportFile::Targets),
+        "Directory.Build.props" => Some(WebImportFile::Props),
+        _ => None,
+    };
+    if let Some(kind) = imports.filter(|_| into.keep(folder.len() + 24)) {
+        let mask = text
+            .as_ref()
+            .ok()
+            .and_then(|text| settings::web_implicit_usings(text, file.budget, kind))
+            .unwrap_or_default();
+        let folders = match kind {
+            WebImportFile::Project => &mut into.dotnet.web_projects,
+            WebImportFile::Targets => &mut into.dotnet.directory_targets,
+            WebImportFile::Props => &mut into.dotnet.directory_props,
+        };
+        folders
+            .entry(folder.to_owned())
+            .and_modify(|same| *same &= mask)
+            .or_insert(mask);
+    }
     let mut compile = CompileItems {
         path: if kept {
             file.path.to_owned()
@@ -975,7 +1023,6 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
         },
         ..CompileItems::default()
     };
-    let text = std::str::from_utf8(file.bytes);
     if let Ok(text) = text {
         let project_items: &[&[u8]] = &[
             b"<Using",
@@ -1759,6 +1806,9 @@ struct Follower<'a> {
     inner: RefCell<Vec<(u32, Word)>>,
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
+    /// Whether a call of BCrypt.Net was seen in the file that is read.
+    has_bcrypt: Cell<bool>,
+    open_bcrypt: Cell<bool>,
     basic_unbound: Cell<bool>,
 }
 
@@ -1789,6 +1839,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             into.missed(&items.path, PROJECT_MEMBERSHIP);
         }
     }
+    all.add_web_imports(into);
     all.activate_bodies(into);
     let mut unread_projects = BTreeSet::new();
     let mut unread_fallbacks = BTreeSet::new();
@@ -2644,6 +2695,38 @@ fn import_folder<'a>(
 }
 
 impl Files {
+    fn add_web_imports(&mut self, into: &mut Cryptography) {
+        for (project, imports) in std::mem::take(&mut self.web_projects) {
+            let inherited = |files: &BTreeMap<String, u8>| {
+                let root = archive_folder(&project);
+                std::iter::successors(Some(project.as_str()), |&path| {
+                    (path != root && !path.is_empty()).then(|| folder(path))
+                })
+                .find_map(|path| files.get(path).copied())
+                .unwrap_or(u8::MAX)
+            };
+            let imports =
+                imports & inherited(&self.directory_targets) & inherited(&self.directory_props);
+            for (index, path) in settings::WEB_USINGS.iter().enumerate() {
+                if imports & (1 << index) != 0 && into.keep(project.len() + 64) {
+                    let path = path
+                        .split('.')
+                        .map(|part| self.words.number(part))
+                        .collect();
+                    self.globals.push(ProjectUsing {
+                        folder: project.clone(),
+                        from_project: true,
+                        directory_build: None,
+                        using: Using::Space(Written {
+                            path,
+                            ..Written::default()
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
     fn activate_bodies(&mut self, into: &mut Cryptography) {
         let owners = ProjectOwners::new(&self.projects, &self.compile);
         let interesting = |using: &Using| {
@@ -2775,6 +2858,10 @@ fn place(
     })
 }
 
+fn untold_library(name: &str) -> String {
+    format!("uses {name}, and what that does is not told from source yet")
+}
+
 impl<'a> Follower<'a> {
     fn keep_usings(
         &self,
@@ -2861,6 +2948,8 @@ impl<'a> Follower<'a> {
             hashed: RefCell::default(),
             inner: RefCell::default(),
             reached: RefCell::default(),
+            has_bcrypt: Cell::new(false),
+            open_bcrypt: Cell::new(false),
             basic_unbound: Cell::new(false),
         }
     }
@@ -3025,6 +3114,41 @@ impl<'a> Follower<'a> {
     fn bind_owner(&self, known: usize) {
         if let Some(library) = libraries::catalog(&API.types[known].path) {
             self.bound.borrow_mut().insert(library);
+        }
+    }
+
+    fn path(&self, name: &str) -> Option<Vec<Word>> {
+        name.split('.').map(|part| self.words.find(part)).collect()
+    }
+
+    /// Say that a file names BCrypt.Net when its uses cannot all be resolved.
+    fn bcrypt(&self, into: &mut Cryptography, file: usize) {
+        if self.has_bcrypt.get() && !self.open_bcrypt.get() {
+            return;
+        }
+        for library in BCRYPT {
+            let Some(path) = self.path(library) else {
+                continue;
+            };
+            let node = path
+                .iter()
+                .copied()
+                .chain(self.words.find("BCrypt"))
+                .try_fold(ROOT, |node, word| self.below.get(&(node, word)).copied());
+            let is_own = node.is_some_and(|node| !self.places[node as usize].kinds.is_empty());
+            let usings = self.usings[file].iter().copied().chain(
+                self.unit(file)
+                    .scoped_usings
+                    .iter()
+                    .map(|import| &import.using),
+            );
+            if !is_own
+                && usings
+                    .into_iter()
+                    .any(|using| using.path().starts_with(&path))
+            {
+                into.missed(&self.files[file].path, untold_library(library));
+            }
         }
     }
 
@@ -4238,6 +4362,8 @@ impl<'a> Follower<'a> {
 
     /// What the methods of a file use.
     fn uses(&mut self, into: &mut Cryptography, file: usize) {
+        self.has_bcrypt.set(false);
+        self.open_bcrypt.set(false);
         self.bound.get_mut().clear();
         self.imported = self.libraries(into, file);
         let unit = self.unit(file);
@@ -4261,6 +4387,7 @@ impl<'a> Follower<'a> {
         }
         gaps.report(into, &self.files[file].path);
         self.imported.clear();
+        self.bcrypt(into, file);
     }
 
     fn read_uses(&mut self, into: &mut Cryptography, file: usize, gaps: &mut libraries::Gaps) {
@@ -4413,6 +4540,7 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     named: Vec<(usize, Word)>,
     iterations: Option<usize>,
+    work_factor: Option<usize>,
     enhanced_entropy: Option<usize>,
     prf: Option<usize>,
 }
@@ -5753,17 +5881,28 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 let line = self.all.line(self.node);
                 Value::of(line.first().cloned().unwrap_or_else(Type::unknown))
             }
-            What::Name(TYPEOF | SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
+            What::Name(TYPEOF) if self.ahead(1) == What::Sign(b'(') => {
                 self.at += 1;
-                let end = self.close() + 1;
-                if what == What::Name(TYPEOF) {
-                    self.at += 1;
-                    if let Some((written, _)) = self.written(false) {
+                let close = self.close();
+                self.at += 1;
+                if let Some((written, end)) = self.written(false) {
+                    if end == close {
                         let of = self.resolve(&written);
+                        if self.all.known(&of).is_some_and(|known| {
+                            let ty = &API.types[known];
+                            super::bcrypt_type(ty.space, ty.name)
+                        }) {
+                            self.bcrypt_reference();
+                        }
                         self.names(&[of], line);
                     }
                 }
-                self.at = end;
+                self.at = close + 1;
+                Value::of(given_back("System.Type"))
+            }
+            What::Name(SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
+                self.at += 1;
+                self.at = self.close() + 1;
                 Value::unknown()
             }
             What::Name(DEFAULT) => {
@@ -6229,6 +6368,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     given.iterations = Some(given.values.len());
                 } else if name.eq_ignore_ascii_case("enhancedEntropy") {
                     given.enhanced_entropy = Some(given.values.len());
+                } else if name == "workFactor" {
+                    given.work_factor = Some(given.values.len());
                 } else if name.eq_ignore_ascii_case("prf") {
                     given.prf = Some(given.values.len());
                 }
@@ -6680,6 +6821,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         is_end.then(|| (types.collect(), end))
     }
 
+    fn bcrypt_reference(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            self.all.open_bcrypt.set(true);
+            reader.into.missed(
+                &reader.place.location,
+                ".NET has a BCrypt reference whose use is not known",
+            );
+        }
+    }
+
     /// A method that is called without saying whose it is.
     fn called(&mut self, name: Word, types: &[Type], line: u32) -> Value {
         if let Some(of) = self.inner.get(&name).cloned() {
@@ -6741,7 +6892,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         self.unresolved_imports(true);
-        self.arguments(&[]);
+        let given = self.arguments(&[]);
+        self.unread_option_arguments(&given);
         Value::unknown()
     }
 
@@ -6813,6 +6965,24 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let is_call = self.is(b'(');
+        if is_call
+            && !value.is_type
+            && value.space.is_some()
+            && self.all.words.text(name) == "HashPassword"
+            && value.space
+                == self
+                    .all
+                    .words
+                    .find("BCrypt")
+                    .and_then(|word| self.all.below(ROOT, word, 0))
+        {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "calls BCrypt.HashPassword with an unresolved receiver type",
+                );
+            }
+        }
         if let Some(space) = value.space.filter(|_| !is_call) {
             let reference = value.of.reference;
             if let Some(node) = self
@@ -6946,10 +7116,22 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..Value::of(of)
             };
         };
+        let ty = &API.types[known];
+        if super::bcrypt_type(ty.space, ty.name) {
+            self.bcrypt_reference();
+            return Value::unknown();
+        }
         let line_of = || API.line(known).map(|at| &API.types[at]);
         if let Some(constant) = line_of().find_map(|of| of.constants.get(text)) {
             return match constant {
-                Constant::Number(number) => Value::number(*number, of.clone()),
+                Constant::Number(number) => {
+                    if libraries::class(ty.space, ty.name)
+                        .is_some_and(|class| libraries::meaning(class, text).is_some())
+                    {
+                        self.known(known, &format!("get_{text}"), &Given::default(), line);
+                    }
+                    Value::number(*number, of.clone())
+                }
                 Constant::Text(constant) => {
                     if let Some(reader) = &mut self.reader {
                         reader.place.line = Some(line);
@@ -6984,7 +7166,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let gives = match is_method {
             // `keys.Select(SHA256.HashData)`
             true => {
-                self.known(known, text, &given, line);
+                if super::identity_hasher(ty.space, ty.name, text) {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            ".NET has an Identity method reference whose invocation is not known",
+                        );
+                    }
+                } else {
+                    self.known(known, text, &given, line);
+                }
                 Type::unknown()
             }
             false => self.known(known, &gets, &given, line),
@@ -7028,8 +7219,71 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return Value::of(self.invoked(&all.type_of_field(field)));
             }
         }
-        if let Some(known) = all.known(of) {
-            if Self::has_method(known, text) {
+        let known = all.known(of);
+        if let [options] = types {
+            if text == "Configure" {
+                let is_identity = all.known(options).is_some_and(|option| {
+                    super::identity_type(
+                        API.types[option].space,
+                        API.types[option].name,
+                        b"PasswordHasherOptions",
+                    )
+                });
+                let is_service_collection = known.is_some_and(|known| {
+                    let ty = &API.types[known];
+                    ty.space == settings::DEPENDENCY_INJECTION && ty.name == "IServiceCollection"
+                });
+                let has_import = is_identity
+                    && is_service_collection
+                    && all
+                        .path(settings::DEPENDENCY_INJECTION)
+                        .is_some_and(|path| {
+                            all.usings(self.file, self.at as u32).any(|(_, using)| {
+                                matches!(using, Using::Space(_) | Using::Basic(_))
+                                    && using.path() == path
+                            })
+                        });
+                if has_import {
+                    let mut argument = self.at + 1;
+                    if self.code.name(argument).is_some() && self.code.is(argument + 1, b':') {
+                        argument += 2;
+                    }
+                    let inline = match self.code.what(argument) {
+                        What::Name(DELEGATE) => true,
+                        What::Name(_) => self.code.is(argument + 1, ARROW),
+                        What::Sign(b'(') => self.code.is(self.code.close(argument) + 1, ARROW),
+                        _ => false,
+                    };
+                    let mut callback = Type::of(Is::Outside(DELEGATE));
+                    callback.arguments = Rc::new([options.clone()]);
+                    let given = self
+                        .arguments_for(|index| (inline && index == 0).then(|| callback.clone()));
+                    if !matches!(given.values.as_slice(), [value] if value.of.is == Is::Outside(DELEGATE))
+                    {
+                        if let Some(reader) = &mut self.reader {
+                            reader.into.missed(
+                                &reader.place.location,
+                                "calls Configure<PasswordHasherOptions> with configuration the reader cannot follow",
+                            );
+                        }
+                    }
+                    return Value::of(of.clone());
+                }
+                if is_identity
+                    && (is_service_collection || matches!(of.is, Is::Unknown | Is::Outside(_)))
+                {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            "calls Configure<PasswordHasherOptions> without a resolved extension method",
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(known) = known {
+            let ty = &API.types[known];
+            if Self::has_method(known, text) || super::bcrypt_type(ty.space, ty.name) {
                 let given = self.arguments(&[]);
                 return Value::of(self.known(known, text, &given, line));
             }
@@ -7106,6 +7360,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..value
             };
         }
+        self.unread_option_arguments(&given);
         if !external && of.arguments.is_empty() {
             self.untold(of, text, line);
         }
@@ -7130,6 +7385,23 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             from: From::open().told(noted),
             ..Value::of(of)
+        }
+    }
+
+    fn unread_option_arguments(&mut self, given: &Given) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        if given.values.iter().any(|value| {
+            self.all.known(&value.of).is_some_and(|kind| {
+                let ty = &API.types[kind];
+                super::identity_type(ty.space, ty.name, b"PasswordHasherOptions")
+            })
+        }) {
+            reader.into.missed(
+                &reader.place.location,
+                "passes Identity password options to a call the reader cannot follow",
+            );
         }
     }
 
@@ -7520,6 +7792,39 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             .line(of)
             .take(if name == ".ctor" { 1 } else { MAX_LINE });
         self.all.budget.spend(16);
+        let ty = &API.types[of];
+        if self.reader.is_some() {
+            if super::bcrypt_type(ty.space, ty.name) {
+                self.all.has_bcrypt.set(true);
+            }
+            if name == "GetType"
+                && matches!(&*ty.path, "System.Type" | "System.Reflection.Assembly")
+            {
+                if let Some(first) = given.values.first() {
+                    let text = first
+                        .text
+                        .filter(|&word| word != LONG)
+                        .map(|word| self.all.words.text(word));
+                    if &*ty.path == "System.Type" {
+                        if let (Some(reader), Some(text)) = (&mut self.reader, text) {
+                            reader.place.line = Some(line);
+                            reader.reflected(text);
+                        }
+                    }
+                    if text.is_some_and(|text| {
+                        let type_name = text.split(',').next().unwrap_or_default().trim();
+                        let Some((space, name)) = type_name.rsplit_once('.') else {
+                            return false;
+                        };
+                        super::bcrypt_type(space, name)
+                    }) {
+                        self.bcrypt_reference();
+                    } else if text.is_none() || !given.named.is_empty() {
+                        self.all.open_bcrypt.set(true);
+                    }
+                }
+            }
+        }
         let count = given.values.len();
         let mut any: Option<(usize, &Overload)> = None;
         let mut best: Option<(usize, &Overload)> = None;
@@ -7552,6 +7857,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let resolved = best.is_some();
         let Some((at, overload)) = best.or(any) else {
+            let ty = &API.types[of];
+            if super::bcrypt_type(ty.space, ty.name) {
+                if let Some(reader) = &mut self.reader {
+                    self.all.open_bcrypt.set(true);
+                    let name = short(name);
+                    reader.into.missed(
+                        &reader.place.location,
+                        format!(".NET's BCrypt.{name} is not told yet"),
+                    );
+                }
+            }
             if let Some(library) = libraries::catalog(&API.types[of].path) {
                 if let Some(reader) = &mut self.reader {
                     reader.place.line = Some(line);
@@ -7628,21 +7944,31 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let argument_text = last.and_then(|value| value.text);
             let argument_text = argument_text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
-            let iterations = given.iterations.or_else(|| {
-                given.named.is_empty().then_some(
-                    if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
+            let work = if super::bcrypt_password(&member) {
+                let signatures = of.members.get(name).map_or(&[][..], Vec::as_slice);
+                let work = bcrypt_work(given, signatures);
+                if work.is_none() {
+                    self.all.open_bcrypt.set(true);
+                    reader.unsure(&member, "has an unresolved overload");
+                }
+                Some(("cost", work.unwrap_or(WorkValue::AtRuntime)))
+            } else {
+                let iterations = given.iterations.or_else(|| {
+                    (given.named.is_empty()).then_some(if name == "set_IterationCount" {
+                        0
+                    } else if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
                         2
                     } else {
                         3
-                    },
-                )
-            });
-            let iterations = iterations
-                .and_then(|at| given.values.get(at))
-                .filter(|value| !value.is_choice)
-                .and_then(|value| value.number)
-                .and_then(int32);
-            let work = password_work(&member, iterations, None);
+                    })
+                });
+                let iterations = iterations
+                    .and_then(|at| given.values.get(at))
+                    .filter(|value| !value.is_choice)
+                    .and_then(|value| value.number)
+                    .and_then(int32);
+                password_work(&member, iterations, None)
+            };
             if super::is_tls_protocol_setting(&member) || super::is_tls_authentication(&member) {
                 let mut place = reader.place.clone();
                 place.symbol = format!("{}.{name}", of.name);
@@ -7763,6 +8089,48 @@ fn either(one: Value, other: Value) -> Value {
         from,
         ..Value::of(of)
     }
+}
+
+fn bcrypt_work(given: &Given, signatures: &[Overload]) -> Option<WorkValue> {
+    if !given.spread.is_empty() || given.named.len() != usize::from(given.work_factor.is_some()) {
+        return None;
+    }
+    let mut candidates = signatures.iter().filter_map(|signature| {
+        let takes = &signature.takes;
+        if takes.len() != given.values.len() {
+            return None;
+        }
+        let factor = takes.iter().position(|&kind| kind == "int");
+        let named = match given.work_factor {
+            Some(actual) => Some((actual, factor?)),
+            None => None,
+        };
+        let fits = given.values.iter().enumerate().all(|(index, value)| {
+            let parameter = match named {
+                Some((actual, parameter)) if index == actual => parameter,
+                Some((actual, parameter)) => {
+                    let position = index - usize::from(index > actual);
+                    position + usize::from(position >= parameter)
+                }
+                None => index,
+            };
+            fit(takes[parameter], value) >= 0
+        });
+        fits.then_some(given.work_factor.or(factor))
+    });
+    let factor = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    if given.values.len() == 1 {
+        return Some(WorkValue::Default);
+    }
+    let value = factor
+        .and_then(|at| given.values.get(at))
+        .filter(|value| !value.is_choice)
+        .and_then(|value| value.number)
+        .and_then(int32);
+    Some(WorkValue::number(value))
 }
 
 /// How well a value suits what a method takes.

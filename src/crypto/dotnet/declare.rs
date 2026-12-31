@@ -61,6 +61,18 @@ pub(super) enum Using {
     Alias(Word, Written),
 }
 
+impl Using {
+    /// What it names, from the first part on.
+    pub(super) fn path(&self) -> &[Word] {
+        match self {
+            Self::Space(written)
+            | Self::Basic(written)
+            | Self::Static(written)
+            | Self::Alias(_, written) => &written.path,
+        }
+    }
+}
+
 pub(super) struct ScopedUsing {
     pub scope: Range<u32>,
     pub namespace: Vec<Word>,

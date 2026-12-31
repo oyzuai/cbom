@@ -731,11 +731,16 @@ fn of_text(text: &str) -> u8 {
     }
 }
 
+pub(super) struct PasswordArguments {
+    pub iterations: Option<i32>,
+    pub prf: Option<i32>,
+}
+
 /// What an assembly connects to.
 #[derive(Default)]
 pub(super) struct Openings {
     pub calls: Vec<Opening>,
-    pub iterations: BTreeMap<(usize, usize), i64>,
+    pub password: BTreeMap<(usize, usize), PasswordArguments>,
     pub signature_hashes: Vec<(usize, u32, Option<&'static str>)>,
     pub protocols: Vec<(usize, u32, Option<i32>)>,
     pub protocol_arguments_unread: bool,
@@ -760,6 +765,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             opens(member).is_some()
                 || is_client(member)
                 || super::is_password_call(member)
+                || super::key_derivation(member)
                 || super::takes_signature_hash(member)
                 || super::is_tls_protocol_setting(member)
                 || super::is_tls_authentication(member)
@@ -772,7 +778,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut found = Vec::new();
     let mut reached = Vec::new();
     let mut handed = Vec::new();
-    let mut iterations = BTreeMap::new();
+    let mut password = BTreeMap::new();
     let mut signature_hashes = Vec::new();
     let mut protocols = Vec::new();
     let mut protocol_arguments_unread = false;
@@ -791,7 +797,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             found: &mut found,
             reached: &mut reached,
             handed: &mut handed,
-            iterations: &mut iterations,
+            password: &mut password,
             signature_hashes: &mut signature_hashes,
             protocols: &mut protocols,
             protocol_arguments_unread: &mut protocol_arguments_unread,
@@ -852,7 +858,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     });
     Some(Openings {
         calls: known.collect(),
-        iterations,
+        password,
         signature_hashes,
         protocols,
         protocol_arguments_unread,
@@ -881,7 +887,7 @@ struct Run<'a, 'b> {
     reached: &'b mut Vec<u32>,
     /// What is given to something that may connect to it.
     handed: &'b mut Vec<Value>,
-    iterations: &'b mut BTreeMap<(usize, usize), i64>,
+    password: &'b mut BTreeMap<(usize, usize), PasswordArguments>,
     signature_hashes: &'b mut Vec<(usize, u32, Option<&'static str>)>,
     protocols: &'b mut Vec<(usize, u32, Option<i32>)>,
     protocol_arguments_unread: &'b mut bool,
@@ -1262,18 +1268,54 @@ impl Run<'_, '_> {
                     };
                     self.signature_hashes.push((self.method, token, digest));
                 }
-                if super::is_password_call(member) {
-                    let index = if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
-                        2
+                if super::key_derivation(member) {
+                    if !is_new
+                        && !shape.has_object
+                        && shape.arguments == [TEXT, 0x1d, 0x11, 0x08, 0x08]
+                        && shape.returns_first == 0x1d
+                    {
+                        let prf = given[2].number;
+                        let iterations = given[3].number;
+                        if prf.is_some() || iterations.is_some() {
+                            self.budget.spend(64)?;
+                            self.password
+                                .insert((self.method, at), PasswordArguments { iterations, prf });
+                        }
+                    }
+                } else if super::is_password_call(member) {
+                    let index = if super::bcrypt_password(member) {
+                        if is_new || shape.has_object || shape.returns_first != TEXT {
+                            None
+                        } else {
+                            match (member.name.as_str(), shape.arguments.as_slice()) {
+                                ("EnhancedHashPassword", [TEXT, 0x11, 0x08]) => Some(2),
+                                ("EnhancedHashPassword", [TEXT, 0x08] | [TEXT, 0x08, 0x11])
+                                | ("HashPassword", [TEXT, 0x08] | [TEXT, 0x08, 0x02])
+                                | ("HashString", [TEXT, 0x08]) => Some(1),
+                                _ => None,
+                            }
+                        }
+                    } else if member.name == "set_IterationCount" {
+                        Some(0)
+                    } else if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
+                        Some(2)
                     } else {
-                        3
+                        Some(3)
                     };
-                    if shape.arguments.get(index) == Some(&0x08) {
+                    if let Some(index) =
+                        index.filter(|&index| shape.arguments.get(index) == Some(&0x08))
+                    {
                         let own = given.len() - shape.arguments.len();
                         if let Some(number) = given.get(own + index).and_then(|value| value.number)
                         {
                             self.budget.spend(64)?;
-                            self.iterations.insert((self.method, at), i64::from(number));
+                            self.password.insert(
+                                (self.method, at),
+                                PasswordArguments {
+                                    iterations: Some(number),
+                                    prf: None,
+                                },
+                            );
                         }
                     }
                 }

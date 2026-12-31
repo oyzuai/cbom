@@ -2127,7 +2127,12 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn sum(&mut self) -> Result<Id> {
-        let mut all = vec![self.product()?];
+        let first = self.product()?;
+        let mut all = vec![first];
+        let mut sum = match self.unit.node(first) {
+            Node::Number(number) => Some(number),
+            _ => None,
+        };
         let mut is_other = false;
         while let What::Sign(sign @ (b'+' | b'-')) = self.what() {
             // One on a line of its own belongs to what follows it.
@@ -2136,18 +2141,19 @@ impl<'a> Parser<'a, '_> {
             }
             self.next()?;
             is_other |= sign == b'-';
-            all.push(self.product()?);
+            let next = self.product()?;
+            all.push(next);
+            sum = match (sum, self.unit.node(next)) {
+                (Some(left), Node::Number(right)) if sign == b'+' => left.checked_add(right),
+                (Some(left), Node::Number(right)) => left.checked_sub(right),
+                _ => None,
+            };
         }
         if let ([one], false) = (&all[..], is_other) {
             return Ok(*one);
         }
 
-        let numbers = all.iter().map(|id| match self.unit.node(*id) {
-            Node::Number(number) => Some(number),
-            _ => None,
-        });
-        if let Some(numbers) = numbers.collect::<Option<Vec<_>>>() {
-            let sum = numbers.into_iter().fold(0_i32, i32::saturating_add);
+        if let Some(sum) = sum {
             return Ok(self.node(Node::Number(sum)));
         }
         if is_other || self.is_number(&all) {
@@ -2193,7 +2199,11 @@ impl<'a> Parser<'a, '_> {
             let by = self.unary()?;
             value = match (self.unit.node(value), self.unit.node(by)) {
                 (Node::Number(one), Node::Number(other)) if sign == b'*' => {
-                    self.node(Node::Number(one.saturating_mul(other)))
+                    if let Some(product) = one.checked_mul(other) {
+                        self.node(Node::Number(product))
+                    } else {
+                        self.counted()
+                    }
                 }
                 _ => self.counted(),
             };
@@ -2209,7 +2219,13 @@ impl<'a> Parser<'a, '_> {
             self.next()?;
             let value = self.deeper(Self::unary)?;
             return Ok(match (sign, self.unit.node(value)) {
-                (b'-', Node::Number(number)) => self.node(Node::Number(number.saturating_neg())),
+                (b'-', Node::Number(number)) => {
+                    if let Some(negated) = number.checked_neg() {
+                        self.node(Node::Number(negated))
+                    } else {
+                        self.counted()
+                    }
+                }
                 (b'+', _) => value,
                 _ => self.node(Node::Unknown),
             });

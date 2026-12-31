@@ -44,6 +44,7 @@ mod web;
 mod wifi;
 mod wildfly;
 pub(super) mod xml;
+pub(super) use xml::{web_implicit_usings, WebImportFile, DEPENDENCY_INJECTION, WEB_USINGS};
 mod yaml;
 
 use super::{algorithms::size, material, Cryptography, File};

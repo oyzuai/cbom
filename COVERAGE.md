@@ -36,6 +36,15 @@ the lists under the table say what is known to go wrong.
 | Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – | – |
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
 | C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Ruby | Argon2 gem options and calibrated or explicit scrypt work | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
+| Node.js | Noble PBKDF2, scrypt and Argon2 calls with work options | Yes | – | 2 of 2 | – | – | 3 of 3 | – | – | – | – |
+| Java settings | Tomcat credentials configuration with a PBKDF2 algorithm and iterations | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| Framework password hashing in .NET | Identity options and BCrypt.Net work factors in C# | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
+| Bouncy Castle password hashing | JVM password generators and Argon2 builder methods in source | Yes | – | – | – | – | 3 of 3 | – | – | – | – |
+| Spring password encoders | Spring password encoders and a SecretKeyFactory field | Yes | – | 1 of 1 | – | – | 7 of 7 | – | – | – | – |
+| Spring password encoders | Spring password encoders invoked from Kotlin | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
+| Spring password encoders | Published Spring Security 6.4.2 factory class invoking named presets | In part, and it says so | – | – | – | – | 5 of 5 | – | – | – | – |
+| Java | Locally declared lookalikes of password hashing types | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | Java | Classes with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | .NET | Assembly with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
@@ -548,6 +557,9 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| Spring password encoders | Java and Kotlin constructors and version-named presets | **Started** | **Started** |
+| Framework password hashing in .NET | ASP.NET Identity options and BCrypt.Net calls | Not yet | **Started** |
+| Bouncy Castle password generators | JVM generator and builder calls | Not yet | **Started** |
 | DNSSEC and BIND TSIG | DNS master files, BIND key stanzas | **Started** | – |
 | Generators used for secrets | Python, JavaScript, TypeScript, PHP and Ruby source | **Started** | – |
 | Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |

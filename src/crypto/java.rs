@@ -17,6 +17,7 @@ mod mapping;
 pub(super) mod names;
 mod numbers;
 mod parse;
+mod password;
 mod program;
 #[cfg(test)]
 mod reachability_trial;
@@ -49,7 +50,7 @@ use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet, HashSet},
     rc::Rc,
 };
@@ -360,7 +361,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         Evidence::OwnCall
     };
     runtime::compiled(into, file);
-    let mut reader = Reading::new(file, &class, evidence, None);
+    let password = PasswordFacts::default();
+    let mut reader = Reading::new(file, &class, evidence, None, &password);
     reader.declare(&mut into.java.program);
     let mut recipes = None;
     let mut complete = class.bindings_valid().ok_or(SPENT)?;
@@ -382,7 +384,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 let calls = dispatch::Calls::read(into, file, &class, method, &flow, &mut legacy)
                     .ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
-                let mut reader = Reading::new(file, &class, evidence, None);
+                let mut reader = Reading::new(file, &class, evidence, None, &password);
                 reader.recipes = recipes.as_deref().unwrap_or_default();
                 reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
@@ -623,7 +625,8 @@ fn read_classes(
             false => Evidence::OwnCall,
         };
         class.named.handles = std::mem::take(&mut handles);
-        let mut reader = Reading::new(file, &class, evidence, libraries);
+        let password = PasswordFacts::default();
+        let mut reader = Reading::new(file, &class, evidence, libraries, &password);
         reader.declare(&mut into.java.program);
         let mut names = dex::Names::new(libraries);
         let mut complete = true;
@@ -653,7 +656,7 @@ fn read_classes(
         class.named.texts = names.texts.into_iter().collect();
         class.named.classes = names.classes.into_iter().collect();
         class.named.constants = names.constants.into_iter().collect();
-        let mut reader = Reading::new(file, &class, evidence, libraries);
+        let mut reader = Reading::new(file, &class, evidence, libraries, &password);
         reader.choices(into);
         reader.classes(into);
         reader.written_out(into, &table).ok_or(SPENT)?;
@@ -699,7 +702,8 @@ pub(super) fn choices_outside<'a>(
     texts: impl Iterator<Item = &'a str>,
 ) {
     let class = Class::outside(file.budget);
-    let reader = Reading::new(file, &class, Evidence::LibraryName, None);
+    let password = PasswordFacts::default();
+    let reader = Reading::new(file, &class, Evidence::LibraryName, None, &password);
     for text in texts.filter(|text| text.len() < 64) {
         if !reader.choice(into, text) {
             return;
@@ -1470,6 +1474,12 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
     })
 }
 
+#[derive(Default)]
+struct PasswordFacts {
+    factories: OnceCell<BTreeMap<String, Option<Algorithm>>>,
+    open_prf: OnceCell<bool>,
+}
+
 /// Reads one class.
 struct Reading<'a, 'b> {
     file: &'b File<'b>,
@@ -1483,6 +1493,7 @@ struct Reading<'a, 'b> {
     depth: Cell<usize>,
     /// The parts of the class's texts that have marks for others in them.
     recipes: &'b [&'a str],
+    password: &'b PasswordFacts,
 }
 
 /// Texts that are put together out of others that are put together are followed
@@ -1551,6 +1562,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         class: &'b Class<'a>,
         evidence: Evidence,
         libraries: Option<&'b Libraries<'b>>,
+        password: &'b PasswordFacts,
     ) -> Self {
         Self {
             libraries,
@@ -1560,6 +1572,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             method: "",
             depth: Cell::new(0),
             recipes: &[],
+            password,
         }
     }
 
@@ -2340,6 +2353,176 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
+    fn factory_fields(&self) -> BTreeMap<String, Option<Algorithm>> {
+        let mut fields = BTreeMap::new();
+        if self.class.constants.is_empty() {
+            return fields;
+        }
+        let budget = self.file.budget;
+        if budget.spend(self.class.fields.len()).is_none() {
+            return fields;
+        }
+        // Only what can't be set again is what it was set to.
+        let last = self.class.fields.iter().filter(|field| {
+            field.flags & 0x10 != 0 && field.kind == "Ljavax/crypto/SecretKeyFactory;"
+        });
+        let last: HashSet<_> = last.map(|field| field.name).collect();
+        if last.is_empty() {
+            return fields;
+        }
+        for method in &self.class.methods {
+            if budget.spend(1).is_none() {
+                return BTreeMap::new();
+            }
+            let Some(code) = &method.code else { continue };
+            let Some(flow) = follow(self.class, code, method.is_static(), method.kind, budget)
+            else {
+                return BTreeMap::new();
+            };
+            for ((owner, field, kind), value) in &flow.fields {
+                if budget.spend(1 + field.len() / 4).is_none() {
+                    return BTreeMap::new();
+                }
+                if *owner == self.class.name
+                    && *kind == "Ljavax/crypto/SecretKeyFactory;"
+                    && last.contains(field)
+                {
+                    let algorithm = self.factory_algorithm(&flow, value, false, 3);
+                    fields
+                        .entry((*field).to_owned())
+                        .and_modify(|prior| {
+                            if *prior != algorithm {
+                                *prior = None;
+                            }
+                        })
+                        .or_insert(algorithm);
+                }
+            }
+        }
+        fields
+    }
+
+    fn factory_algorithm(
+        &self,
+        flow: &Flow<'a>,
+        value: &Value<'a>,
+        fields: bool,
+        depth: usize,
+    ) -> Option<Algorithm> {
+        self.file.budget.spend(1)?;
+        let depth = depth.checked_sub(1)?;
+        match value {
+            Value::One(Source::Field(owner, field, kind))
+                if fields && *owner == self.class.name =>
+            {
+                self.file.budget.spend(1 + field.len() / 4)?;
+                if *kind != "Ljavax/crypto/SecretKeyFactory;" {
+                    return None;
+                }
+                self.password
+                    .factories
+                    .get_or_init(|| self.factory_fields())
+                    .get(*field)
+                    .copied()
+                    .flatten()
+            }
+            Value::One(Source::Made(factory)) => {
+                let call = flow.calls.get(factory)?;
+                if (call.owner, call.name) != (SECRET_FACTORY, "getInstance") {
+                    return None;
+                }
+                match call.arguments.first()? {
+                    Value::One(Source::Text(name)) => password_derivation(name),
+                    Value::One(Source::Made(algorithm)) => {
+                        let call = flow.calls.get(algorithm)?;
+                        if (call.owner, call.name) == (SECRET_FACTORY, "getAlgorithm") {
+                            self.factory_algorithm(flow, call.arguments.first()?, fields, depth)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn sets_password_prf(&self, owner: &str, name: &str) -> bool {
+        if name != "setAlgorithm" {
+            return false;
+        }
+        let is_pbkdf2 =
+            |class| password::encoder(&self.original(class)) == Some(password::Encoder::Pbkdf2);
+        is_pbkdf2(owner)
+            || owner == self.class.name
+                && self
+                    .class
+                    .above
+                    .first()
+                    .is_some_and(|class| is_pbkdf2(class))
+    }
+
+    fn password_receiver(
+        &self,
+        of: &Member<'a>,
+        flow: &Flow<'a>,
+        call: &Call<'a>,
+    ) -> Option<Source<'a>> {
+        match call.arguments.first()? {
+            Value::One(receiver @ Source::Made(at))
+                if flow.calls.get(at).is_none_or(|made| {
+                    password::pbkdf2_preset(made.name).is_some()
+                        && password::encoder(&self.original(made.owner))
+                            == Some(password::Encoder::Pbkdf2)
+                }) =>
+            {
+                Some(*receiver)
+            }
+            Value::One(Source::Parameter(0)) if of.name == "<init>" => Some(Source::Parameter(0)),
+            _ => None,
+        }
+    }
+
+    fn class_changes_password_prf(&self) -> bool {
+        *self.password.open_prf.get_or_init(|| {
+            let budget = self.file.budget;
+            if budget.spend(self.class.constants.len()).is_none() {
+                return true;
+            }
+            if self
+                .class
+                .handles()
+                .any(|(owner, name, _)| self.sets_password_prf(owner, name))
+            {
+                return true;
+            }
+            if !self
+                .class
+                .called()
+                .any(|(owner, name)| self.sets_password_prf(owner, name))
+            {
+                return false;
+            }
+            for method in &self.class.methods {
+                let Some(code) = &method.code else { continue };
+                let Some(flow) = follow(self.class, code, method.is_static(), method.kind, budget)
+                else {
+                    return true;
+                };
+                if budget.spend(flow.calls.len()).is_none()
+                    || flow.calls.values().any(|call| {
+                        self.sets_password_prf(call.owner, call.name)
+                            && self.password_receiver(method, &flow, call).is_none()
+                    })
+                {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
     /// `None` when it is too much work.
     fn method(
         &self,
@@ -2385,6 +2568,8 @@ impl<'a, 'b> Reading<'a, 'b> {
         let method = method;
         let parameters = parameters_of(flow);
         let mut password_specs = BTreeMap::new();
+        let mut prf_receivers = BTreeSet::new();
+        let mut open_prf = false;
         for call in flow.calls.values() {
             budget.spend(1)?;
             if call.name == "<init>" && pbe_spec(call.owner) {
@@ -2397,6 +2582,13 @@ impl<'a, 'b> Reading<'a, 'b> {
                         .entry(*object)
                         .and_modify(|rounds| *rounds = None)
                         .or_insert(rounds);
+                }
+            }
+            if self.sets_password_prf(call.owner, call.name) {
+                if let Some(receiver) = self.password_receiver(of, flow, call) {
+                    prf_receivers.insert(receiver);
+                } else {
+                    open_prf = true;
                 }
             }
         }
@@ -2433,26 +2625,85 @@ impl<'a, 'b> Reading<'a, 'b> {
             self.field_queries(into, flow, call)?;
             let called = known.unwrap_or(call.name);
             if owner == SECRET_FACTORY && called == "generateSecret" {
-                if let [Value::One(Source::Made(factory)), spec] = call.arguments.as_slice() {
-                    let from = flow
-                        .calls
-                        .get(factory)
-                        .filter(|call| call.owner == SECRET_FACTORY && call.name == "getInstance");
-                    if let Some(Value::One(Source::Text(name))) =
-                        from.and_then(|call| call.arguments.first())
+                if let [factory, spec] = call.arguments.as_slice() {
+                    let rounds = match spec {
+                        Value::One(Source::Made(object)) => password_specs.get(object),
+                        _ => None,
+                    };
+                    let algorithm = self.factory_algorithm(flow, factory, true, 5).or_else(|| {
+                        matches!(
+                            password::encoder(self.class.name),
+                            Some(password::Encoder::Pbkdf2)
+                        )
+                        .then(|| named("PBKDF2"))
+                        .flatten()
+                    });
+                    if let Some(algorithm) = algorithm {
+                        let place = self.seen("SecretKeyFactory.generateSecret", line(*at));
+                        password_use(into, algorithm, place, rounds.copied().flatten());
+                    } else if !password_specs.is_empty()
+                        || matches!(spec, Value::One(Source::Field(_, _, kind)) if kind.strip_prefix('L').and_then(|kind| kind.strip_suffix(';')).is_some_and(pbe_spec))
                     {
-                        if let Some(algorithm) = password_derivation(name) {
-                            let rounds = match spec {
-                                Value::One(Source::Made(object)) => {
-                                    password_specs.get(object).copied().flatten()
-                                }
-                                _ => None,
-                            };
-                            let place = self.seen("SecretKeyFactory.generateSecret", line(*at));
-                            password_use(into, algorithm, place, rounds);
-                        }
+                        into.missed(
+                            self.file.path,
+                            "uses a PBE key specification with a factory chosen when it runs",
+                        );
                     }
                 }
+            }
+            if let Some(encoder) =
+                password::encoder(&owner).filter(|encoder| encoder.configures(called))
+            {
+                let descriptors = types(call.kind)?.0;
+                let offset = call.arguments.len().checked_sub(descriptors.len())?;
+                let argument = |index: usize| {
+                    let mut value = password::Argument::default();
+                    if let Some(before) = descriptors.get(index) {
+                        let kind = before
+                            .strip_prefix('L')
+                            .and_then(|kind| kind.strip_suffix(';'));
+                        value = password::Argument::typed(kind.unwrap_or_default(), "");
+                        value.integer = *before == "I";
+                    }
+                    match call
+                        .arguments
+                        .get(index + offset)
+                        .filter(|_| index < descriptors.len())
+                    {
+                        Some(Value::One(Source::Number(number))) => value.number = Some(*number),
+                        Some(Value::One(Source::Field(owner, field, _))) => {
+                            value.digest = password::Argument::typed(owner, field).digest;
+                        }
+                        _ => {}
+                    }
+                    value
+                };
+                let place = self.seen(&libraries::symbol(&owner, called), line(*at));
+                if called == "<init>" && !encoder.constructor(&descriptors) {
+                    encoder.unrecognized(into, place);
+                    continue;
+                }
+                let mutable_prf = encoder == password::Encoder::Pbkdf2
+                    && (open_prf
+                        || self.class_changes_password_prf()
+                        || if called == "<init>" {
+                            call.arguments.first().is_some_and(|value| match value {
+                                Value::One(Source::Parameter(0)) => true,
+                                Value::One(receiver) => prf_receivers.contains(receiver),
+                                _ => false,
+                            })
+                        } else {
+                            prf_receivers.contains(&Source::Made(*at))
+                        });
+                encoder.reads(
+                    into,
+                    called,
+                    descriptors.len(),
+                    argument,
+                    mutable_prf,
+                    place,
+                );
+                continue;
             }
             if called == "getInstance" && gives_factory(call.kind) {
                 let class = into.java.program.number(&owner);
@@ -2463,7 +2714,29 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
-            if let Some(algorithm) = libraries::lightweight(&owner, called, call.kind) {
+            let lightweight = libraries::lightweight(&owner, called, call.kind);
+            if let Some(generator) = password::bouncy(&owner).filter(|one| {
+                one.parameters(called)
+                    && (!matches!(one, password::Bouncy::Scrypt) || lightweight.is_some())
+            }) {
+                budget.spend(1 + call.kind.len() / 4)?;
+                let count = types(call.kind)?.0.len();
+                let offset = call.arguments.len().checked_sub(count)?;
+                let mut place = self.seen(&libraries::symbol(&owner, called), line(*at));
+                if lightweight.is_some() && libraries::is_same(self.class.name, &owner) {
+                    place.evidence = Evidence::Linked;
+                }
+                generator.reads(
+                    into,
+                    called,
+                    count,
+                    |index| match call.arguments.get(index + offset) {
+                        Some(Value::One(Source::Number(number))) => Some(*number),
+                        _ => None,
+                    },
+                    place,
+                );
+            } else if let Some(algorithm) = lightweight {
                 let symbol = libraries::symbol(&owner, called);
                 let mut place = self.seen(&symbol, line(*at));
                 if libraries::is_same(self.class.name, &owner) {
@@ -3365,7 +3638,10 @@ impl<'a, 'b> Reading<'a, 'b> {
     fn hands_on(&self, into: &mut Cryptography) {
         for above in &self.class.above {
             let above = self.original(above);
-            if libraries::has_methods(&above) && !libraries::is_same(self.class.name, &above) {
+            if libraries::has_methods(&above)
+                && !libraries::is_same(self.class.name, &above)
+                && password::encoder(&above).is_none()
+            {
                 self.not_told(into, &libraries::symbol(&above, "<init>"));
             }
         }
@@ -3384,7 +3660,10 @@ impl<'a, 'b> Reading<'a, 'b> {
                 self.runs(into, None);
             }
             let lightweight = libraries::lightweight(&owner, name, kind);
-            if lightweight.is_none()
+            let password_reference = self.sets_password_prf(&owner, name)
+                || password::bouncy(&owner).is_some_and(|generator| generator.parameters(name));
+            if !password_reference
+                && lightweight.is_none()
                 && (libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner))
             {
                 continue;
@@ -3405,6 +3684,12 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
                 into.found(algorithm, None, place.clone());
+            }
+            if password_reference
+                || name != "<init>"
+                    && password::encoder(&owner).is_some_and(|encoder| encoder.configures(name))
+            {
+                self.not_told(into, &place.symbol);
             }
             self.leaves(into, &owner, name);
             if asks(&owner, name, kind, texts_of(kind).len()).is_some() {
@@ -3572,7 +3857,9 @@ fn chosen(into: &mut Cryptography, path: &str) {
 /// The classes of some libraries are algorithms by themselves.
 fn by_class(name: &str) -> Option<(Algorithm, Option<&'static str>)> {
     let last = name.rsplit('/').next().unwrap_or(name);
-    if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
+    if password::argon2_builder().strip_suffix("$Builder") == Some(name) {
+        named("Argon2").map(|algorithm| (algorithm, None))
+    } else if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
         bouncy_castle(last)
     } else if name.starts_with("com/google/crypto/tink/") {
         tink(last)

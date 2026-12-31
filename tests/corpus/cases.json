@@ -1,5 +1,49 @@
 {
   "planted": {
+    "framework-password-ruby": [
+      {"name": "Argon2", "kind": "password"},
+      {"name": "scrypt", "kind": "password"}
+    ],
+    "framework-password-noble": [
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-tomcat": [
+      {"name": "PBKDF2-SHA-256", "kind": "password", "evidence": "config"}
+    ],
+    "framework-password-dotnet": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "bcrypt", "kind": "password"}
+    ],
+    "framework-password-bouncy": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-spring-class": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "PBKDF2-SHA-1", "kind": "password"},
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-java": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "PBKDF2-SHA-1", "kind": "password"},
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "PBKDF2-SHA-512", "kind": "password"},
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-512", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-kotlin": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "fsharp": [{"name": "SHA-256", "kind": "digest", "evidence": "source"}],
     "solidity": [
       {"name": "Keccak-256", "kind": "digest", "evidence": "source"},
@@ -4173,6 +4217,75 @@
       "artifact": "stretch-csharp-clean-source.zip",
       "stack": "C#",
       "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-ruby.zip",
+      "stack": "Ruby",
+      "shape": "Argon2 gem options and calibrated or explicit scrypt work",
+      "planted": ["framework-password-ruby"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "framework-password-noble.zip",
+      "stack": "Node.js",
+      "shape": "Noble PBKDF2, scrypt and Argon2 calls with work options",
+      "planted": ["framework-password-noble"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "framework-password-tomcat.zip",
+      "stack": "Java settings",
+      "shape": "Tomcat credentials configuration with a PBKDF2 algorithm and iterations",
+      "planted": ["framework-password-tomcat"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "framework-password-dotnet.zip",
+      "stack": "Framework password hashing in .NET",
+      "shape": "Identity options and BCrypt.Net work factors in C#",
+      "planted": ["framework-password-dotnet"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-bouncy.zip",
+      "stack": "Bouncy Castle password hashing",
+      "shape": "JVM password generators and Argon2 builder methods in source",
+      "planted": ["framework-password-bouncy"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-java.zip",
+      "stack": "Spring password encoders",
+      "shape": "Spring password encoders and a SecretKeyFactory field",
+      "planted": ["framework-password-java"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-kotlin.zip",
+      "stack": "Spring password encoders",
+      "shape": "Spring password encoders invoked from Kotlin",
+      "planted": ["framework-password-kotlin"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-spring-class.zip",
+      "stack": "Spring password encoders",
+      "shape": "Published Spring Security 6.4.2 factory class invoking named presets",
+      "planted": ["framework-password-spring-class"],
+      "coverage": "partial",
+      "unread": ["uses org.springframework.security.crypto, whose code is not here to be read"]
+    },
+    {
+      "artifact": "framework-password-java-clean.zip",
+      "stack": "Java",
+      "shape": "Locally declared lookalikes of password hashing types",
       "planted": [],
       "coverage": "covered",
       "source": true

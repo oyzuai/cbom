@@ -419,6 +419,63 @@ outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
 
+Spring password encoder constructors report the numbers at the call. The
+version-named PBKDF2, scrypt and Argon2 presets report documented defaults.
+The bcrypt constructor without a strength uses the documented library cost.
+In the three-argument PBKDF2 constructor, the iteration count follows the
+secret. In the four-argument forms, it follows the salt length. The two-argument
+constructor uses the library's iteration default. A hash-width argument sets
+the output size. The reader reports the hash when it can resolve the encoder's
+effective configuration. Superclass constructor calls leave the hash open.
+Unknown constructor forms, preset forms and encoder
+members are reported as unread. Constructor references and inherited encoders
+identify the algorithm without supplying work parameters. Unresolved inheritance
+and configuration references leave an unread reason. A project
+field or a constructor parameter whose value is open gives work parameters
+chosen when the program runs.
+
+Bouncy Castle reports work at `PKCS5S2ParametersGenerator.init`,
+`SCrypt.generate`, and the Argon2 builder methods for iterations, memory and
+parallelism. A builder setting has its own occurrence, including in a fluent
+chain. Memory given as a power of two is expressed in KiB. The reader leaves
+unsupported builder operations and call shapes unread and does not infer a
+builder's effective configuration across methods.
+
+`SecretKeyFactory.generateSecret` reads the iteration argument of a local
+`PBEKeySpec`. The factory can be created there, passed through a local alias,
+held in a final field with a known assignment, or recreated with `getAlgorithm()`
+on that factory. An unknown factory for a known key specification leaves an
+unread reason. The reader follows neither arbitrary factory-returning methods
+nor mutable field contents at runtime.
+
+C# source and IL report the number assigned to Identity's `IterationCount`
+and the work factor passed to BCrypt.Net's `HashPassword`. The Identity
+setting is separate evidence from the hasher call. The hasher's compatibility
+mode and configurable options determine which settings are used. The IL
+reader reports work parameters from supported derivation calls. Unresolved
+method references and implementations leave an unread reason.
+In C# source, Identity configuration through a service collection can use
+explicit imports or the imports supplied by the Web SDK project and its
+directory configuration. The reader follows inline configuration callbacks.
+Unresolved callbacks, configuration bindings, and project imports leave unread
+reasons where the reader needs them to interpret a call.
+
+The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
+resolved `@noble/hashes` calls, including renamed imports and their async
+forms. It reads the PBKDF2 digest when the hash argument resolves to a known
+hash from that package. Unresolved options leave affected values open. Option
+shapes with unconfirmed required keys leave work parameters unread. Literal
+powers of two are read within the safe integer range.
+Left shifts follow JavaScript number semantics. Unsupported argument forms and
+references whose calls cannot be followed give an unread reason.
+
+Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
+option as a base-two exponent. The reader converts that exponent to KiB.
+It reads literal options and reports library defaults where they apply.
+Options it cannot resolve leave work values open.
+The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
+containing those three numbers. Its configured costs are chosen at runtime.
+
 #### Newer Java and Kotlin algorithms
 
 ![JCA names and resolved library members both reach the common algorithm table. Unknown parameter choices make the file partial.](java-newer-algorithms.svg)

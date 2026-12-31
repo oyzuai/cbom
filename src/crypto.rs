@@ -1456,6 +1456,7 @@ impl Cryptography {
             },
             CallParameters::Work(Box::default()),
         )
+        .0
     }
 
     /// TLS in a place that shows how it checks certificates.
@@ -1482,6 +1483,7 @@ impl Cryptography {
             },
             CallParameters::Work(Box::default()),
         )
+        .0
     }
 
     /// The same for one that only the code of these protocols uses.
@@ -1520,27 +1522,46 @@ impl Cryptography {
     }
 
     /// The work of a call that was already told without it.
-    fn give_work(&mut self, algorithm: Algorithm, place: Occurrence, work: WorkParameters) {
+    fn give_work(
+        &mut self,
+        base: Algorithm,
+        algorithm: Algorithm,
+        place: Occurrence,
+        work: WorkParameters,
+    ) {
         let mut told = place.clone();
         told.evidence = self.evidence(&told);
-        told.symbol = shown(&told.symbol);
-        told.caller = told.caller.as_deref().map(shown);
-        let mut previous = PlaceFacts::default();
-        if let Some(finding) = self.findings.get_mut(&algorithm.without_use()) {
-            let key = (told, CallParameters::Work(Box::default()));
-            if let Some(facts) = finding.places.all.remove(&key) {
-                previous = facts;
-                self.kept = self.kept.saturating_sub(Places::size(&key.0, key.1.work()));
-            }
+        told.limit_text();
+        let key = (told, CallParameters::Work(Box::default()));
+        let base = base.without_use();
+        let previous = self
+            .findings
+            .get_mut(&base)
+            .and_then(|finding| finding.places.all.remove(&key));
+        let size = Places::size(&key.0, key.1.work());
+        if previous.is_some() {
+            self.kept = self.kept.saturating_sub(size);
         }
-        self.add_place(
+        let (_, retained) = self.add_place(
             algorithm,
             None,
             place,
             &BTreeSet::new(),
-            previous,
+            previous.unwrap_or_default(),
             CallParameters::Work(work),
         );
+        if let Some(facts) = previous {
+            let finding = self.findings.get_mut(&base).expect("the original finding");
+            if !retained {
+                finding.places.all.insert(key, facts);
+                self.kept += size;
+            } else if base != algorithm.without_use()
+                && finding.places.all.is_empty()
+                && finding.aot_places.all.is_empty()
+            {
+                self.findings.remove(&base);
+            }
+        }
     }
 
     fn evidence(&self, place: &Occurrence) -> Evidence {
@@ -1570,6 +1591,7 @@ impl Cryptography {
             },
             CallParameters::Work(work),
         )
+        .0
     }
 
     fn add_place(
@@ -1580,7 +1602,7 @@ impl Cryptography {
         protocols: &BTreeSet<&'static str>,
         facts: PlaceFacts,
         work: CallParameters,
-    ) -> &mut Finding {
+    ) -> (&mut Finding, bool) {
         let signature_context = algorithm.in_signature;
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
@@ -1611,13 +1633,17 @@ impl Cryptography {
             )
         }));
         let path = place.location.clone();
-        if !finding
-            .places
-            .add_with_work(place, work, facts, &mut self.kept, Some(&mut self.dotnet))
-        {
+        let retained = finding.places.add_with_work(
+            place,
+            work,
+            facts,
+            &mut self.kept,
+            Some(&mut self.dotnet),
+        );
+        if !retained {
             self.missed(&path, MORE_PLACES);
         }
-        self.findings.entry(algorithm).or_default()
+        (self.findings.entry(algorithm).or_default(), retained)
     }
 
     /// Whether there is still room for a text this long.

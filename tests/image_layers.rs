@@ -435,6 +435,50 @@ fn libraries_are_the_same_from_layers_and_from_kept_ones() {
     assert_eq!(without_reuse(&first.stdout), without_reuse(&second.stdout));
 }
 
+#[test]
+fn password_presets_survive_layer_absorption_and_replay() {
+    let sample = include_bytes!("corpus/built/framework-password-spring-class.zip");
+    let end = vec![0; 1024];
+    let mut image = Vec::new();
+    for at in 0..2 {
+        let layer = [
+            made::entry("app/encoders.zip", b'0', sample),
+            made::entry(&format!("app/layer-{at}.txt"), b'0', b""),
+            end.clone(),
+        ]
+        .concat();
+        image.extend(made::entry(
+            &format!("blobs/sha256/{at:064x}"),
+            b'0',
+            &layer,
+        ));
+    }
+    image.extend(end);
+    let scratch = Scratch::new();
+    let path = scratch.0.join("image.tar");
+    fs::write(&path, image).unwrap();
+    let mut serial = Cryptography::new([]);
+    let expected = walk::artifact(&path, "image.tar", &mut [&mut serial], Limits::default());
+    assert!(expected["findings"]["cryptography"]
+        .to_string()
+        .contains("310000"));
+    assert_eq!(
+        expected,
+        walk::artifact_layers(
+            &path,
+            "image.tar",
+            &mut Cryptography::new([]),
+            Limits::default()
+        )
+    );
+
+    let folder = scratch.0.join("kept");
+    let first = scan(&path, Some(&folder));
+    let second = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("reused 2 image layers"));
+    assert_eq!(without_reuse(&first.stdout), without_reuse(&second.stdout));
+}
+
 fn write_rules_image(path: &Path, files: &[(&str, &[u8])]) {
     use sha2::{Digest, Sha256};
 

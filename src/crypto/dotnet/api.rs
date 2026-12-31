@@ -11,6 +11,75 @@ use std::{
 /// Made by `tests/corpus/src/dotnet/api`.
 const TABLE: &str = include_str!("api.txt");
 
+// The password-specific members of external framework APIs used in source.
+const PASSWORDS: &str = "\
+BCrypt.Net.BCrypt
+ HashPassword(string)string
+ HashPassword(string,int)string
+ HashPassword(string,string)string
+ EnhancedHashPassword(string)string
+ EnhancedHashPassword(string,int)string
+ EnhancedHashPassword(string,int,BCrypt.Net.HashType)string
+ EnhancedHashPassword(string,BCrypt.Net.HashType,int)string
+ HashString(string)string
+ HashString(string,int)string
+ ValidateAndReplacePassword(?,?,?)string
+ EnhancedVerify(string,string)bool
+ Verify(string,string)bool
+BCrypt.Net.HashType
+ None=-1
+ SHA256=0
+ SHA384=1
+ SHA512=2
+BCryptNet.BCrypt
+ HashPassword(string)string
+ HashPassword(string,int)string
+ HashPassword(string,string)string
+ EnhancedHashPassword(string)string
+ EnhancedHashPassword(string,int)string
+ HashString(string)string
+ HashString(string,int)string
+ ValidateAndReplacePassword(?,?,?)string
+ EnhancedVerify(string,string)bool
+ Verify(string,string)bool
+System.Type
+ GetType()System.Type
+ GetType(string)System.Type
+ GetType(string,bool)System.Type
+ GetType(string,bool,bool)System.Type
+ GetType(string,?,?)System.Type
+ GetType(string,?,?,bool)System.Type
+ GetType(string,?,?,bool,bool)System.Type
+ get_Assembly()System.Reflection.Assembly
+System.Reflection.Assembly
+ GetAssembly(System.Type)System.Reflection.Assembly
+ GetType()System.Type
+ GetType(string)System.Type
+ GetType(string,bool)System.Type
+ GetType(string,bool,bool)System.Type
+ GetExecutingAssembly()System.Reflection.Assembly
+ GetCallingAssembly()System.Reflection.Assembly
+ GetEntryAssembly()System.Reflection.Assembly
+ Load(string)System.Reflection.Assembly
+ Load(?)System.Reflection.Assembly
+ LoadFrom(string)System.Reflection.Assembly
+ LoadFile(string)System.Reflection.Assembly
+Microsoft.AspNetCore.Builder.WebApplication
+ CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
+ CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder
+Microsoft.AspNetCore.Builder.WebApplicationBuilder
+ get_Services()Microsoft.Extensions.DependencyInjection.IServiceCollection
+Microsoft.Extensions.DependencyInjection.IServiceCollection
+Microsoft.AspNetCore.Identity.PasswordHasherOptions
+ .ctor()
+ get_IterationCount()int
+ set_IterationCount(int)
+Microsoft.AspNetCore.Identity.PasswordHasher`1
+ .ctor()
+ .ctor(?)
+ HashPassword(?,string)string
+ VerifyHashedPassword(?,string,string)?";
+
 pub(super) struct Type {
     /// With the namespace, and the type around it.
     pub path: Box<str>,
@@ -88,13 +157,21 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
         telling: TELLING.iter().copied().collect(),
     };
     let mut bases = Vec::new();
-    for line in TABLE.lines().filter(|line| !line.starts_with('#')) {
+    for line in TABLE
+        .lines()
+        .chain(PASSWORDS.lines())
+        .filter(|line| !line.starts_with('#'))
+    {
         let Some(member) = line.strip_prefix(' ') else {
             let (path, base) = line.split_once(' ').unwrap_or((line, ""));
             let (_, name) = path.rsplit_once(['.', '~']).unwrap_or(("", path));
             bases.push(base);
             api.by_path.insert(whole(path), api.types.len());
-            api.telling.insert(name);
+            // Source says `PasswordHasher<User>` for "PasswordHasher`1".
+            let written = name.split('`').next().unwrap_or(name);
+            if !matches!(path, "System.Type" | "System.Reflection.Assembly") {
+                api.telling.insert(written);
+            }
             api.types.push(Type {
                 path: whole(path),
                 space: space(path, &api.by_path),

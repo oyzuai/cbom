@@ -516,6 +516,22 @@ impl Reader<'_, '_> {
         }
     }
 
+    pub(super) fn set_iterations(
+        &mut self,
+        algorithm: Algorithm,
+        symbol: &str,
+        line: u32,
+        iterations: WorkValue,
+    ) {
+        let place = self.place(symbol, line, Evidence::Config);
+        self.into.found_with_work(
+            algorithm,
+            None,
+            place,
+            Box::new([("iterations", iterations)]),
+        );
+    }
+
     pub(super) fn tls(&mut self, symbol: &str, line: u32) -> &mut Finding {
         self.found(tls(), None, symbol, line, Evidence::Config)
     }

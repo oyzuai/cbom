@@ -1808,16 +1808,22 @@ impl<'a> Program<'a> {
             return Values::one(Value::Function(NONE));
         }
         if end - start == 3
-            && self.text(start + 1) == b"<<"
+            && matches!(self.text(start + 1), b"<<" | b"**")
             && !self.text(start).ends_with(b"n")
             && !self.text(start + 2).ends_with(b"n")
         {
-            let number = self.number(start).zip(self.number(start + 2));
-            if let Some((left, right)) = number {
-                if left.unsigned_abs() <= (1 << 53) && right.unsigned_abs() <= (1 << 53) {
-                    let shifted = (left as i32).wrapping_shl(right as u32);
-                    return Values::one(Value::Number(i64::from(shifted)));
+            let numbers = self.number(start).zip(self.number(start + 2));
+            let result = match (self.text(start + 1), numbers) {
+                (b"**", Some((2, exponent @ 0..=52))) => Some(1_i64 << exponent),
+                (b"<<", Some((left, right)))
+                    if left.unsigned_abs() <= (1 << 53) && right.unsigned_abs() <= (1 << 53) =>
+                {
+                    Some(i64::from((left as i32).wrapping_shl(right as u32)))
                 }
+                _ => None,
+            };
+            if let Some(number) = result {
+                return Values::one(Value::Number(number));
             }
         }
         let (mut comma, mut choice, mut either, mut both) = (None, None, None, None);

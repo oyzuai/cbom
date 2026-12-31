@@ -553,9 +553,25 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                 }
             }
         }
-        if tag != 1 {
+        let index = if tag == 1 {
+            index
+        } else if tag == 4 && index > 0 && index <= rows[0x1b] {
+            let of = signature(start(0x1b) + (index - 1) * widths[0x1b]);
+            let Some((_, of)) = of.and_then(|of| compressed(of.strip_prefix(&[0x15, 0x12])?))
+            else {
+                continue;
+            };
+            if of & 3 != 1 || of >> 2 == 0 || of >> 2 > rows[0x01] {
+                continue;
+            }
+            let owner = start(0x01) + ((of >> 2) - 1) * widths[0x01] + scope;
+            if !identity_type(text(owner + string)?, text(owner)?, b"PasswordHasher`1") {
+                continue;
+            }
+            of >> 2
+        } else {
             continue;
-        }
+        };
         if index == 0 || index > rows[0x01] {
             return None;
         }
@@ -999,6 +1015,8 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let mut library_gaps = libraries::Gaps::default();
     // The calls that stretch a password, and what each was told as.
     let mut derived = Vec::new();
+    let mut key_derivations = Vec::new();
+    let pbkdf2 = named("PBKDF2").expect("known password derivation");
     for (index, method) in assembly.methods.iter().enumerate() {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
@@ -1027,6 +1045,7 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
             cipher: None,
             derived: None,
         };
+        let mut reads_derivation = false;
         if evidence == Evidence::OwnCall {
             for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
                 reader.unchecked(&found);
@@ -1055,6 +1074,31 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
                     reader.cipher = Some(*cipher);
                 }
                 match assembly.members.get(&token) {
+                    Some(member) if key_derivation(member) => {
+                        if method.code[offset] == 0x28 {
+                            let mut place = reader.place.clone();
+                            place.symbol = "KeyDerivation.Pbkdf2".to_owned();
+                            reader.into.found(pbkdf2, None, place);
+                            let at = (index, offset);
+                            file.budget.spend(std::mem::size_of_val(&at)).ok_or(SPENT)?;
+                            key_derivations.push(at);
+                            reads_derivation = true;
+                        } else {
+                            reader.unsure(member, "is not followed as a direct call");
+                        }
+                    }
+                    Some(member)
+                        if bcrypt_type(&member.namespace, &member.kind)
+                            && method.code[offset] != 0x28 =>
+                    {
+                        reader.unsure(member, "is not followed as a direct call");
+                    }
+                    Some(member)
+                        if identity_password(member)
+                            && !matches!(method.code[offset], 0x28 | 0x6f | 0x73) =>
+                    {
+                        reader.unsure(member, "is not followed as a direct call");
+                    }
                     Some(member) => {
                         file.budget
                             .spend(member.namespace.len() + member.kind.len() + member.name.len())
@@ -1090,8 +1134,14 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
                         }
                         let argument_text = argument_text.filter(|_| !lookup);
                         reader.member(member, number, bits, text.as_deref(), argument_text, None);
-                        if let Some(found) = reader.derived.take() {
-                            derived.push(((index, offset), member, found));
+                        if let Some(algorithm) = reader.derived.take() {
+                            reads_derivation |= member.namespace == CRYPTOGRAPHY
+                                && matches!(method.code[offset], 0x28 | 0x6f | 0x73);
+                            let work = ((index, offset), token, algorithm);
+                            file.budget
+                                .spend(std::mem::size_of_val(&work))
+                                .ok_or(SPENT)?;
+                            derived.push(work);
                         }
                     }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
@@ -1168,43 +1218,110 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
             };
         }
         reader.into.sidecars.site = None;
+        if !reads_derivation && identity_password_method(&assembly, method) {
+            reader.into.missed(
+                file.path,
+                "has an Identity password implementation without a derivation the reader can follow",
+            );
+        }
+    }
+    // Last, so that all of the above is told when this is too much.
+    let openings = addresses::openings(&assembly, file.budget);
+    if key_derivations.iter().any(|at| {
+        !matches!(
+            openings
+                .as_ref()
+                .and_then(|openings| openings.password.get(at))
+                .and_then(|work| work.prf),
+            Some(0..=2)
+        )
+    }) {
+        let library = libraries::catalog("Microsoft.AspNetCore.Cryptography.KeyDerivation")
+            .expect("known password derivation library");
+        library_gaps.add(library, || {
+            "uses Microsoft.AspNetCore.Cryptography.KeyDerivation.KeyDerivation.Pbkdf2, whose algorithm depends on its arguments or settings".to_owned()
+        });
     }
     library_gaps.report(into, file.path);
-    // Last, so that all of the above is told when this is too much.
-    let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    let openings = openings.ok_or(SPENT)?;
+    let mut caller = (usize::MAX, String::new());
+    let mut place = |index: usize, symbol: String, source| {
+        if index != caller.0 {
+            caller = (index, assembly.methods[index].caller());
+        }
+        Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol,
+            caller: Some(caller.1.clone()),
+            source,
+        }
+    };
     if openings.protocol_arguments_unread {
         into.missed(file.path, TLS_PROTOCOL_CALL);
     }
     for (method, token, value) in openings.protocols {
         let member = &assembly.members[&token];
-        let place = Occurrence {
-            evidence,
-            location: file.path.to_owned(),
-            line: None,
-            symbol: format!("{}.{}", member.kind, member.name),
-            caller: Some(assembly.methods[method].caller()),
-            source: None,
-        };
-        tls_protocols(into, place, value);
+        let symbol = format!("{}.{}", member.kind, member.name);
+        tls_protocols(into, place(method, symbol, None), value);
     }
     for (method, token, digest) in openings.signature_hashes {
         let member = &assembly.members[&token];
-        let place = Occurrence {
-            evidence,
-            location: file.path.to_owned(),
-            line: None,
-            symbol: format!("{}.{}", member.kind, member.name),
-            caller: Some(assembly.methods[method].caller()),
-            source: None,
-        };
-        signature_hash(into, place, digest, member);
+        let symbol = format!("{}.{}", member.kind, member.name);
+        signature_hash(into, place(method, symbol, None), digest, member);
     }
-    for (at, member, (algorithm, place)) in derived {
-        let iterations = openings.iterations.get(&at).copied();
-        if let Some(work) = password_work(member, iterations, assembly.made_for) {
-            into.give_work(algorithm, place, Box::new([("iterations", work)]));
+    for (method, offset) in key_derivations {
+        let work = openings.password.get(&(method, offset));
+        let digest = match work.and_then(|work| work.prf) {
+            Some(0) => Some("SHA-1"),
+            Some(1) => Some("SHA-256"),
+            Some(2) => Some("SHA-512"),
+            _ => None,
+        };
+        let iterations = work
+            .and_then(|work| work.iterations)
+            .filter(|&count| count > 0)
+            .map(i64::from);
+        let token = assembly.methods[method].token;
+        let source = lines.at(token, offset, file.budget);
+        into.sidecars.site = sidecar.map(|id| (id, token, offset));
+        into.give_work(
+            pbkdf2,
+            pbkdf2.with(digest),
+            place(method, "KeyDerivation.Pbkdf2".to_owned(), source),
+            Box::new([("iterations", WorkValue::number(iterations))]),
+        );
+    }
+    for (at, token, algorithm) in derived {
+        let member = &assembly.members[&token];
+        let iterations = openings
+            .password
+            .get(&at)
+            .and_then(|work| work.iterations)
+            .map(i64::from);
+        if let Some((key, mut work)) = password_work(member, iterations, assembly.made_for) {
+            if bcrypt_password(member)
+                && matches!(work, WorkValue::Default)
+                && !assembly.shapes.get(&token).is_some_and(|shape| {
+                    !shape.has_object && shape.arguments == [0x0e] && shape.returns_first == 0x0e
+                })
+            {
+                work = WorkValue::AtRuntime;
+            }
+            let symbol = format!("{}.{}", member.kind, member.name);
+            let token = assembly.methods[at.0].token;
+            let source = lines.at(token, at.1, file.budget);
+            into.sidecars.site = sidecar.map(|id| (id, token, at.1));
+            into.give_work(
+                algorithm,
+                algorithm,
+                place(at.0, symbol, source),
+                Box::new([(key, work)]),
+            );
         }
     }
+    into.sidecars.site = None;
     if openings.is_handed {
         into.missed(file.path, HANDED);
     }
@@ -1345,6 +1462,73 @@ const NEUTRAL: &[&str] = &[
     "ToBase64Transform",
 ];
 
+fn identity_type(space: &str, kind: &str, wanted: &[u8]) -> bool {
+    static IDENTITY: [u8; 29] = crate::turned(b"Microsoft.AspNetCore.Identity");
+    space.as_bytes() == crate::mark(&IDENTITY) && kind.as_bytes() == wanted
+}
+
+fn bcrypt_type(space: &str, kind: &str) -> bool {
+    static BCRYPT: [u8; 10] = crate::turned(b"BCrypt.Net");
+    static BCRYPT_NET: [u8; 9] = crate::turned(b"BCryptNet");
+    kind == "BCrypt"
+        && (space.as_bytes() == crate::mark(&BCRYPT)
+            || space.as_bytes() == crate::mark(&BCRYPT_NET))
+}
+
+fn bcrypt_password(member: &Member) -> bool {
+    bcrypt_type(&member.namespace, &member.kind)
+        && matches!(
+            member.name.as_str(),
+            "HashPassword" | "EnhancedHashPassword" | "HashString"
+        )
+}
+
+fn identity_password_method(assembly: &Assembly<'_>, method: &Method<'_>) -> bool {
+    assembly
+        .identity
+        .is_some_and(|(name, _)| name == "Microsoft.Extensions.Identity.Core")
+        && method.kind.symbol == "Microsoft.AspNetCore.Identity.PasswordHasher`1"
+        && matches!(method.name.as_str(), "HashPasswordV2" | "HashPasswordV3")
+        && assembly
+            .shapes
+            .get(&method.token)
+            .is_some_and(|shape| shape.arguments.len() == 2)
+}
+
+fn key_derivation(member: &Member) -> bool {
+    member.namespace == "Microsoft.AspNetCore.Cryptography.KeyDerivation"
+        && member.kind == "KeyDerivation"
+        && member.name == "Pbkdf2"
+}
+
+fn identity_password(member: &Member) -> bool {
+    let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
+    identity_hasher(space, kind, method)
+        || identity_type(space, kind, b"PasswordHasherOptions") && method == "set_IterationCount"
+}
+
+fn identity_hasher(space: &str, kind: &str, method: &str) -> bool {
+    identity_type(space, kind, b"PasswordHasher`1")
+        && matches!(method, ".ctor" | "HashPassword" | "VerifyHashedPassword")
+}
+
+fn framework_password(member: &Member) -> Option<Algorithm> {
+    let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
+    if bcrypt_type(space, kind)
+        && (bcrypt_password(member)
+            || matches!(
+                method,
+                "Verify" | "EnhancedVerify" | "ValidateAndReplacePassword"
+            ))
+    {
+        named("bcrypt")
+    } else if identity_password(member) {
+        named("PBKDF2")
+    } else {
+        None
+    }
+}
+
 /// The algorithm of a type of .NET that can be made by its name alone.
 fn by_type(kind: &str) -> Option<Algorithm> {
     let at = api::API.by_path.get(&*format!("{CRYPTOGRAPHY}.{kind}"))?;
@@ -1354,18 +1538,36 @@ fn by_type(kind: &str) -> Option<Algorithm> {
 }
 
 fn is_password_call(member: &Member) -> bool {
-    member.namespace == CRYPTOGRAPHY
-        && member.kind == "Rfc2898DeriveBytes"
-        && matches!(member.name.as_str(), ".ctor" | "Pbkdf2")
+    bcrypt_password(member)
+        || identity_password(member)
+        || member.namespace == CRYPTOGRAPHY
+            && member.kind == "Rfc2898DeriveBytes"
+            && matches!(member.name.as_str(), ".ctor" | "Pbkdf2")
 }
 
 fn password_work(
     member: &Member,
     iterations: Option<i64>,
     target: Option<Version>,
-) -> Option<WorkValue> {
+) -> Option<(&'static str, WorkValue)> {
     if !is_password_call(member) {
         return None;
+    }
+    if bcrypt_password(member) {
+        let work = if member.arguments == Some(1) {
+            WorkValue::Default
+        } else {
+            WorkValue::number(iterations)
+        };
+        return Some(("cost", work));
+    }
+    if framework_password(member).is_some() {
+        let work = if member.name == ".ctor" && member.arguments == Some(0) {
+            WorkValue::Default
+        } else {
+            WorkValue::number(iterations)
+        };
+        return Some(("iterations", work));
     }
     let work = if member.name == ".ctor" && member.arguments == Some(2) {
         match target {
@@ -1378,7 +1580,7 @@ fn password_work(
     } else {
         WorkValue::number(iterations)
     };
-    Some(work)
+    Some(("iterations", work))
 }
 
 /// Reads one method, and remembers what belongs to a later call.
@@ -1393,7 +1595,7 @@ struct Reader<'a> {
     /// The mode is set on a cipher that was made before.
     cipher: Option<Algorithm>,
     /// What the last call was told as, if it stretches a password.
-    derived: Option<(Algorithm, Occurrence)>,
+    derived: Option<Algorithm>,
 }
 
 impl Reader<'_> {
@@ -1447,7 +1649,7 @@ impl Reader<'_> {
         bits: i32,
         text: Option<&str>,
         argument_text: Option<&str>,
-        work: Option<WorkValue>,
+        work: Option<(&'static str, WorkValue)>,
     ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
         let class = libraries::class(namespace, kind);
@@ -1468,7 +1670,17 @@ impl Reader<'_> {
                 for algorithm in algorithms {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");
-                    self.into.found(algorithm, function(name), place);
+                    let work = if bcrypt_password(member) {
+                        self.derived = Some(algorithm);
+                        work.map_or_else(Box::default, |work| {
+                            let parameters: super::WorkParameters = Box::new([work]);
+                            parameters
+                        })
+                    } else {
+                        Box::default()
+                    };
+                    self.into
+                        .found_with_work(algorithm, function(name), place, work);
                 }
             }
             if unresolved {
@@ -1481,6 +1693,7 @@ impl Reader<'_> {
             return;
         }
         let tail = name.strip_prefix("get_").unwrap_or(name);
+        let framework = framework_password(member);
         let known = match (namespace, kind) {
             (_, "NamedCurves") => {
                 self.curve = super::algorithms::curve(tail);
@@ -1595,10 +1808,12 @@ impl Reader<'_> {
             (space, _) if space.starts_with(BOUNCY_CASTLE) => {
                 bouncy_castle(kind).map(|(algorithm, _)| algorithm)
             }
-            _ => None,
+            _ => framework,
         };
         let Some(algorithm) = known else {
-            if namespace == CRYPTOGRAPHY {
+            if bcrypt_type(namespace, kind) {
+                self.unsure(member, "is not told yet");
+            } else if namespace == CRYPTOGRAPHY {
                 if CHOOSES.contains(&(kind, name)) {
                     self.unsure(member, BY_NAME);
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
@@ -1612,13 +1827,18 @@ impl Reader<'_> {
             return;
         };
         let makes = matches!(name, "Create" | ".ctor");
-        let digest = match (kind, name) {
-            ("HashAlgorithmName", _) => None,
-            _ => self.digest.take(),
+        let digest = if kind == "HashAlgorithmName" || framework.is_some() {
+            None
+        } else {
+            self.digest.take()
         };
         let parameter = match algorithm.name {
             // There was no other for a long time.
-            "PBKDF2" if name == ".ctor" && !member.takes_value_type => Some("SHA-1"),
+            "PBKDF2"
+                if namespace == CRYPTOGRAPHY && name == ".ctor" && !member.takes_value_type =>
+            {
+                Some("SHA-1")
+            }
             "HKDF" | "PBKDF2" => digest,
             "ECDSA" | "ECDH" => self.curve.take(),
             "RSA" | "DSA" if makes => number.and_then(size),
@@ -1630,12 +1850,12 @@ impl Reader<'_> {
         let mut place = self.place.clone();
         place.symbol = format!("{kind}.{name}");
         let work = work.map_or_else(Box::default, |work| {
-            let parameters: super::WorkParameters = Box::new([("iterations", work)]);
+            let parameters: super::WorkParameters = Box::new([work]);
             parameters
         });
         let algorithm = algorithm.with(parameter);
         if is_password_call(member) {
-            self.derived = Some((algorithm, place.clone()));
+            self.derived = Some(algorithm);
         }
         let finding = self
             .into
