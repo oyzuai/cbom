@@ -4620,6 +4620,20 @@ fn what_a_tar_says_of_the_next_entry_holds_until_then() {
 }
 
 #[test]
+fn a_tar_unescapes_gnu_attribute_names_once() {
+    let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let header = line("SCHILY.xattr.user.sign%3D%2520%253D", &certificate);
+    let bytes = tar(&[("x", b'x', &header), ("file", b'0', b"")]);
+    let answer = scan("a.tar", &bytes, Limits::default());
+    assert!(
+        answer["findings"]
+            .to_string()
+            .contains("file (attribute user.sign=%20%3D)"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn a_tar_pairs_libarchive_attributes_only_when_the_raw_value_matches() {
     let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
     let encoded = base64(certificate.as_bytes());

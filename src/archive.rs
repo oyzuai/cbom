@@ -357,14 +357,20 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
                     .insert((attribute_key(key), attribute_value(value)));
             } else {
                 // Libarchive can write the same percent-encoded name twice,
-                // first with base64 and then with raw bytes. In a standalone
-                // SCHILY record a percent sign is literal.
+                // first with base64 and then with raw bytes.
                 let schily = key.strip_prefix(b"SCHILY.xattr.");
                 let paired = previous.is_some_and(|(encoded, body)| {
                     schily == Some(encoded) && attribute_value(body).as_deref() == Some(value)
                 });
                 if !paired {
-                    let name = String::from_utf8_lossy(schily.unwrap_or(key)).into_owned();
+                    let name = match schily {
+                        // GNU tar escapes only '=' and '%'. Decode percent
+                        // last so a literal %3D stays a literal %3D.
+                        Some(key) => String::from_utf8_lossy(key)
+                            .replace("%3D", "=")
+                            .replace("%25", "%"),
+                        None => String::from_utf8_lossy(key).into_owned(),
+                    };
                     about.extra.insert((name, Some(value.to_vec())));
                 }
             }
