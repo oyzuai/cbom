@@ -2251,7 +2251,9 @@ the lists under the table say what is known to go wrong.
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities\n\
-         \x20 on the date shown with each policy. AWS Application Load Balancer lists groups per policy.\n\
+         \x20 on the date shown with each policy. Azure Front Door custom domains in Bicep\n\
+         \x20 support the TLS12_2022 and TLS12_2023 cipherSuiteSetType names. Customized\n\
+         \x20 and unlisted sets stay unresolved. AWS Application Load Balancer lists groups per policy.\n\
          \x20 CloudFront lists groups for the service only. API Gateway TLS_1_0 and TLS_1_2 use\n\
          \x20 explicit endpoint types in Terraform and CloudFormation. API Gateway and Azure Application Gateway and\n\
          \x20 Front Door policies lack group lists. Google Cloud profiles are recognized\n\

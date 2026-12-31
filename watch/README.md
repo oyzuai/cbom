@@ -124,3 +124,7 @@ A dash means the provider table does
 not specify groups per policy. The CloudFront marker identifies service-wide
 groups listed outside the policy table. The watch includes the lists on that
 page and their TLS 1.3 restriction. No network access is used during a scan.
+
+The last fingerprint watches the Microsoft.Cdn 2025-04-15 custom domain schema
+for changes to Front Door's Bicep selector names. It adds no suite rows.
+The Front Door policy table supplies the capabilities and their snapshot date.

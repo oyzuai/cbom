@@ -682,7 +682,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities
-  on the date shown with each policy. AWS Application Load Balancer lists groups per policy.
+  on the date shown with each policy. Azure Front Door custom domains in Bicep
+  support the TLS12_2022 and TLS12_2023 cipherSuiteSetType names. Customized
+  and unlisted sets stay unresolved. AWS Application Load Balancer lists groups per policy.
   CloudFront lists groups for the service only. API Gateway TLS_1_0 and TLS_1_2 use
   explicit endpoint types in Terraform and CloudFormation. API Gateway and Azure Application Gateway and
   Front Door policies lack group lists. Google Cloud profiles are recognized
