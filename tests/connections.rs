@@ -39,6 +39,116 @@ fn check(name: &str, before: &str, programs: &[(&str, [bool; 3])]) {
 }
 
 #[test]
+fn native_client_macros_need_a_visible_header_and_call() {
+    for (name, header, definition, secure) in [
+        ("a.cpp", "<cpr/cpr.h>", "cpr::Get(cpr::Url{url})", "https"),
+        (
+            "a.cpp",
+            "\"cpr/api.h\"",
+            "cpr::Post(cpr::Url(url))",
+            "https",
+        ),
+        (
+            "a.c",
+            "\"mongoose.h\"",
+            "mg_http_connect(mgr,url,cb,NULL)",
+            "https",
+        ),
+        ("a.c", "<mongoose.h>", "mg_ws_connect(mgr,url,cb,0)", "wss"),
+    ] {
+        let prelude =
+            format!("#define CLIENT {header}\n#include CLIENT\n#define FETCH(url) {definition}\n");
+        let call = format!("void f() {{ FETCH(\"{secure}://example.org\"); }}");
+        check(
+            name,
+            &prelude,
+            &[
+                (&call, TLS),
+                ("void f(){ FETCH(\"http://example.org\"); }", NOTHING),
+                ("void f(){ FETCH(dynamic); }", OPEN),
+                (r#"void f(){ FETCH("https://example.org", other); }"#, OPEN),
+                (&format!("#undef FETCH\n{call}"), NOTHING),
+                (&format!("#define FETCH(url) other(url)\n{call}"), NOTHING),
+            ],
+        );
+        check(
+            name,
+            &prelude.replace("FETCH(url)", "FETCH (url)"),
+            &[(&call, OPEN)],
+        );
+        let result = walk::bytes(
+            format!("{prelude}{call}").as_bytes(),
+            name,
+            &mut [&mut Cryptography::new([])],
+            Limits::default(),
+        );
+        assert_eq!(
+            result["findings"]["cryptography"][0]["occurrences"][0]["line"], 4,
+            "{result}"
+        );
+        check(
+            name,
+            &prelude.replace("#include CLIENT", "#undef CLIENT\n#include CLIENT"),
+            &[(&call, NOTHING)],
+        );
+    }
+    check("a.cpp", "#define CLIENT <cpr/cpr.h>\n#include CLIENT\n", &[
+        ("void f(){ cpr::Get(cpr::Url{\"https://example.org\"}); }", TLS),
+        ("#define FETCH(url) cpr::Get(cpr::Url{other})\nvoid f(){ FETCH(\"https://example.org\"); }", OPEN),
+    ]);
+}
+
+#[test]
+fn cpp_client_addresses() {
+    let headers = "#include <cpr/cpr.h>\n#include <QNetworkAccessManager>\n";
+    for call in [
+        "cpr::Get(cpr::Url{URL})",
+        "cpr::PostAsync(cpr::Body{body}, cpr::Url(URL))",
+        "manager.get(QNetworkRequest(QUrl(URL)))",
+        "manager.post(QNetworkRequest{QUrl{URL}}, body)",
+    ] {
+        for (address, expected) in [
+            (r#""https://example.org""#, TLS),
+            (r#""http://example.org""#, NOTHING),
+            ("endpoint", OPEN),
+        ] {
+            let program = format!(
+                "void f() {{ QNetworkAccessManager manager;\n{}; }}",
+                call.replace("URL", address)
+            );
+            check("a.cpp", headers, &[(&program, expected)]);
+            if expected == TLS {
+                let result = walk::bytes(
+                    format!("{headers}{program}").as_bytes(),
+                    "a.cpp",
+                    &mut [&mut Cryptography::new([])],
+                    Limits::default(),
+                );
+                let places = &result["findings"]["cryptography"][0]["occurrences"];
+                assert_eq!(places[0]["line"], 4, "{result}");
+            }
+        }
+    }
+    check(
+        "a.cpp",
+        headers,
+        &[
+            (
+                "void f() { QNetworkAccessManager *m; m->get(request); }",
+                OPEN,
+            ),
+            ("void f() { cache.get(key); }", NOTHING),
+            (
+                "void f() { QNetworkAccessManager client; } void g() { client.get(key); }",
+                NOTHING,
+            ),
+            ("void f(QNetworkAccessManager &m) { m.get(request); }", OPEN),
+            (r#"void f() { QUrl url("https://example.org"); }"#, NOTHING),
+        ],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),
@@ -487,5 +597,117 @@ fn many_connections_take_no_long_time() {
         let took = started.elapsed();
         eprintln!("{name}: {took:?}");
         assert!(took < limit::seconds(30), "{name}: {took:?}");
+    }
+}
+
+#[test]
+fn cpp_allocated_tls_clients_require_the_right_type_and_operation() {
+    check(
+        "client.cpp",
+        "#include <QSslSocket>\n",
+        &[
+            ("void f() { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("void f() { auto *sock = new QSslSocket(); sock->startClientEncryption(); }", TLS),
+            ("C::C(int x) : field{x} { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("C::C(int x) : field{x} { obj.sock = new QSslSocket(this); sock->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(this); sock->connectToHost(host, 80); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); other->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); } void g() { sock->startClientEncryption(); }", NOTHING),
+        ],
+    );
+    check(
+        "client.cpp",
+        "#include <Poco/Net/HTTPSClientSession.h>\n",
+        &[
+            ("using Poco::Net::HTTPSClientSession; void f() { auto s = std::make_unique<HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_shared<Poco::Net::HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_unique<HTTPClientSession>(host); }", NOTHING),
+            ("void f() { auto s = std::make_unique<Other::HTTPSClientSession>(host); }", NOTHING),
+            ("void f() { auto s = other::make_unique<Poco::Net::HTTPSClientSession>(host); }", NOTHING),
+        ],
+    );
+}
+
+#[test]
+fn native_client_headers_and_connections() {
+    for (header, yes, no) in [
+        (
+            "QSslSocket",
+            "QSslSocket sock; sock.connectToHostEncrypted(host,443)",
+            "QSslSocket sock; sock.connectToHost(host,80)",
+        ),
+        (
+            "QWebSocket",
+            r#"QWebSocket socket; socket.open(QUrl("wss://example.org"))"#,
+            r#"QWebSocket socket; socket.open(QUrl("ws://example.org"))"#,
+        ),
+        (
+            "httplib.h",
+            r#"httplib::Client client("https://example.org")"#,
+            r#"httplib::Client client("http://example.org")"#,
+        ),
+        (
+            "Poco/Net/HTTPSClientSession.h",
+            "Poco::Net::HTTPSClientSession session(host)",
+            "Poco::Net::HTTPClientSession session(host)",
+        ),
+        (
+            "boost/beast/ssl.hpp",
+            "ssl::context ctx(ssl::context::tls_client)",
+            "beast::tcp_stream stream(ioc)",
+        ),
+        (
+            "cpprest/http_client.h",
+            r#"web::http::client::http_client client(U("https://example.org"))"#,
+            r#"web::http::client::http_client client(U("http://example.org"))"#,
+        ),
+        (
+            "libwebsockets.h",
+            "lws_client_connect_info info; info.ssl_connection=LCCSCF_USE_SSL; lws_client_connect_via_info(&info)",
+            "lws_client_connect_info info; info.ssl_connection=0; lws_client_connect_via_info(&info)",
+        ),
+        (
+            "mongoose.h",
+            r#"mg_http_connect(mgr,"https://example.org",cb,0)"#,
+            r#"mg_http_connect(mgr,"http://example.org",cb,0)"#,
+        ),
+        (
+            "grpcpp/grpcpp.h",
+            "grpc::SslCredentials(opts)",
+            "grpc::InsecureChannelCredentials()",
+        ),
+        (
+            "libpq-fe.h",
+            r#"PQconnectdb("host=db sslmode=require")"#,
+            r#"PQconnectdb("host=db sslmode=disable")"#,
+        ),
+        (
+            "mysql/mysql.h",
+            "mysql_ssl_set(conn,key,cert,ca,path,cipher)",
+            "mysql_real_connect(conn,host,user,pass,db,port,sock,0)",
+        ),
+        (
+            "hiredis/hiredis_ssl.h",
+            "redisInitiateSSLWithContext(conn,ctx)",
+            "redisConnect(host,port)",
+        ),
+    ] {
+        let include=format!("#include <{header}>\n");
+        for (body,expected) in [(yes,TLS),(no,NOTHING)] {
+            let program=format!("void f() {{ {body}; }}");
+            check("client.cpp",&include,&[(&program,expected)]);
+        }
+    }
+    for (header, call) in [
+        ("httplib.h", "httplib::Client client(endpoint)"),
+        ("mongoose.h", "mg_ws_connect(mgr, endpoint, cb, 0, nullptr)"),
+        ("libpq-fe.h", "PQconnectdb(config)"),
+        ("QWebSocket", "QWebSocket socket; socket.open(endpoint)"),
+    ] {
+        check(
+            "client.cpp",
+            &format!("#include <{header}>\n"),
+            &[(&format!("void f() {{ {call}; }}"), OPEN)],
+        );
     }
 }

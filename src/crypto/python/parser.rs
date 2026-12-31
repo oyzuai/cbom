@@ -55,8 +55,10 @@ pub(super) struct Call {
 pub(super) enum Pass {
     Place,
     Name(Sym),
-    /// `*list` or `**dict`
+    /// `*list` (also `**dict` in earlier saved modules)
     Spread,
+    /// `**dict`
+    Keywords,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -911,9 +913,15 @@ impl<'s> Parser<'s, '_> {
     fn args(&mut self) -> Got<Vec<(Pass, Expr)>> {
         let mut out = Vec::new();
         while !self.eat(")") {
-            if self.eat("*") || self.eat("**") {
+            if self.is("*") || self.is("**") {
+                let pass = if self.eat("*") {
+                    Pass::Spread
+                } else {
+                    self.at += 1;
+                    Pass::Keywords
+                };
                 let value = self.expression()?;
-                out.push((Pass::Spread, value));
+                out.push((pass, value));
             } else if self.kind() == Kind::Name && self.is_at(self.at + 1, "=") {
                 let name = self.name()?;
                 self.at += 1;

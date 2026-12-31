@@ -11,6 +11,16 @@ knows, `--build`, isn't there yet.
 oyzu-cbom scan --source ./checkout app.jar
 ```
 
+## Solidity contracts
+
+The source reader matches direct calls to the [Solidity 0.8.30 global digest functions](https://docs.soliditylang.org/en/v0.8.30/units-and-global-variables.html#mathematical-and-cryptographic-functions)
+in `.sol` files. It records each call line and never evaluates the arguments.
+It does not check argument types or counts. A possible local declaration hides that
+name throughout the file, including earlier uses. Imports and inheritance leave
+the report partial. The reader still lists unqualified built-in spellings in those
+files because it cannot check definitions from other contracts. It skips inline
+assembly and does not follow aliases or match contract bytecode.
+
 ## The four answers
 
 Each place that uses something gets one. In CycloneDX, the property `oyzu-cbom:ships`
@@ -134,8 +144,47 @@ parameters, fields and what methods give back work alike in both.
   one that is called so, and one that has both `extract` and `expand` and takes a `Mac`.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
-Other languages for the Java machine have a parser of their own that gives the same
-`Unit`, and share the rest.
+Kotlin has its own parser that gives the same `Unit` and shares the rest.
+
+## How Clojure source is read
+
+The reader looks for direct Java interop in `.clj` and `.cljc` files in
+checkouts and jars. An imported name such as `MessageDigest` and its fully
+qualified equivalent use the same Java tables. Literal algorithm arguments
+can be matched to AOT classes and to source distributed in a jar.
+
+In `project.clj` the reader skips the data in `defproject` and follows
+ordinary calls outside it. In `deps.edn` it considers only literal `-e` or
+`--eval` arguments in an alias's `:main-opts`. An alias being present does
+not establish that a user selected it. No form runs. Reader tags, macros,
+calls through a Var and unresolved receivers can leave a partial answer.
+Comments, discarded forms, quoted data and dependency versions are not
+evidence of an algorithm.
+
+## How Scala source is read
+
+The checkout reader follows direct Java calls in Scala 2.13 and 3 source
+(`.scala` and `.sc`) and in `.sbt` build definitions. It recognizes explicit
+imports, renames, wildcard imports and qualified class names. One recent
+literal `val` can supply a name or a single substitution such as `s"SHA-$bits"`.
+New braces and later method definitions clear that binding. It does not run
+sbt, expand macros or infer implicit conversions. Unresolved factory choices
+leave a partial result. A class file's `SourceFile` basename can join an object
+such as `S$` back to `sget.scala`.
+
+## How Groovy source is read
+
+The checkout reader recognizes `.groovy`, `.gvy`, `.gy`, `.gsh`, `.gradle` and
+`Jenkinsfile`. A direct call such as `javax.crypto.Cipher.getInstance('DES')` goes
+through the Java factory and algorithm tables. An imported class can have an alias.
+A simple local `def` can supply the class or the name. One literal substitution
+in a double-quoted string is followed when that binding is still known.
+
+The reader also handles selected digest extensions, TLS socket properties, URL
+text access and literal command extensions. A method pointer, closure delegation,
+slashy string or unknown algorithm expression can leave the answer incomplete.
+The reader does not run builds or infer what Gradle or Jenkins plugins do.
+It stops at 4 MiB, 131,072 tokens, 96 nested brackets or the scan work limit.
 
 ## How C# source is read
 
@@ -259,7 +308,19 @@ page path and original line. A generated page whose source name cannot be
 matched to the assembly uses the join's ordinary `unknown` result.
 
 These readers use the same .NET types, member resolver and `knowledge/dotnet.json`
-as C# and the assembly reader. F# source is reported as unread.
+as C# and the assembly reader.
+
+## How F# source is read
+
+In UTF-8 `.fs` and `.fsx` files, a direct call such as `SHA256.HashData(input)`
+after a top-level `open System.Security.Cryptography` keeps its source line.
+The reader also accepts fully qualified names. It checks `HashData` and `Create`
+against the .NET catalog and requires the opening parenthesis on the same line.
+
+Coverage stays partial. The reader does not resolve aliases, overloads, wrappers,
+inferred types or conditional compilation. A competing import or a possible
+shadowing binding can stop short-name recognition. Unsupported syntax such as
+interpolated strings can stop the scan of the file.
 
 ## How Kotlin source is read
 
@@ -304,3 +365,58 @@ them (`import … as`).
 
 For Android's key store, the mode is a call of its own, `setBlockModes("GCM")`. Which
 cipher it is for is said by the generator that is given the same settings.
+
+## Versions named by lock files
+
+Pass a lock file directly to `--source` or scan its checkout. A standalone
+`go.sum` still needs the matching `go.mod`, so scan their directory together.
+For pip equality pins, spaces around `==` and trailing `--hash=` options
+do not change the reported version or the line of the requirement.
+
+The CycloneDX library records the lock file and line in its evidence. A
+`named-only` record identifies a dependency without inferring any algorithms.
+For an attributed call, the same component records the call location and
+`named-and-used`. The diff pairs unique versions of the same package in the
+same lock file. It leaves multiple simultaneous versions unpaired.
+
+An exact declaration must agree with its lock entry. The reader also checks
+simple Cargo requirements and npm caret or tilde ranges with three numbers.
+If the version conflicts or a range cannot be checked, the declaration and
+pin remain separate and the pin alone cannot identify a call.
+
+The readers follow these package manager records.
+
+* npm CLI 10 package-lock formats 1–3, Yarn Classic 1 and Berry 4 version
+  entries, and the packages section of pnpm lock formats 6 and 9
+* Cargo Book registry entries in Cargo.lock versions 3 and 4, and Go 1.23
+  Modules Reference go.sum entries that match a go.mod requirement
+* Poetry lock 2.0 and 2.1 and uv lock 1 package tables, Pipenv Pipfile-spec 6
+  version fields and pip 24 requirements with PEP 440 equality pins
+* Bundler 2 GEM specs, Composer 2 packages and packages-dev, and NuGet 6
+  packages.lock.json resolved dependencies per target framework
+* Gradle 8 dependency locking coordinates, Maven 4.0.0 POM dependencies and
+  Elixir Mix 1.17 Hex tuples
+
+The readers inspect local records without invoking package managers or
+resolving version ranges. They do not check whether a package was installed.
+
+## How Julia source is read
+
+A source scan of a UTF-8 `.jl` file recognizes `SHA.sha256(data)` after
+`using SHA` or `import SHA`. To match a bare call such as `sha256(data)`,
+the function must be named explicitly in `using SHA: sha256` or
+`import SHA: sha256`. An import alone gives no evidence of a digest.
+
+The names come from [Julia 1.11.7's SHA library](https://github.com/JuliaLang/julia/blob/v1.11.7/stdlib/SHA.version)
+and its [export list](https://github.com/JuliaCrypto/SHA.jl/blob/aaf2df61ff8c3898196587a375d3cf213bd40b41/src/SHA.jl#L35-L44).
+They include sha1, sha224 through sha512, the corresponding sha2 names
+and sha3_224, sha3_256, sha3_384 and sha3_512.
+
+Coverage stays partial. The reader follows an optional module header, SHA
+imports and direct calls on a single line, optionally assigned to a plain
+name. It also recognizes a single-expression function with one simple
+parameter and an optional return. The argument must be a simple name or a
+plain string without escapes or interpolation. A competing binding, unrelated
+import or unsupported statement stops the scan, so later calls can be missed.
+It does not resolve package identity, aliases, contexts, macros or includes.
+The scanner never runs Julia.

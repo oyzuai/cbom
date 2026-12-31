@@ -11,7 +11,16 @@ const UNREAD: &str = "has package metadata that could not be read";
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     let file_name = file.name();
     let path = file.path;
-    let project = super::own_source(path) && path.contains('/');
+    let own = super::own_source(path);
+    let source = into.is_source;
+    // A single explicit source file has no parent path. It can still
+    // establish exact pins without establishing a workspace.
+    let project = own
+        && (path.contains('/')
+            || source && matches!(file_name, "Cargo.lock" | "requirements.txt" | "pom.xml"));
+    if own && source && super::locks::read(into, file) {
+        return;
+    }
     if matches!(
         file_name,
         "go.work" | "settings.gradle" | "settings.gradle.kts"
@@ -51,7 +60,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         name if (project && name.ends_with(".csproj")) || name.ends_with(".nuspec") => Kind::Nuget,
         _ => return,
     };
-    if file.bytes.len() > MAX_MANIFEST || file.budget.spend(file.bytes.len()).is_none() {
+    let size = if source && file_name == "Cargo.lock" {
+        super::locks::MAX_LOCK
+    } else {
+        MAX_MANIFEST
+    };
+    if file.bytes.len() > size || file.budget.spend(file.bytes.len()).is_none() {
         into.missed(path, UNREAD);
         return;
     }
@@ -60,6 +74,13 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         return;
     };
     let text = text.trim_start_matches('\u{feff}');
+    if source
+        && matches!(file_name, "Cargo.lock" | "requirements.txt" | "pom.xml")
+        && !super::locks::charge_rows(file, text)
+    {
+        into.missed(path, UNREAD);
+        return;
+    }
     if project
         && matches!(
             file_name,
@@ -219,8 +240,21 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
             };
             match file_name {
                 "requirements.txt" => {
-                    for line in text.lines() {
-                        requirement(line.split('#').next().unwrap_or_default(), &mut declares);
+                    let mut rows = text.lines().enumerate().peekable();
+                    while let Some((index, line)) = rows.next() {
+                        requirement(
+                            line.split('#').next().unwrap_or_default(),
+                            &mut |package, version| {
+                                if let Some(pin) =
+                                    pip_pin(version, rows.peek().map(|(_, next)| *next))
+                                        .filter(|pin| source && super::concrete(pin, kind))
+                                {
+                                    record(package, pin, parent, Origin::Locked(index as u32 + 1));
+                                } else {
+                                    record(package, version, parent, Origin::Declared);
+                                }
+                            },
+                        );
                     }
                     true
                 }
@@ -235,7 +269,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                 "build.gradle" | "build.gradle.kts" => gradle(text, &mut declares),
                 _ if file_name.ends_with(".nuspec") => {
                     let mut info = ["".to_owned(), "".to_owned()];
-                    let okay = xml_fields(text, |path, _, value| match path {
+                    let okay = xml_fields(text, |path, _, value, _| match path {
                         ["package", "metadata", "id"] => info[0].push_str(value),
                         ["package", "metadata", "version"] => info[1].push_str(value),
                         _ => {}
@@ -245,7 +279,15 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     }
                     okay
                 }
-                _ => xml_declarations(text, &mut declares),
+                _ => xml_declarations(text, &mut |package, version, line| {
+                    let origin =
+                        if source && file_name == "pom.xml" && super::concrete(version, kind) {
+                            Origin::Locked(line)
+                        } else {
+                            Origin::Declared
+                        };
+                    record(package, version, parent, origin);
+                }),
             }
         }
     };
@@ -322,6 +364,26 @@ pub(super) fn unquote(text: &str) -> &str {
         [b'"', .., b'"'] | [b'\'', .., b'\''] => &text[1..text.len() - 1],
         _ => text,
     }
+}
+
+// PEP 440 allows whitespace around the version operator. pip can put
+// --hash options on the same line or on a continuation. Do not turn a
+// multi-part constraint into a pin by dropping the rest of the specifier.
+fn pip_pin<'a>(version: &'a str, next: Option<&str>) -> Option<&'a str> {
+    let version = version.strip_prefix("==")?;
+    let version = if let Some(first) = version.strip_suffix('\\') {
+        if !next?.trim_start().starts_with("--hash=") {
+            return None;
+        }
+        first
+    } else {
+        version
+    };
+    let mut parts = version.split_ascii_whitespace();
+    let pin = parts.next()?;
+    parts
+        .all(|option| option.starts_with("--hash="))
+        .then_some(pin)
 }
 
 pub(super) fn requirement(line: &str, out: &mut impl FnMut(&str, &str)) {
@@ -560,27 +622,34 @@ fn gradle(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
     !block_comment && quoted.is_none()
 }
 
-fn xml_fields(text: &str, mut visit: impl FnMut(&[&str], Option<&str>, &str)) -> bool {
+fn xml_fields(text: &str, mut visit: impl FnMut(&[&str], Option<&str>, &str, u32)) -> bool {
     let mut path = Vec::new();
+    let (mut offset, mut line) = (0, 1);
     for part in Xml::new(text) {
         match part {
             Part::Open(name, attrs) if path.len() < 64 => {
+                // Opening tag names borrow from the original XML in input order.
+                let start = name.as_ptr() as usize - text.as_ptr() as usize;
+                line += text[offset..start].bytes().filter(|b| *b == b'\n').count() as u32;
+                offset = start;
                 path.push(name);
-                visit(&path, Some(attrs), "");
+                visit(&path, Some(attrs), "", line);
             }
-            Part::Close(name) if path.pop() == Some(name) => visit(&path, None, ""),
-            Part::Text(text) => visit(&path, None, &text),
+            Part::Close(name) if path.pop() == Some(name) => visit(&path, None, "", line),
+            Part::Text(text) => visit(&path, None, &text, line),
             _ => return false,
         }
     }
     path.is_empty()
 }
 
-fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
+fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str, u32)) -> bool {
+    let mut at = 1;
     let (mut group, mut artifact, mut version, mut include) =
         (String::new(), String::new(), String::new(), None);
-    xml_fields(text, |path, attrs, text| match path {
+    xml_fields(text, |path, attrs, text, line| match path {
         ["project", "dependencies", "dependency"] if attrs.is_some() => {
+            at = line;
             group.clear();
             artifact.clear();
             version.clear();
@@ -593,6 +662,7 @@ fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
                 out(
                     &format!("{}/{}", group.trim(), artifact.trim()),
                     version.trim(),
+                    at,
                 );
             }
             artifact.clear();
@@ -602,7 +672,7 @@ fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
                 let version = attrs
                     .and_then(|attrs| xml::value(attrs, "version"))
                     .unwrap_or_default();
-                out(name, version);
+                out(name, version, line);
             }
         }
         [.., "ItemGroup", "PackageReference"] if attrs.is_some() => {
@@ -616,7 +686,7 @@ fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
         [.., "ItemGroup", "PackageReference", "Version"] => version.push_str(text),
         [.., "ItemGroup"] if attrs.is_none() => {
             if let Some(name) = include.take() {
-                out(&name, version.trim());
+                out(&name, version.trim(), line);
             }
         }
         _ => {}

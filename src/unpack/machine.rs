@@ -711,20 +711,40 @@ mod guid {
     ];
 }
 
+/// VHDX uses CRC-32C over the whole header or region table, with its sum set to zero.
+fn checked(bytes: &mut [u8], signature: &[u8; 4]) -> bool {
+    if !bytes.starts_with(signature) {
+        return false;
+    }
+    let expected = u32_at(bytes, 4);
+    bytes[4..8].fill(0);
+    !super::disk::crc32c(u32::MAX, bytes) == expected
+}
+
 fn new<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
     let meter = out.meter();
-    // Of the two heads the one with the higher number counts.
-    let heads = [64 << 10, 128 << 10].map(|at| array::<80>(disk, at));
-    let mut heads: Vec<_> = heads.into_iter().flatten().collect();
-    heads.retain(|head| head.starts_with(b"head"));
-    let head = heads.iter().max_by_key(|head| u64_at(*head, 8));
-    let head = head.ok_or_else(damaged)?;
+    // MS-VHDX 2.2.2 requires a strictly higher number when both heads are valid.
+    let mut first = bytes(disk, 64 << 10, 4 << 10, &meter)?;
+    let mut second = bytes(disk, 128 << 10, 4 << 10, &meter)?;
+    let head = match (checked(&mut first, b"head"), checked(&mut second, b"head")) {
+        (false, false) => return Err(damaged()),
+        (true, false) => &first,
+        (false, true) => &second,
+        (true, true) => match u64_at(&first, 8).cmp(&u64_at(&second, 8)) {
+            std::cmp::Ordering::Greater => &first,
+            std::cmp::Ordering::Less => &second,
+            std::cmp::Ordering::Equal => return Err(damaged()),
+        },
+    };
     if head[48..64] != [0; 16] {
         return Ok(Err("has changes that were not written to the disk yet"));
     }
-    let regions = bytes(disk, 192 << 10, 64 << 10, &meter)?;
-    if !regions.starts_with(b"regi") {
-        return Err(damaged());
+    let mut regions = bytes(disk, 192 << 10, 64 << 10, &meter)?;
+    if !checked(&mut regions, b"regi") {
+        regions = bytes(disk, 256 << 10, 64 << 10, &meter)?;
+        if !checked(&mut regions, b"regi") {
+            return Err(damaged());
+        }
     }
     // Its name, both heads, both tables, and what was noted before it was written.
     let noted = (u64_at(head, 72), u64::from(u32_at(head, 68)));

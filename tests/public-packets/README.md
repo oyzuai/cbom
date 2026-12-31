@@ -1,0 +1,1 @@
+These public examples are from [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580.html#appendix-A) (July 2024). The armored blocks from A.1, A.2 and A.3 are stored as key.asc, signature.asc and certificate.asc, respectively. The only change is removal of the RFC's three-space layout indentation.

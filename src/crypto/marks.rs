@@ -866,16 +866,33 @@ impl Rotations {
 /// The marks in a whole file, by name and then by place. `arm64` is where it has
 /// code for 64-bit ARM, whose instructions hold a number only in pieces.
 pub(super) fn find(bytes: &[u8], arm64: &[Range<usize>]) -> Vec<Mark> {
-    find_with_names(bytes, arm64, [])
+    search(bytes, arm64, Instructions::Arm64, [])
 }
 
-/// The same, with algorithm names already recognized by the caller.
-pub(super) fn find_with_names(
+/// Only section ranges classified as code by the native reader are eligible.
+/// The caller has already charged their total length to the file budget.
+pub(super) fn find_in_object(
     bytes: &[u8],
-    arm64: &[Range<usize>],
+    code: &[Range<usize>],
+    object: &object::File,
     known: impl IntoIterator<Item = &'static str>,
 ) -> Vec<Mark> {
-    search(bytes, arm64, Instructions::Arm64, known)
+    use object::{Architecture, Object};
+    let little = object.is_little_endian();
+    let instructions = match object.architecture() {
+        Architecture::Aarch64 => Instructions::Arm64,
+        Architecture::Arm if little => Instructions::Pair(Pair::Arm, true),
+        Architecture::Mips => Instructions::Pair(Pair::Mips, little),
+        Architecture::PowerPc => Instructions::Pair(Pair::Power, little),
+        Architecture::Riscv32 | Architecture::Riscv64 if little => Instructions::Pair(
+            Pair::Riscv {
+                wide: object.architecture() == Architecture::Riscv64,
+            },
+            true,
+        ),
+        _ => return search(bytes, &[], Instructions::Arm64, known),
+    };
+    search(bytes, code, instructions, known)
 }
 
 /// The same for WebAssembly, whose code writes numbers in groups of seven bits.
@@ -887,11 +904,174 @@ pub(super) fn find_in_wasm(
     search(bytes, code, Instructions::Wasm, known)
 }
 
-type NumberReader = fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations);
+#[derive(Clone, Copy)]
+enum Pair {
+    Arm,
+    Mips,
+    Power,
+    Riscv { wide: bool },
+}
+
+impl Pair {
+    // The caller charges for every byte of code. Only producers look ahead,
+    // by at most eight instructions, within the same section.
+    fn read(self, code: &[u8], little: bool, each: &mut dyn FnMut(usize, u64)) {
+        let word = |b: &[u8]| {
+            let bytes = b.get(..4)?.try_into().ok()?;
+            Some(if little {
+                u32::from_le_bytes(bytes)
+            } else {
+                u32::from_be_bytes(bytes)
+            })
+        };
+        let mut at = 0;
+        while let Some(first) = word(&code[at..]) {
+            let start = at;
+            if matches!(self, Self::Riscv { .. }) {
+                // A compressed instruction is two bytes. Longer extensions
+                // have no supported instruction framing here.
+                if first & 3 != 3 {
+                    at += 2;
+                    continue;
+                }
+                if first & 31 == 31 {
+                    break;
+                }
+            }
+            at += 4;
+            let reg = match self {
+                Self::Arm if first >> 20 == 0xe30 => first >> 12 & 15,
+                Self::Mips if first >> 21 == 0x1e0 => first >> 16 & 31,
+                Self::Power if first >> 26 == 15 => first >> 21 & 31,
+                Self::Riscv { .. } if first & 127 == 0x37 => first >> 7 & 31,
+                _ => continue,
+            };
+            let mut next = at;
+            for i in 0..8 {
+                let Some(second) = word(&code[next..]) else {
+                    break;
+                };
+                // Classic MIPS permits the low part in the return's one delay slot.
+                if matches!(self, Self::Mips) && second == 0x03e0_0008 && i < 7 {
+                    if let Some(number) =
+                        word(&code[next + 4..]).and_then(|slot| self.value(first, slot))
+                    {
+                        each(start, u64::from(number));
+                    }
+                    break;
+                }
+                if let Some(number) = self.value(first, second) {
+                    each(start, u64::from(number));
+                    break;
+                }
+                let Some(size) = self.independent(second, reg) else {
+                    break;
+                };
+                next += size;
+            }
+        }
+    }
+
+    // GCC and Clang schedule unrelated writes between the two parts. Stop on
+    // any branch, unknown effect or overwrite of the producer's destination.
+    fn independent(self, w: u32, reg: u32) -> Option<usize> {
+        let mut size = 4;
+        let dest = match self {
+            Self::Arm
+                if matches!(w >> 20, 0xe30 | 0xe34 | 0xe28 | 0xe24 | 0xe3a | 0xe3e)
+                    && w >> 12 & 15 != 15 =>
+            {
+                w >> 12 & 15
+            }
+            Self::Mips => match w >> 26 {
+                9 | 13 | 15 => w >> 16 & 31,
+                0 if matches!(w & 63, 0 | 33 | 37) => w >> 11 & 31,
+                _ => return None,
+            },
+            Self::Power => match w >> 26 {
+                14 | 15 | 32 => w >> 21 & 31,
+                21 | 24 => w >> 16 & 31,
+                31 if matches!(w >> 1 & 1023, 28 | 316 | 444) => w >> 16 & 31,
+                _ => return None,
+            },
+            Self::Riscv { .. } if w & 3 != 3 => {
+                size = 2;
+                match w & 0xe003 {
+                    0xc000 | 0xe000 | 0xc002 | 0xe002 => return Some(size), // stores
+                    0 if w & 0x1fe0 != 0 => 8 + (w >> 2 & 7),               // c.addi4spn
+                    0x8002 if w & 0x7c != 0 && w & 0x1000 == 0 => w >> 7 & 31, // c.mv
+                    _ => return None,
+                }
+            }
+            Self::Riscv { .. } if w & 0x707f == 0x13 || w & 127 == 0x37 => w >> 7 & 31,
+            _ => return None,
+        };
+        (dest != reg).then_some(size)
+    }
+
+    fn value(self, a: u32, b: u32) -> Option<u32> {
+        match self {
+            // Arm A32 MOVW/MOVT, unconditional and writing the same register.
+            Self::Arm
+                if a >> 20 == 0xe30
+                    && b >> 20 == 0xe34
+                    && (a ^ b) & 0xf000 == 0
+                    && a & 0xf000 != 0xf000 =>
+            {
+                let half = |x: u32| (x >> 4 & 0xf000) | (x & 0xfff);
+                Some(half(a) | half(b) << 16)
+            }
+            // MIPS32 LUI followed by ORI or ADDIU using the register just written.
+            Self::Mips
+                if a >> 21 == 0x1e0
+                    && matches!(b >> 26, 9 | 13)
+                    && a >> 16 & 31 != 0
+                    && b >> 16 & 31 != 0
+                    && a >> 16 & 31 == b >> 21 & 31 =>
+            {
+                if b >> 26 == 9 {
+                    Some((a << 16).wrapping_add_signed(b as i16 as i32))
+                } else {
+                    Some(a << 16 | b & 0xffff)
+                }
+            }
+            // Power can add a constant offset in two signed steps.
+            Self::Power
+                if a >> 26 == 15
+                    && b >> 26 == 14
+                    && b >> 16 & 31 != 0
+                    && a >> 21 & 31 == b >> 16 & 31 =>
+            {
+                Some((a << 16).wrapping_add_signed(b as i16 as i32))
+            }
+            // Power ISA addis with RA=0 (lis), followed by ori.
+            Self::Power
+                if a >> 26 == 15
+                    && a >> 16 & 31 == 0
+                    && b >> 26 == 24
+                    && (a ^ b) & 0x03e0_0000 == 0 =>
+            {
+                Some(a << 16 | b & 0xffff)
+            }
+            // RV32/RV64 LUI + ADDI, or RV64 ADDIW. The low part is signed.
+            Self::Riscv { wide }
+                if a & 0x7f == 0x37
+                    && (b & 0x707f == 0x13 || wide && b & 0x707f == 0x1b)
+                    && a >> 7 & 31 != 0
+                    && b >> 7 & 31 != 0
+                    && a >> 7 & 31 == b >> 15 & 31 =>
+            {
+                Some((a & !0xfff).wrapping_add_signed((b as i32) >> 20))
+            }
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Instructions {
     Arm64,
+    Pair(Pair, bool),
     Wasm,
 }
 
@@ -929,10 +1109,6 @@ fn search(
     instructions: Instructions,
     known: impl IntoIterator<Item = &'static str>,
 ) -> Vec<Mark> {
-    let numbers: NumberReader = match instructions {
-        Instructions::Arm64 => pieces,
-        Instructions::Wasm => groups,
-    };
     let mut tracker = Tracker::new();
     let debug_info = OnceCell::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
@@ -981,7 +1157,11 @@ fn search(
                 }
             }
         };
-        numbers(code, &mut record, &mut rotations);
+        match instructions {
+            Instructions::Arm64 => pieces(code, &mut record, &mut rotations),
+            Instructions::Pair(pair, little) => pair.read(code, little, &mut record),
+            Instructions::Wasm => groups(code, &mut record, &mut rotations),
+        }
     }
     tracker.marks(
         rotations,
@@ -1293,6 +1473,57 @@ mod tests {
         ];
         let bytes: Vec<_> = longs.iter().flat_map(|long| long.to_le_bytes()).collect();
         assert_eq!(names(&bytes), ["SHA-512"]);
+    }
+
+    #[test]
+    fn split_immediates_check_the_producer_and_consumer() {
+        let rv64 = Pair::Riscv { wide: true };
+        for (kind, high, low, different) in [
+            (Pair::Arm, 0xe302_0f98, 0xe344_028a, 1 << 12),
+            (Pair::Mips, 0x3c01_428a, 0x3422_2f98, 1 << 21),
+            (Pair::Power, 0x3c60_428a, 0x6063_2f98, 1 << 21),
+            (rv64, 0x428a_3537, 0xf985_051b, 1 << 15),
+        ] {
+            assert_eq!(kind.value(high, low), Some(ROUNDS[0]));
+            assert_eq!(kind.value(high, low ^ different), None);
+            assert_eq!(kind.value(low, high), None);
+        }
+        let rv32 = Pair::Riscv { wide: false };
+        assert_eq!(rv32.value(0x428a_3537, 0xf985_051b), None);
+        assert_eq!(rv32.value(0x428a_3537, 0xf985_0513), Some(ROUNDS[0]));
+        let mut after_short = vec![1, 0];
+        after_short.extend(words(&[0x428a_3537, 0xf985_0513]));
+        let mut values = Vec::new();
+        rv32.read(&after_short, true, &mut |at, x| values.push((at, x)));
+        assert_eq!(values, [(2, u64::from(ROUNDS[0]))]);
+    }
+
+    #[test]
+    fn split_immediates_keep_the_existing_proximity_rule() {
+        let code = |labels: &[u32]| -> Vec<u8> {
+            labels
+                .iter()
+                .flat_map(|&x| {
+                    [0x3c01_0000 | x >> 16, 0x3422_0000 | (x & 0xffff)]
+                        .into_iter()
+                        .flat_map(u32::to_be_bytes)
+                })
+                .collect()
+        };
+        let instruction = Instructions::Pair(Pair::Mips, false);
+        let bytes = code(&ROUNDS);
+        let range = 0..bytes.len();
+        assert_eq!(search(&bytes, &[range], instruction, [])[0].name, "SHA-256");
+        assert!(search(&bytes, &[], instruction, []).is_empty());
+        assert!(search(&bytes, &[0..16, 16..32], instruction, []).is_empty());
+        let partial = code(&[ROUNDS[0]; 4]);
+        let range = 0..partial.len();
+        assert!(search(&partial, &[range], instruction, []).is_empty());
+        let mut far = code(&ROUNDS[..3]);
+        far.resize(NEAR + 8, 0);
+        far.extend(code(&ROUNDS[3..]));
+        let range = 0..far.len();
+        assert!(search(&far, &[range], instruction, []).is_empty());
     }
 
     #[test]

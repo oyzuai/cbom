@@ -15,6 +15,7 @@ pub enum Node<F> {
     File(F),
     /// A file that is small enough to be here.
     Bytes(Vec<u8>),
+    Checksum(&'static str, &'static str),
     /// What the file of this name, or this folder if there is none, has besides its
     /// contents. It is only read once it is its turn, since many can share one value.
     Besides(F),
@@ -141,6 +142,7 @@ fn simple<F>(name: &str, node: Node<F>, out: &mut dyn Out) -> io::Result<()> {
     match node {
         Node::Link(to) => super::link(name, &mut &to[..], out)?,
         Node::Bytes(bytes) => out.file(name, &mut &bytes[..]),
+        Node::Checksum(algorithm, purpose) => out.checksum(name, algorithm, purpose),
         Node::Unread(reason) => out.missed(name, reason),
         _ => out.empty(name),
     }
