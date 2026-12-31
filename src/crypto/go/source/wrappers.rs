@@ -1,6 +1,7 @@
 //! Follow the value of a hash factory back from a known Go library call.
 
 mod scopes;
+pub(super) mod settings;
 
 use super::{File, Known, Row, Source};
 use scopes::{Scopes, Span, Syntax, Value, Work};
@@ -213,7 +214,7 @@ impl<'s, 'a> Flow<'s, 'a> {
                         Value::Parameter { function, index } => {
                             return self.given(function, index, number, depth + 1, answer);
                         }
-                        Value::Open | Value::Type => {}
+                        Value::Open | Value::Type | Value::NamedType | Value::PackageVar(_) => {}
                     }
                 }
             }
