@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 370" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="Each file is split into words, and its classes, functions and values are noted. Tables say what the names of each library mean. Once all files are known, the imports say which library a name is from. What a client connects to is followed to how it begins: https is TLS, http is nothing, and what is not known here is reported">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="370"/>
+  <rect x="20" y="30" width="170" height="80" rx="6"/>
+  <text x="105" y="60" text-anchor="middle">code.rs</text>
+  <text class="small" x="105" y="80" text-anchor="middle">words, texts, brackets</text>
+  <rect x="240" y="30" width="170" height="80" rx="6"/>
+  <text x="325" y="56" text-anchor="middle">outline.rs</text>
+  <text class="small" x="325" y="76" text-anchor="middle">classes, functions, and</text>
+  <text class="small" x="325" y="92" text-anchor="middle">what each name can be</text>
+  <rect x="460" y="30" width="170" height="80" rx="6"/>
+  <text x="545" y="56" text-anchor="middle">uses.rs</text>
+  <text class="small" x="545" y="76" text-anchor="middle">what a name would mean</text>
+  <text class="small" x="545" y="92" text-anchor="middle">in each library</text>
+  <rect x="690" y="30" width="170" height="80" rx="6"/>
+  <text x="775" y="56" text-anchor="middle">finish</text>
+  <text class="small" x="775" y="76" text-anchor="middle">which library it is from,</text>
+  <text class="small" x="775" y="92" text-anchor="middle">once all files are known</text>
+  <rect x="460" y="160" width="170" height="70" rx="6"/>
+  <text x="545" y="186" text-anchor="middle">dart.rs, swift.rs</text>
+  <text class="small" x="545" y="206" text-anchor="middle">tables of the libraries</text>
+  <rect x="690" y="160" width="170" height="70" rx="6"/>
+  <text x="775" y="186" text-anchor="middle">Imports</text>
+  <text class="small" x="775" y="206" text-anchor="middle">what files pass on</text>
+  <path d="M190 70H238"/><path d="M410 70H458"/><path d="M630 70H688"/>
+  <path d="M545 160V112"/><path d="M775 160V112"/>
+  <rect x="20" y="270" width="390" height="80" rx="6"/>
+  <text x="215" y="296" text-anchor="middle">address.rs</text>
+  <text class="small" x="215" y="316" text-anchor="middle">how the address begins that a client is given,</text>
+  <text class="small" x="215" y="332" text-anchor="middle">through names, pieces of text and URL(…)</text>
+  <rect x="460" y="270" width="400" height="80" rx="6"/>
+  <text x="480" y="294">https:, wss:</text><text class="small" x="600" y="294">TLS, at the line of the call</text>
+  <text x="480" y="316">http:, a file</text><text class="small" x="600" y="316">nothing</text>
+  <text x="480" y="338">not known here</text><text class="small" x="600" y="338">said to be not read</text>
+  <path d="M325 110V268"/><path d="M410 310H458"/>
+</svg>

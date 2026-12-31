@@ -840,6 +840,8 @@ pub(super) fn is_program(word: &str) -> bool {
         "jarsigner",
         "cosign",
         "keytool",
+        "java",
+        "java.exe",
         "cryptsetup",
         "htpasswd",
         "shasum",
@@ -1098,6 +1100,10 @@ fn run(reader: &mut Reader, command: &Command) {
         }
         "gpg" | "gpg2" => gpg(reader, &call),
         "keytool" => keytool(reader, &call),
+        "java" | "java.exe" => {
+            java::arguments::references(reader, words, line);
+            other(reader, &call);
+        }
         "cryptsetup" => cryptsetup(reader, &call),
         "htpasswd" => htpasswd(reader, &call),
         "shasum" => {

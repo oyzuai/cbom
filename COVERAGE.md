@@ -240,7 +240,8 @@ the lists under the table say what is known to go wrong.
 | TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
-| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
+| Postfix settings | main.cf and master.cf | Yes | – | 1 of 1 | – | – | – | 2 of 2 | – | – | – |
+| stunnel settings | Groups and cipher suites | In part, and it says so | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
 | stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
@@ -306,6 +307,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
+| Dart | Checkout of source | Yes | 1 of 1 | 3 of 3 | – | 1 of 1 | – | 1 of 1 | – | – | – |
+| Swift | Checkout of source | Yes | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | Erlang source of the BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
@@ -319,7 +322,7 @@ the lists under the table say what is known to go wrong.
 | Elixir and Erlang | Hex package with a BEAM module and source | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
-| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -484,11 +487,12 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Linux kernel cryptography | ELF programs and kernel modules | **Started** | **Started** |
-| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
+| Swift | Programs, libraries, frameworks | **Started** | **Started** |
+| Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | **Started** |
 | Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | **Started** |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
@@ -554,6 +558,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Build and CI files | Sigstore bundles, signing commands | **Started** | **Started** |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | stunnel settings | Files | **Started** | **Started** |
+| Postfix settings | main.cf and master.cf | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
 | TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
@@ -733,6 +738,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
   Python function hands on with `**options`.
+- How an app in Swift checks servers is told from its Swift files. What C, C++ or
+  Objective-C in the same checkout sets for that is not read yet.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
@@ -893,6 +900,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   countersigners and RFC 3161 message imprints and signers. It follows up to
   four levels and 32 nested values. Neither trust nor signing times are verified.
 - Archives are opened down to 8 levels. What is further down is named as not read.
+- MSI tables with unexpected numeric fields, including nulls in required
+  integer columns, are scanned as files. Custom ranges are not inferred.
 - Cabinet CFDATA checksums cover stored block data and reserved bytes.
   Zero means no checksum. A mismatch leaves readable files in the report.
 - Damaged 7z folders leave independent folders readable. CRC checks cover

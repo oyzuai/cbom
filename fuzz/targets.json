@@ -192,6 +192,26 @@
       "Ljava/lang/String;", "getInstance"]
   },
   {
+    "name": "mobile",
+    "runs": 8000,
+    "reads": ["crypto/mobile"],
+    "names": [],
+    "source": ["a.dart", "a.swift", "src.tar"],
+    "seeds": ["tests/corpus/built/dart-source.tar.gz",
+      "tests/corpus/built/swift-source.tar.gz"],
+    "words": ["import 'package:crypto/crypto.dart' as c;", "export 'src/a.dart' show A;",
+      "md5.convert(", "part of ", "'''", "r\"", "${", "$a", "=> ", "..a()", "?..",
+      "typedef A = B;", "badCertificateCallback = ", "SecurityContext(", "import CryptoKit\n",
+      "import CommonCrypto\n", "Insecure.MD5.hash(data: ", "AES.GCM.seal(",
+      "SecKeyCreateRandomKey(", "extension A {", "typealias A = B\n", "func a(_ b: C) -> D {",
+      "\\(", "#\"", "\"\"\"\n", "/a(b)/", "#if DEBUG\n", "#endif\n", "{ [weak self] a, b in",
+      "guard let a = b else { return }\n", "switch a { case .b(let c): ", "`a`",
+      "func urlSession(_ s: A, didReceive c: B, completionHandler: @escaping ",
+      "(URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {",
+      "URLCredential(trust: t)", "SecTrustEvaluateWithError(t, &e)",
+      "completionHandler(.useCredential, ", "ustar\u0000"]
+  },
+  {
     "name": "dotnet",
     "runs": 5000,
     "reads": ["crypto/dotnet", "crypto/library_meanings"],
@@ -397,7 +417,7 @@
       "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys", "a.gpg", "a.asc", "pubring.kbx", "a.sig", "a.age", "unknown.bin",
       "a.pub", "a.ppk"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.sol", "code.zig", "main.go", "go.mod",
-      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs"],
+      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs", "a.dart", "a.swift"],
     "seeds": ["tests/corpus/built/*"],
     "words": []
   }
