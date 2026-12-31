@@ -13,7 +13,7 @@ type Keys = BTreeMap<(&'static str, KeyId), Key>;
 type Needed = BTreeMap<(String, &'static str), String>;
 type SavedKeys = Vec<((Label, KeyId), Key)>;
 type SavedNeeded = Vec<((String, Label), Path)>;
-type SavedReasons = Vec<(crate::wire::Reason, (usize, Path))>;
+type SavedReasons = Vec<(crate::wire::Reason, bool, (usize, Path))>;
 
 pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
     Ok(SavedKeys::deserialize(deserializer)?
@@ -36,9 +36,9 @@ pub(super) mod path_reasons {
         reasons: &Reasons,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(reasons.entries.iter().map(|(text, reason)| {
+        serializer.collect_seq(reasons.entries.iter().map(|((text, at), reason)| {
             let wire = (reason.fixed.is_some(), reason.fixed.unwrap_or(text));
-            (wire, (reason.count, Relative(&reason.first)))
+            (wire, at.is_some(), (reason.count, Relative(&reason.first)))
         }))
     }
 
@@ -46,7 +46,8 @@ pub(super) mod path_reasons {
         deserializer: D,
     ) -> Result<Reasons, D::Error> {
         let mut reasons = Reasons::default();
-        for (crate::wire::Reason(reason), (count, path)) in SavedReasons::deserialize(deserializer)?
+        for (crate::wire::Reason(reason), distinct, (count, path)) in
+            SavedReasons::deserialize(deserializer)?
         {
             let (text, fixed) = match reason {
                 Cow::Borrowed(label) => {
@@ -55,10 +56,11 @@ pub(super) mod path_reasons {
                 Cow::Owned(text) if text.len() <= MAX_NAME => (text, None),
                 Cow::Owned(_) => return Err(D::Error::custom("invalid reason text")),
             };
-            if count == 0 || reasons.entries.contains_key(&text) {
+            let key = (text, distinct.then(|| path.0.clone()));
+            if count == 0 || (distinct && fixed.is_some()) || reasons.entries.contains_key(&key) {
                 return Err(D::Error::custom("invalid reason entry"));
             }
-            reasons.add(text, fixed, count, || path.0);
+            reasons.add(key, fixed, count, || path.0);
             if reasons.free > MAX_REASONS {
                 return Err(D::Error::custom("too many reasons"));
             }
@@ -119,7 +121,7 @@ pub(super) mod defaults {
 
 impl Cryptography {
     pub(crate) fn for_layer(&self) -> Option<Self> {
-        (!self.is_source).then(|| Self {
+        (!self.is_source && self.sidecars.empty()).then(|| Self {
             packages: self.packages.clone(),
             names_all: self.names_all,
             unread_paths: self
@@ -145,8 +147,10 @@ impl Cryptography {
 
     pub(crate) fn cacheable(&self) -> bool {
         !self.is_source
+            && self.policies.is_empty()
+            && self.sidecars.empty()
             && !self.is_full
-            && !self.unread.entries.contains_key(MORE_AOT_PLACES)
+            && !self.unread.has(MORE_AOT_PLACES)
             && self.dotnet.cacheable()
             && self.java.cacheable()
     }
@@ -160,6 +164,8 @@ impl Cryptography {
             library_report: _,
             certificates,
             keys,
+            caddy_files: _,
+            policies,
             packages,
             java,
             runtimes,
@@ -181,6 +187,7 @@ impl Cryptography {
             unread_paths,
             go,
             dotnet,
+            sidecars,
             shared,
             kernel_sources,
             unread,
@@ -190,6 +197,9 @@ impl Cryptography {
             is_full,
         } = other;
         if is_source
+            || !policies.is_empty()
+            || !sidecars.empty()
+            || !self.sidecars.empty()
             || self.is_full
             || is_full
             || self.is_source
@@ -198,13 +208,13 @@ impl Cryptography {
             || self.unread_paths.is_some() != unread_paths.is_some()
             || self.kept.checked_add(kept)? > MAX_KEPT
             || self.aot_kept.checked_add(aot_kept)? > MAX_AOT_KEPT
-            || self.unread.entries.contains_key(MORE_AOT_PLACES)
-            || unread.entries.contains_key(MORE_AOT_PLACES)
+            || self.unread.has(MORE_AOT_PLACES)
+            || unread.has(MORE_AOT_PLACES)
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.free + unread.free >= MAX_REASONS
-            || self.unread.entries.contains_key(OTHER_REASONS)
-            || unread.entries.contains_key(OTHER_REASONS)
+            || self.unread.has(OTHER_REASONS)
+            || unread.has(OTHER_REASONS)
             || self.notes.free + notes.free >= MAX_REASONS
             || self.runtimes.len() + runtimes.len() >= super::java::runtime::MOST
             || self.nodes.len() + nodes.len() >= super::node::runtime::MOST
@@ -293,7 +303,7 @@ pub(super) fn first<K: Ord, V>(into: &mut BTreeMap<K, V>, other: BTreeMap<K, V>)
 
 fn reasons(into: &mut Reasons, other: Reasons) {
     for (
-        text,
+        key,
         Reason {
             count,
             first,
@@ -301,7 +311,7 @@ fn reasons(into: &mut Reasons, other: Reasons) {
         },
     ) in other.entries
     {
-        into.add(text, fixed, count, || first);
+        into.add(key, fixed, count, || first);
     }
 }
 
@@ -319,7 +329,7 @@ impl Places {
         let mut duplicate = 0;
         for (place, facts) in all {
             if let Some(known) = self.all.get_mut(&place) {
-                duplicate += Self::size(&place.0, &place.1);
+                duplicate += Self::size(&place.0, place.1.work());
                 known.merge(facts);
             } else {
                 self.all.insert(place, facts);

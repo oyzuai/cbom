@@ -41,6 +41,7 @@ const MAX_DEPTH: usize = 150;
 /// of others.
 const MAX_LINE: usize = 64;
 const MAX_CONSTANTS: usize = 8;
+const MAX_LOOKUP_VARIANTS: usize = 16;
 /// What all files may take once they are known, beside what their size allows.
 const WORK: u64 = 1 << 27;
 const WORK_PER_BYTE: u64 = 8;
@@ -57,6 +58,7 @@ const PROJECT_IMPORTS: &str = "has C# project imports whose conditions are not e
 pub(in crate::crypto) struct Files {
     words: Words,
     sources: Vec<Source>,
+    basic_variants: Vec<(usize, Vec<Source>)>,
     deferred_bytes: usize,
     /// The folders that have a project in them.
     projects: BTreeSet<String>,
@@ -242,6 +244,7 @@ impl Files {
     pub(in crate::crypto) fn cacheable(&self) -> bool {
         self.words.is_pristine()
             && self.sources.is_empty()
+            && self.basic_variants.is_empty()
             && self.projects.is_empty()
             && self.compile.is_empty()
             && self.unread_inputs.is_empty()
@@ -257,6 +260,7 @@ impl Files {
         let Self {
             words,
             sources,
+            basic_variants,
             deferred_bytes: _,
             projects,
             compile,
@@ -270,6 +274,7 @@ impl Files {
         } = other;
         // C# and Visual Basic source shares the checkout's parser and word table.
         if !sources.is_empty()
+            || !basic_variants.is_empty()
             || !globals.is_empty()
             || !compile.is_empty()
             || !unread_inputs.is_empty()
@@ -308,6 +313,7 @@ struct Source {
     path: String,
     unit: Unit,
     basic: bool,
+    configuration: basic::Configuration,
     format: DotnetSource,
     razor: Option<Razor>,
     deferred: Option<Deferred>,
@@ -409,12 +415,14 @@ pub(in crate::crypto) fn read(
     let text = lines(decoded(file.bytes).ok_or("is not text that can be read")?);
     let files = &mut into.dotnet;
     let before = files.words.kept + files.basic_names.kept;
+    let mut open_condition = None;
     let read = match source {
         DotnetSource::OtherPage => return Err("has ASP.NET source in a format that is not read"),
-        DotnetSource::Csharp => {
-            declared(&text, &mut files.words, file.budget).map(|unit| (unit, false))
+        DotnetSource::Csharp => declared(&text, &mut files.words, file.budget)
+            .map(|unit| (vec![(unit, basic::Configuration::default())], false)),
+        DotnetSource::Basic => {
+            basic_units(&text, files, file.budget, &mut open_condition).map(|units| (units, true))
         }
-        DotnetSource::Basic => basic_unit(&text, files, file.budget).map(|unit| (unit, true)),
         DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor => pages::read(
             &text,
             file.path,
@@ -423,13 +431,67 @@ pub(in crate::crypto) fn read(
             &mut files.words,
             &mut files.basic_names,
             file.budget,
-        ),
+        )
+        .map(|(unit, basic)| (vec![(unit, basic::Configuration::default())], basic)),
     };
     let kept = files.words.kept + files.basic_names.kept - before;
+    if let Some(line) = open_condition {
+        into.missed(
+            file.path,
+            format!("has an open Visual Basic conditional compilation value at line {line}"),
+        );
+    }
     if is_new && !into.keep(kept) {
         return Err(MORE_PLACES);
     }
-    let (mut unit, basic) = read?;
+    let (units, basic) = read?;
+    let count = units.len();
+    let mut sources = Vec::new();
+    for (index, unit) in units.into_iter().enumerate() {
+        let source = source_of(
+            into,
+            file,
+            source,
+            unit,
+            basic,
+            &text,
+            if index == 0 && !is_new { kept } else { 0 },
+        );
+        match source {
+            Ok(Some(source)) => sources.push(source),
+            Ok(None) => {}
+            Err(why) if !sources.is_empty() => {
+                into.missed(file.path, why);
+                break;
+            }
+            Err(why) => return Err(why),
+        }
+    }
+    let complete = sources.len() == count;
+    let mut sources = sources.into_iter();
+    if let Some(mut first) = sources.next() {
+        if !complete {
+            first.unit.left_out.get_or_insert(basic::CONDITIONAL);
+        }
+        let at = into.dotnet.sources.len();
+        into.dotnet.sources.push(first);
+        let rest: Vec<_> = sources.collect();
+        if !rest.is_empty() {
+            into.dotnet.basic_variants.push((at, rest));
+        }
+    }
+    Ok(())
+}
+
+fn source_of(
+    into: &mut Cryptography,
+    file: &File,
+    source: DotnetSource,
+    (mut unit, configuration): (Unit, basic::Configuration),
+    basic: bool,
+    text: &str,
+    kept: usize,
+) -> Result<Option<Source>, &'static str> {
     let words = &into.dotnet.words;
     let is_library = unit.kinds.iter().any(|kind| {
         let mut path = kind.path.iter().map(|word| words.text(*word));
@@ -444,7 +506,7 @@ pub(in crate::crypto) fn read(
     if is_library {
         unread_input(into, file.path);
         into.missed(file.path, LIBRARY);
-        return Ok(());
+        return Ok(None);
     }
     if !native.is_empty() {
         let names: Vec<_> = native.into_iter().collect();
@@ -464,7 +526,7 @@ pub(in crate::crypto) fn read(
         }
         unit.compact()?;
     }
-    if !into.keep(file.path.len() + if is_new { 0 } else { kept } + unit.size()) {
+    if !into.keep(file.path.len() + kept + unit.size() + size_of::<basic::Configuration>()) {
         return Err(MORE_PLACES);
     }
     if let Some(body) = &mut deferred {
@@ -487,10 +549,11 @@ pub(in crate::crypto) fn read(
             }
         }
     }
-    into.dotnet.sources.push(Source {
+    Ok(Some(Source {
         path: file.path.to_owned(),
         unit,
         basic,
+        configuration,
         format: source,
         deferred,
         razor: matches!(source, DotnetSource::Razor).then_some(
@@ -500,8 +563,7 @@ pub(in crate::crypto) fn read(
                 Razor::View
             },
         ),
-    });
-    Ok(())
+    }))
 }
 
 pub(in crate::crypto) fn unread_input(into: &mut Cryptography, path: &str) {
@@ -553,10 +615,111 @@ fn is_csharp_project(path: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("csproj"))
 }
 
-fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'static str> {
+fn basic_units(
+    text: &str,
+    files: &mut Files,
+    budget: &Budget,
+    open_condition: &mut Option<u32>,
+) -> Result<Vec<(Unit, basic::Configuration)>, &'static str> {
+    let variants = basic::variants(text, budget)?;
+    *open_condition = variants.open_line;
+    let mut incomplete = variants.incomplete;
+    let conditional = incomplete || variants.len() > 1;
+    let mut units = Vec::new();
+    let mut selected = Vec::new();
+    let mut exhausted = false;
+    for index in 0..variants.len() {
+        let unit = variants
+            .select(index, &mut selected, budget)
+            .and_then(|parts| basic_unit(parts, variants.opaque, files, budget));
+        match unit {
+            Ok((unit, recovered)) => {
+                incomplete |= conditional && recovered;
+                units.push((unit, variants.configuration(index)));
+            }
+            Err(SPENT) if !units.is_empty() => {
+                exhausted = true;
+                break;
+            }
+            Err(why) if conditional && why != SPENT => incomplete = true,
+            Err(why) => return Err(why),
+        }
+    }
+    let (first, _) = units.first().ok_or(basic::CONDITIONAL)?;
+    incomplete |= variants.uncertain
+        && units.iter().skip(1).any(|(unit, _)| {
+            unit.usings != first.usings
+                || different_declarations(unit, first)
+                || different_constants(unit, first)
+        });
+    if exhausted || incomplete {
+        units[0].0.left_out = Some(if exhausted { SPENT } else { basic::CONDITIONAL });
+    }
+    Ok(units)
+}
+
+fn different_declarations(left: &Unit, right: &Unit) -> bool {
+    fn fields(unit: &Unit) -> impl Iterator<Item = (u32, Word, &Written)> {
+        unit.fields
+            .iter()
+            .map(|field| (field.kind, field.name, &field.of))
+    }
+    left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
+}
+
+fn different_lookup_inputs(left: &Unit, right: &Unit) -> bool {
+    left.usings != right.usings
+        || left.globals != right.globals
+        || different_declarations(left, right)
+        || !left
+            .fields
+            .iter()
+            .map(|field| field.constant.is_some())
+            .eq(right.fields.iter().map(|field| field.constant.is_some()))
+}
+
+fn different_constants(left: &Unit, right: &Unit) -> bool {
+    left.fields
+        .iter()
+        .zip(&right.fields)
+        .any(|(a, b)| match (a.constant, b.constant) {
+            (Some(a), Some(b)) => !constant_tokens(left, a).eq(constant_tokens(right, b)),
+            (a, b) => a.is_some() != b.is_some(),
+        })
+}
+
+fn constant_tokens(unit: &Unit, (from, to): Span) -> impl ExactSizeIterator<Item = What> + '_ {
+    unit.code.tokens[from as usize..to as usize]
+        .iter()
+        .map(|token| token.what)
+}
+
+fn different_return_bodies(left: &Unit, right: &Unit) -> bool {
+    fn returns(unit: &Unit) -> impl Iterator<Item = Option<What>> + '_ {
+        unit.bodies
+            .iter()
+            .filter(|body| body.gives.path != [VOID] && !body.is_value)
+            .flat_map(|body| {
+                let (from, to) = body.code;
+                unit.code.tokens[from as usize..to as usize]
+                    .iter()
+                    .map(|token| Some(token.what))
+                    .chain([None])
+            })
+    }
+    !returns(left).eq(returns(right))
+}
+
+fn basic_unit(
+    parts: &[basic::Part<'_>],
+    opaque: bool,
+    files: &mut Files,
+    budget: &Budget,
+) -> Result<(Unit, bool), &'static str> {
     let mut lower = basic::Lower::new(&mut files.words, &mut files.basic_names, budget);
-    lower.fragment(text, 1, false)?;
+    lower.parts(parts, opaque, false)?;
     lower.whole()?;
+    let recovered = lower.recovered();
     let mut unit = super::declare::from_tokens(lower.out, lower.gap, lower.words, budget, true)
         .map_err(|why| {
             if why == NOT_WHOLE {
@@ -566,7 +729,7 @@ fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'
             }
         })?;
     unit.usings.extend(lower.imports);
-    Ok(unit)
+    Ok((unit, recovered))
 }
 
 /// The text of a file, which older editors wrote in many ways. All of them have
@@ -597,7 +760,7 @@ fn decoded(bytes: &[u8]) -> Option<Cow<'_, str>> {
 
 /// The same with every line ended in one way. C# knows five more, and what is behind
 /// one of these isn't a part of a `//` comment any more.
-fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
+pub(super) fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
     const OTHERS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
     let mut pairs = text.as_bytes().windows(2);
     let is_alone = pairs.any(|pair| pair[0] == b'\r' && pair[1] != b'\n');
@@ -1403,6 +1566,11 @@ struct Place {
     kinds: Vec<At>,
 }
 
+struct PlatformNames {
+    places: Vec<Place>,
+    below: HashMap<(Node, Word), Node>,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Is {
     Unknown,
@@ -1526,6 +1694,24 @@ impl Value {
             ..Self::of(of)
         }
     }
+
+    fn narrow_basic_integer(mut self, basic: bool) -> Self {
+        if basic
+            && self.of.is == Is::Outside(INT)
+            && self.of.arrays == 0
+            && self.number.is_some_and(|number| int32(number).is_none())
+        {
+            self.number = None;
+            self.bits = 0;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum BindingCheck {
+    Complete,
+    Limited,
 }
 
 struct Follower<'a> {
@@ -1548,10 +1734,16 @@ struct Follower<'a> {
     /// The names of types that take others, as they are declared.
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
+    invariant_constants: RefCell<HashMap<At, Option<BindingCheck>>>,
+    inherited_constants: RefCell<HashMap<(Node, At), Option<BindingCheck>>>,
+    constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
+    imports: SourceImports<'a>,
+    platform: &'a PlatformNames,
+    conditional_reads: RefCell<BTreeMap<(usize, bool), u32>>,
     depth: Cell<usize>,
     is_deep: Cell<bool>,
     /// Methods that make one kind of cipher and give it back.
-    made: HashMap<(Node, Word), Option<Algorithm>>,
+    made: HashMap<(Node, Word), (Option<Algorithm>, usize)>,
     /// Where addresses go, and the calls that open one.
     addresses: RefCell<Program>,
     openings: RefCell<Vec<(Occurrence, From)>>,
@@ -1572,6 +1764,8 @@ struct LibraryImport {
     is_static: bool,
     needs_use: bool,
 }
+
+type ProjectSource<'a> = (&'a Source, Option<&'a str>);
 
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     let mut all = std::mem::take(&mut into.dotnet);
@@ -1614,6 +1808,11 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     for source in all
         .sources
         .iter_mut()
+        .chain(
+            all.basic_variants
+                .iter_mut()
+                .flat_map(|(_, variants)| variants),
+        )
         .filter(|source| matches!(source.format, DotnetSource::Basic))
     {
         if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
@@ -1629,59 +1828,27 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             }
         }
     }
-    let has = |name| all.words.find(name).is_some();
-    let basic_commands = all.sources.iter().any(|source| source.basic) && has("Shell");
-    let basic_interaction = basic_commands || has("CreateObject");
-    let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
-    for id in libraries::signing_constants() {
-        all.words.number(id);
-    }
-    let mut places = vec![Place::default()];
-    let mut below = HashMap::new();
-    if basic_interaction {
-        all.words.number(INTERACTION);
-        let microsoft = place(&mut places, &mut below, ROOT, all.words.number("Microsoft"));
-        place(
-            &mut places,
-            &mut below,
-            microsoft,
-            all.words.number("VisualBasic"),
-        );
-    }
-    if is_started {
-        all.words.number(STARTS);
-        // `System.Diagnostics.Process.Start(…)`
-        let up = place(&mut places, &mut below, ROOT, all.words.number("System"));
-        place(&mut places, &mut below, up, all.words.number("Diagnostics"));
-    }
-    for (at, known) in API.types.iter().enumerate() {
-        let mut node = ROOT;
-        for part in known.path.split('.') {
-            let word = all.words.number(part);
-            node = place(&mut places, &mut below, node, word);
-            places[node as usize].namespace |= !known.library;
-        }
-        places[node as usize].known = Some(at);
-    }
-    for library in libraries::spaces() {
-        let mut node = ROOT;
-        for part in library.split('.') {
-            let word = all.words.number(part);
-            node = place(&mut places, &mut below, node, word);
-        }
-    }
-    // Names that are put together when they are looked for.
-    let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
+    let primary_sources: Vec<_> = all.sources.iter().collect();
+    let mut sources = primary_sources.clone();
+    let sizes = sources
+        .iter()
+        .copied()
+        .chain(all.basic_variants.iter().flat_map(|(_, variants)| variants))
+        .map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
-    let budget = Rc::new(Budget::new(work.saturating_add(WORK)));
+    let basic_membership: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            matches!(source.format, DotnetSource::Basic)
+                .then(|| basic_project_of(&all.basic_projects, &source.path))
+                .flatten()
+        })
+        .collect();
     let owners = ProjectOwners::new(&all.projects, &all.compile);
     let incomplete_projects = owners.incomplete_projects(&all, into);
-    let before = into.kept;
-    let imports = ProjectImports::new(&all, &owners, &budget, into);
-    let import_bytes = into.kept - before;
-    let mut primary = Vec::with_capacity(all.sources.len());
+    let mut primary_owners = Vec::with_capacity(sources.len());
     let mut linked: BTreeMap<&str, Vec<ProjectSource<'_>>> = BTreeMap::new();
-    for source in &all.sources {
+    for &source in &sources {
         let membership = owners.membership(source);
         if membership.unsure
             || matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
@@ -1695,109 +1862,308 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             into.missed(&source.path, PROJECT_MEMBERSHIP);
         }
         let mut projects = membership.projects();
-        primary.push(ProjectSource {
-            source,
-            owner: projects.next(),
-        });
+        primary_owners.push(projects.next());
         for owner in projects {
-            linked.entry(owner).or_default().push(ProjectSource {
-                source,
-                owner: Some(owner),
-            });
+            linked.entry(owner).or_default().push((source, Some(owner)));
         }
     }
-    for member in &primary {
-        if let Some(group) = member.owner.and_then(|owner| linked.get_mut(owner)) {
-            group.push(*member);
+    for (&source, &owner) in sources.iter().zip(&primary_owners) {
+        if let Some(group) = owner.and_then(|owner| linked.get_mut(owner)) {
+            group.push((source, owner));
         }
     }
-    let read = |into: &mut Cryptography, members: &[ProjectSource<'_>], places, below| {
+    let mut words = std::mem::take(&mut all.words);
+    let budget = Rc::new(Budget::new(work.saturating_add(WORK)));
+    let before = into.kept;
+    let scoped = ProjectImports::new(&all, &owners, &budget, into);
+    let import_bytes = into.kept - before;
+    let imports = SourceImports {
+        all: &all,
+        imports: &scoped,
+        basic_membership: &basic_membership,
+        owners: &primary_owners,
+        primary_sources: &primary_sources,
+        basic_variants: &all.basic_variants,
+    };
+    let constant_readers = RefCell::new(BTreeMap::new());
+    let mut budget = follow_sources(
+        into,
+        &sources,
+        &mut words,
+        &imports,
+        &(0..sources.len()).collect::<Vec<_>>(),
+        budget,
+        (!all.basic_variants.is_empty()).then_some(&constant_readers),
+    );
+    for members in linked.into_values() {
+        let (files, owners): (Vec<_>, Vec<_>) = members.into_iter().unzip();
+        let imports = SourceImports {
+            basic_membership: &vec![None; files.len()],
+            owners: &owners,
+            primary_sources: &files,
+            basic_variants: &[],
+            ..imports
+        };
         follow_sources(
             into,
-            &all,
-            (&imports, members),
-            places,
-            below,
-            is_started,
+            &files,
+            &mut words,
+            &imports,
+            &(0..files.len()).collect::<Vec<_>>(),
             Rc::clone(&budget),
+            None,
         );
-    };
-    if linked.is_empty() {
-        read(into, &primary, places, below);
-    } else {
-        read(into, &primary, places.clone(), below.clone());
-        for members in linked.into_values() {
-            if budget.unpack(8 * places.len()).is_some() {
-                // Each reader gives its own meaning to types, aliases, and values.
-                read(into, &members, places.clone(), below.clone());
-            } else {
-                for member in members {
-                    into.missed(&member.source.path, SPENT);
+    }
+    let constant_readers = constant_readers.into_inner();
+    let mut changing = BTreeSet::new();
+    let mut first_change = BTreeMap::new();
+    let mut combinations = BTreeMap::new();
+    let mut alternate_reads = BTreeMap::new();
+    let mut skipped = BTreeSet::new();
+    for (at, variants) in &all.basic_variants {
+        let primary = sources[*at];
+        let bindings_change = variants
+            .iter()
+            .any(|variant| different_declarations(&variant.unit, &primary.unit));
+        let mut selected = vec![*at];
+        let mut seen = BTreeSet::from([*at]);
+        if sources.len() > 1 && bindings_change {
+            into.missed(&primary.path, basic::CONDITIONAL);
+        }
+        if sources.len() > 1
+            && (bindings_change
+                || variants.iter().any(|variant| {
+                    variant.unit.usings != primary.unit.usings
+                        || different_constants(&variant.unit, &primary.unit)
+                        || different_return_bodies(&variant.unit, &primary.unit)
+                }))
+        {
+            changing.insert(*at);
+            let mut index = 0;
+            budget.begin(sources.len());
+            'callers: while let Some(&source) = selected.get(index) {
+                for (&(_, caller), &line) in
+                    constant_readers.range((source, 0)..=(source, usize::MAX))
+                {
+                    if budget.spend(1).is_none() {
+                        skipped.insert(*at);
+                        break 'callers;
+                    }
+                    if seen.insert(caller) {
+                        if *first_change.entry(caller).or_insert(*at) != *at {
+                            combinations.entry(caller).or_insert(line);
+                        }
+                        selected.push(caller);
+                    }
                 }
+                index += 1;
             }
         }
+        for variant in variants {
+            if budget.is_over() {
+                into.missed(&primary.path, SPENT);
+                break;
+            }
+            sources[*at] = variant;
+            let mut paired = Vec::new();
+            let mut reading = selected.clone();
+            let configuration = variant.configuration;
+            let project = basic_membership[*at];
+            if project.is_some() && configuration.symbols != 0 {
+                budget.begin(sources.len());
+                for (other, choices) in &all.basic_variants {
+                    if budget.spend(1 + choices.len()).is_none() {
+                        skipped.insert(*at);
+                        break;
+                    }
+                    if other == at || !same_project(project, basic_membership[*other]) {
+                        continue;
+                    }
+                    let current = sources[*other].configuration;
+                    let values = current.symbols & configuration.values;
+                    if values == current.values {
+                        continue;
+                    }
+                    if let Some(choice) = choices
+                        .iter()
+                        .find(|choice| choice.configuration.values == values)
+                    {
+                        sources[*other] = choice;
+                        paired.push(*other);
+                        if !seen.contains(other) {
+                            reading.push(*other);
+                        }
+                    }
+                }
+            }
+            let readers = RefCell::new(BTreeMap::new());
+            budget = follow_sources(
+                into,
+                &sources,
+                &mut words,
+                &imports,
+                &reading,
+                budget,
+                Some(&readers),
+            );
+            for (edge, line) in readers.into_inner() {
+                let provider = sources[edge.0].configuration;
+                if paired.binary_search(&edge.0).is_ok()
+                    && !provider.open
+                    && provider.symbols & !configuration.symbols == 0
+                {
+                    continue;
+                }
+                let read = alternate_reads.entry(edge).or_insert((Some(*at), line));
+                if read.0 != Some(*at) {
+                    read.0 = None;
+                }
+            }
+            for other in paired {
+                sources[other] = &all.sources[other];
+            }
+        }
+        if budget.is_over() && changing.contains(at) {
+            skipped.insert(*at);
+        }
+        sources[*at] = primary;
+    }
+    let mut open = BTreeMap::new();
+    for ((provider, caller), (swap, line)) in alternate_reads {
+        if changing.contains(&provider) && swap != Some(provider)
+            || first_change
+                .get(&provider)
+                .is_some_and(|&root| swap != Some(root))
+            || combinations.contains_key(&provider)
+        {
+            open.entry(caller).or_insert(line);
+        }
+    }
+    for (caller, line) in open {
+        combinations.entry(caller).or_insert(line);
+    }
+    unresolved_callers(&constant_readers, skipped, &mut combinations);
+    for (caller, line) in combinations {
+        into.missed(
+            &sources[caller].path,
+            format!("conditional value not resolved at line {line}"),
+        );
     }
     into.kept -= import_bytes;
 }
 
+fn unresolved_callers(
+    readers: &BTreeMap<(usize, usize), u32>,
+    mut seen: BTreeSet<usize>,
+    unresolved: &mut BTreeMap<usize, u32>,
+) {
+    let mut pending: Vec<_> = seen.iter().copied().collect();
+    while let Some(source) = pending.pop() {
+        for (&(_, caller), &line) in readers.range((source, 0)..=(source, usize::MAX)) {
+            unresolved.entry(caller).or_insert(line);
+            if seen.insert(caller) {
+                pending.push(caller);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-struct ProjectSource<'a> {
-    source: &'a Source,
-    owner: Option<&'a str>,
+struct SourceImports<'a> {
+    all: &'a Files,
+    imports: &'a ProjectImports<'a>,
+    basic_membership: &'a [Option<&'a BasicProject>],
+    owners: &'a [Option<&'a str>],
+    primary_sources: &'a [&'a Source],
+    basic_variants: &'a [(usize, Vec<Source>)],
 }
 
 fn follow_sources(
     into: &mut Cryptography,
-    all: &Files,
-    (imports, members): (&ProjectImports<'_>, &[ProjectSource<'_>]),
-    places: Vec<Place>,
-    below: HashMap<(Node, Word), Node>,
-    is_started: bool,
+    sources: &[&Source],
+    words: &mut Words,
+    imports: &SourceImports<'_>,
+    selected: &[usize],
     budget: Rc<Budget>,
-) {
-    let files: Vec<_> = members.iter().map(|member| member.source).collect();
-    let mut follower = Follower {
-        files: &files,
-        words: &all.words,
-        places,
-        below,
-        nodes: Vec::new(),
-        usings: Vec::new(),
-        read_bodies: Vec::new(),
-        imported: BTreeMap::new(),
-        bound: RefCell::default(),
-        fields: HashMap::new(),
-        methods: HashMap::new(),
-        extensions: HashMap::new(),
+    constant_readers: Option<&RefCell<BTreeMap<(usize, usize), u32>>>,
+) -> Rc<Budget> {
+    budget.begin(0);
+    if budget.spend(sources.len() + API.types.len()).is_none() {
+        for &at in selected {
+            into.missed(&sources[at].path, SPENT);
+        }
+        return budget;
+    }
+    let has = |name| words.find(name).is_some();
+    let basic_commands = sources.iter().any(|source| source.basic) && has("Shell");
+    let basic_interaction = basic_commands || has("CreateObject");
+    let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
+    for id in libraries::signing_constants() {
+        words.number(id);
+    }
+    let mut places = vec![Place::default()];
+    let mut below = HashMap::new();
+    if basic_interaction {
+        words.number(INTERACTION);
+        let microsoft = place(&mut places, &mut below, ROOT, words.number("Microsoft"));
+        place(
+            &mut places,
+            &mut below,
+            microsoft,
+            words.number("VisualBasic"),
+        );
+    }
+    if is_started {
+        words.number(STARTS);
+        // `System.Diagnostics.Process.Start(…)`
+        let up = place(&mut places, &mut below, ROOT, words.number("System"));
+        place(&mut places, &mut below, up, words.number("Diagnostics"));
+    }
+    for (at, known) in API.types.iter().enumerate() {
+        let mut node = ROOT;
+        for part in known.path.split('.') {
+            let word = words.number(part);
+            node = place(&mut places, &mut below, node, word);
+            places[node as usize].namespace |= !known.library;
+        }
+        places[node as usize].known = Some(at);
+    }
+    for library in libraries::spaces() {
+        let mut node = ROOT;
+        for part in library.split('.') {
+            let word = words.number(part);
+            node = place(&mut places, &mut below, node, word);
+        }
+    }
+    let platform = PlatformNames { places, below };
+    let mut follower = Follower::new(
+        sources,
+        words,
+        *imports,
+        &platform,
         budget,
-        above: RefCell::default(),
-        generic: RefCell::default(),
-        constants: RefCell::default(),
-        depth: Cell::new(0),
-        is_deep: Cell::new(false),
-        made: HashMap::new(),
-        addresses: RefCell::default(),
-        openings: RefCell::default(),
-        spots: RefCell::default(),
-        hashed: RefCell::default(),
-        inner: RefCell::default(),
-        reached: RefCell::default(),
-        basic_unbound: Cell::new(false),
-    };
+        constant_readers,
+    );
     follower.addresses.get_mut().notes.is_on = is_started;
     let before = into.kept;
-    follower.declare(into, members, all, imports);
+    if !follower.declare(Some(into)) {
+        into.kept = before;
+        for &at in selected {
+            into.missed(&sources[at].path, SPENT);
+        }
+        return follower.budget;
+    }
     let using_bytes = into.kept - before;
-    let mut is_spent = vec![false; files.len()];
-    let mut unbound = vec![false; files.len()];
+    let mut is_spent = vec![false; selected.len()];
+    let mut unbound = vec![false; selected.len()];
     for step in [Follower::ciphers, Follower::uses] {
-        for (at, member) in members.iter().enumerate() {
-            let source = member.source;
+        for (index, &at) in selected.iter().enumerate() {
+            let source = sources[at];
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
             follower.basic_unbound.set(false);
             step(&mut follower, into, at);
-            if follower.basic_unbound.get() && !std::mem::replace(&mut unbound[at], true) {
+            if follower.basic_unbound.get() && !std::mem::replace(&mut unbound[index], true) {
                 into.missed(
                     &source.path,
                     "has a Visual Basic name in a cryptography namespace that is not resolved",
@@ -1806,14 +2172,26 @@ fn follow_sources(
             if follower.is_deep.get() {
                 into.missed(&source.path, "has code that goes too deep to be read");
             }
-            if follower.budget.is_spent() && !std::mem::replace(&mut is_spent[at], true) {
+            if follower.budget.is_spent() && !std::mem::replace(&mut is_spent[index], true) {
                 into.missed(&source.path, SPENT);
             }
         }
     }
+    for (&(file, limited), &line) in follower.conditional_reads.get_mut().iter() {
+        let reason = if limited {
+            "conditional lookup exceeded its variant limit"
+        } else {
+            "conditional value not resolved"
+        };
+        into.missed(&sources[file].path, format!("{reason} at line {line}"));
+    }
     follower.connections(into);
-    drop(follower);
     into.kept -= using_bytes;
+    follower.budget
+}
+
+fn same_project(left: Option<&BasicProject>, right: Option<&BasicProject>) -> bool {
+    left.map(std::ptr::from_ref) == right.map(std::ptr::from_ref)
 }
 
 fn project_folder<'a>(projects: &BTreeSet<String>, path: &'a str) -> &'a str {
@@ -2396,12 +2774,21 @@ fn place(
 
 impl<'a> Follower<'a> {
     fn keep_usings(
-        into: &mut Cryptography,
+        &self,
+        into: Option<&mut Cryptography>,
         path: &str,
         usings: &mut Vec<&'a Using>,
         count: usize,
         imports: impl IntoIterator<Item = &'a Using>,
     ) -> bool {
+        let Some(into) = into else {
+            // A conditional lookup uses a temporary declaration scope only.
+            if self.budget.spend(count * size_of::<&Using>()).is_none() {
+                return false;
+            }
+            usings.extend(imports);
+            return true;
+        };
         let needs = usings.len() + count;
         let before = usings.capacity();
         if needs > before {
@@ -2429,6 +2816,50 @@ impl<'a> Follower<'a> {
         }
         usings.extend(imports);
         true
+    }
+
+    fn new(
+        files: &'a [&'a Source],
+        words: &'a Words,
+        imports: SourceImports<'a>,
+        platform: &'a PlatformNames,
+        budget: Rc<Budget>,
+        constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
+    ) -> Self {
+        Self {
+            files,
+            words,
+            places: platform.places.clone(),
+            below: platform.below.clone(),
+            nodes: Vec::new(),
+            usings: Vec::new(),
+            read_bodies: Vec::new(),
+            imported: BTreeMap::new(),
+            bound: RefCell::default(),
+            fields: HashMap::new(),
+            methods: HashMap::new(),
+            extensions: HashMap::new(),
+            budget,
+            above: RefCell::default(),
+            generic: RefCell::default(),
+            constants: RefCell::default(),
+            invariant_constants: RefCell::default(),
+            inherited_constants: RefCell::default(),
+            constant_readers,
+            imports,
+            platform,
+            conditional_reads: RefCell::default(),
+            depth: Cell::new(0),
+            is_deep: Cell::new(false),
+            made: HashMap::new(),
+            addresses: RefCell::default(),
+            openings: RefCell::default(),
+            spots: RefCell::default(),
+            hashed: RefCell::default(),
+            inner: RefCell::default(),
+            reached: RefCell::default(),
+            basic_unbound: Cell::new(false),
+        }
     }
 
     fn usings(&self, file: usize, at: u32) -> impl Iterator<Item = (&'a [Word], &'a Using)> + '_ {
@@ -2599,13 +3030,13 @@ impl<'a> Follower<'a> {
     }
 
     /// Give everything that is declared its place.
-    fn declare(
-        &mut self,
-        into: &mut Cryptography,
-        members: &[ProjectSource<'a>],
-        all: &'a Files,
-        imports: &'a ProjectImports<'a>,
-    ) {
+    fn declare(&mut self, mut into: Option<&mut Cryptography>) -> bool {
+        let SourceImports {
+            all,
+            imports,
+            owners,
+            ..
+        } = self.imports;
         let mut razor_imports = [BTreeMap::new(), BTreeMap::new()];
         for source in self.files {
             if let Some(razor) = source.razor {
@@ -2615,12 +3046,19 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        for (file, &ProjectSource { source, owner, .. }) in members.iter().enumerate() {
+        for (file, (&source, &owner)) in self.files.iter().zip(owners).enumerate() {
             let unit = &source.unit;
             self.budget.begin(unit.size());
+            if self
+                .budget
+                .spend(1 + unit.fields.len() + unit.methods.len())
+                .is_none()
+            {
+                return false;
+            }
             let mut usings = Vec::new();
-            Self::keep_usings(
-                into,
+            self.keep_usings(
+                into.as_deref_mut(),
                 &source.path,
                 &mut usings,
                 unit.usings.len(),
@@ -2629,8 +3067,8 @@ impl<'a> Follower<'a> {
             if source.basic {
                 if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
                     if self.budget.spend(project.imports.len() * 8).is_some() {
-                        Self::keep_usings(
-                            into,
+                        self.keep_usings(
+                            into.as_deref_mut(),
                             &source.path,
                             &mut usings,
                             project.imports.len(),
@@ -2653,30 +3091,46 @@ impl<'a> Follower<'a> {
             if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor) && !source.basic
             {
                 if project.is_none() && build.membership_unsure {
-                    into.missed(&source.path, PROJECT_MEMBERSHIP);
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, PROJECT_MEMBERSHIP);
+                    }
                 }
                 if build.imports_unsure
                     || project.is_some_and(|(_, project)| project.imports_unsure)
                 {
-                    into.missed(&source.path, PROJECT_IMPORTS);
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, PROJECT_IMPORTS);
+                    }
                 }
                 if let Some(reason) = imports
                     .limited
                     .or_else(|| project.and_then(|(_, project)| project.import_limit.get()))
                 {
-                    into.missed(&source.path, reason);
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, reason);
+                    }
                 }
                 if let Some(globals) = owner.and_then(|owner| imports.declared.get(owner)) {
                     let count = globals.known.len() + globals.unresolved.len();
                     if globals.unsure {
-                        into.missed(&source.path, PROJECT_MEMBERSHIP);
+                        if let Some(into) = &mut into {
+                            into.missed(&source.path, PROJECT_MEMBERSHIP);
+                        }
                     }
                     if self.budget.spend(count).is_some() {
                         let scoped = globals.known.iter().copied().chain(&globals.unresolved);
                         read_bodies |= count != 0
-                            && Self::keep_usings(into, &source.path, &mut usings, count, scoped);
+                            && self.keep_usings(
+                                into.as_deref_mut(),
+                                &source.path,
+                                &mut usings,
+                                count,
+                                scoped,
+                            );
                     } else {
-                        into.missed(&source.path, SPENT);
+                        if let Some(into) = &mut into {
+                            into.missed(&source.path, SPENT);
+                        }
                     }
                 }
             }
@@ -2689,6 +3143,9 @@ impl<'a> Follower<'a> {
                     .and_then(|razor| razor_imports[razor.index()].get(at))
                     .map_or(&[][..], |imports| imports.as_slice());
                 if self.budget.spend(8 + all.len() + razor.len()).is_none() {
+                    let Some(into) = &mut into else {
+                        return false;
+                    };
                     into.missed(&source.path, SPENT);
                     break;
                 }
@@ -2707,8 +3164,14 @@ impl<'a> Follower<'a> {
                     })
                     .chain(razor);
                 let count = shared.clone().count();
-                read_bodies |=
-                    count != 0 && Self::keep_usings(into, &source.path, &mut usings, count, shared);
+                read_bodies |= count != 0
+                    && self.keep_usings(
+                        into.as_deref_mut(),
+                        &source.path,
+                        &mut usings,
+                        count,
+                        shared,
+                    );
                 if at == root {
                     break;
                 }
@@ -2719,7 +3182,9 @@ impl<'a> Follower<'a> {
             let mut nodes = Vec::new();
             for (number, kind) in unit.kinds.iter().enumerate() {
                 let mut node = ROOT;
-                self.budget.spend(kind.path.len() * 4);
+                if self.budget.spend(kind.path.len() * 4).is_none() {
+                    return false;
+                }
                 for word in &kind.path {
                     node = place(&mut self.places, &mut self.below, node, *word);
                     self.places[node as usize].namespace = true;
@@ -2745,6 +3210,7 @@ impl<'a> Follower<'a> {
             }
             self.nodes.push(nodes);
         }
+        true
     }
 
     fn below(&self, node: Node, word: Word, count: usize) -> Option<Node> {
@@ -3057,7 +3523,6 @@ impl<'a> Follower<'a> {
             true => None,
             false => self.walk(file, node, written, 0),
         };
-        let found = found.filter(|found| self.is_type(*found));
         if self.files[file].basic && found.is_none() {
             if let Some(end) = written
                 .path
@@ -3078,7 +3543,7 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        let mut out = match found {
+        let mut out = match found.filter(|found| self.is_type(*found)) {
             Some(found) => self.type_of(found),
             None => {
                 // What is called so without saying where it is from.
@@ -3260,6 +3725,14 @@ impl<'a> Follower<'a> {
         self.resolve(at.0, node, written)
     }
 
+    fn variants_of(&self, file: usize) -> &[Source] {
+        self.imports
+            .basic_variants
+            .binary_search_by_key(&file, |(file, _)| *file)
+            .ok()
+            .map_or(&[], |index| self.imports.basic_variants[index].1.as_slice())
+    }
+
     /// What a constant is.
     fn constant(&self, at: At, span: Span) -> Value {
         if let Some(known) = self.constants.borrow().get(&at) {
@@ -3285,9 +3758,241 @@ impl<'a> Follower<'a> {
             bits: value.bits,
             from: value.from,
             ..Value::of(of)
-        };
+        }
+        .narrow_basic_integer(self.files[at.0].basic);
         self.constants.borrow_mut().insert(at, value.clone());
         value
+    }
+
+    fn constant_stays(&self, field: At) -> Option<BindingCheck> {
+        if let Some(&stays) = self.invariant_constants.borrow().get(&field) {
+            return stays;
+        }
+        let stays = self.invariant_constant(field, 0);
+        if !self.budget.is_spent() {
+            self.invariant_constants.borrow_mut().insert(field, stays);
+        }
+        stays
+    }
+
+    fn inherited_constant_stays(&self, node: Node, name: Word, field: At) -> Option<BindingCheck> {
+        if let Some(&stays) = self.inherited_constants.borrow().get(&(node, field)) {
+            return stays;
+        }
+        let stays = self.constant_stays(field).and_then(|value| {
+            let &(file, kind) = self.places[node as usize].kinds.first()?;
+            let path = &self.unit(file).kinds[kind].path;
+            let binding = self.same_binding_in_variants(field, |variant| {
+                variant.field(variant.path_after(ROOT, path, |_| 0, false)?, name)
+            })?;
+            Some(value.max(binding))
+        });
+        if !self.budget.is_spent() {
+            self.inherited_constants
+                .borrow_mut()
+                .insert((node, field), stays);
+        }
+        stays
+    }
+
+    fn invariant_constant(&self, (file, member): At, depth: usize) -> Option<BindingCheck> {
+        if depth >= MAX_CONSTANTS {
+            return None;
+        }
+        let unit = self.unit(file);
+        let field = &unit.fields[member];
+        let span = field.constant?;
+        let owner = &unit.kinds[field.kind as usize];
+        if !matches!(field.of.path.as_slice(), [word] if is_built_in(*word))
+            || field.of.arrays != 0
+            || !field.of.arguments.is_empty()
+        {
+            return None;
+        }
+        let tokens = || constant_tokens(unit, span);
+        for source in
+            std::iter::once(self.imports.primary_sources[file]).chain(self.variants_of(file))
+        {
+            let other = &source.unit;
+            self.budget.spend(1 + tokens().len())?;
+            if other.left_out.is_some() {
+                return None;
+            }
+            if std::ptr::eq(other, unit) {
+                continue;
+            }
+            self.budget
+                .spend(other.fields.len() * (1 + owner.path.len()))?;
+            let matching = other.fields.iter().find(|candidate| {
+                candidate.name == field.name
+                    && other.kinds[candidate.kind as usize].path == owner.path
+            })?;
+            let kind = &other.kinds[matching.kind as usize];
+            if matching.of != field.of
+                || matching.reach != field.reach
+                || kind.form != owner.form
+                || !tokens().eq(constant_tokens(other, matching.constant?))
+            {
+                return None;
+            }
+        }
+        let mut check = BindingCheck::Complete;
+        let mut tokens = (span.0..span.1).zip(tokens()).peekable();
+        while let Some((at, token)) = tokens.next() {
+            match token {
+                What::Number(_)
+                | What::Text(_)
+                | What::Letter(_)
+                | What::Name(TRUE | FALSE)
+                | What::Sign(
+                    b'(' | b')' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!'
+                    | b'~' | FLOAT_DIV | INT_DIV | BASIC_MOD | SHIFT,
+                ) => {}
+                What::Name(name) if is_free(name) => {
+                    let mut last = at;
+                    let mut count = 1;
+                    while matches!(tokens.peek(), Some((_, What::Sign(b'.' | SCOPE)))) {
+                        if count == MAX_LINE {
+                            return None;
+                        }
+                        tokens.next();
+                        let (position, What::Name(_)) = tokens.next()? else {
+                            return None;
+                        };
+                        count += 1;
+                        last = position;
+                    }
+                    if matches!(tokens.peek(), Some((_, What::Sign(b'(')))) {
+                        return None;
+                    }
+                    let (dependency, binding) =
+                        self.constant_dependency((file, member), (at - span.0, last + 1 - span.0))?;
+                    check = check
+                        .max(binding)
+                        .max(self.invariant_constant(dependency, depth + 1)?);
+                }
+                _ => return None,
+            }
+        }
+        Some(check)
+    }
+
+    fn constant_dependency(&self, initializer: At, reference: Span) -> Option<(At, BindingCheck)> {
+        let (path, field_name) = self.field_name(initializer);
+        let field = self.reference_field(initializer, reference)?;
+        let check = self.same_binding_in_variants(field, |variant| {
+            let scope = variant.path_after(ROOT, path, |_| 0, false)?;
+            let origin = *variant.fields.get(&(scope, field_name))?;
+            if origin.0 != initializer.0 {
+                return None;
+            }
+            variant.reference_field(origin, reference)
+        })?;
+        Some((field, check))
+    }
+
+    fn reference_field(&self, (file, member): At, reference: Span) -> Option<At> {
+        let field = &self.unit(file).fields[member];
+        let (start, end) = field.constant?;
+        let stop = start.checked_add(reference.1)?;
+        if stop > end {
+            return None;
+        }
+        let mut walker = Walker::new(self, file, field.kind, (start + reference.0, stop));
+        walker.qualifying = true;
+        walker.expression(None);
+        (walker.at == stop as usize)
+            .then_some(walker.binding)
+            .flatten()
+    }
+
+    fn field_name(&self, (file, member): At) -> (&[Word], Word) {
+        let unit = self.unit(file);
+        let field = &unit.fields[member];
+        (&unit.kinds[field.kind as usize].path, field.name)
+    }
+
+    fn same_binding_in_variants(
+        &self,
+        field: At,
+        lookup: impl Fn(&Follower<'_>) -> Option<At>,
+    ) -> Option<BindingCheck> {
+        let mut variations = Vec::new();
+        let mut count: usize = 1;
+        for (file, alternatives) in self.imports.basic_variants {
+            let mut choices = vec![self.files[*file]];
+            for source in std::iter::once(self.imports.primary_sources[*file]).chain(alternatives) {
+                if source.unit.left_out.is_some() {
+                    return None;
+                }
+                if choices.iter().any(|&choice| std::ptr::eq(source, choice)) {
+                    continue;
+                }
+                let mut different = true;
+                for choice in &choices {
+                    self.budget
+                        .spend(choice.unit.size().saturating_add(source.unit.size()))?;
+                    if !different_lookup_inputs(&choice.unit, &source.unit) {
+                        different = false;
+                        break;
+                    }
+                }
+                if different {
+                    choices.push(source);
+                }
+            }
+            if choices.len() > 1 {
+                if choices.len() > MAX_LOOKUP_VARIANTS / count {
+                    return Some(BindingCheck::Limited);
+                }
+                count *= choices.len();
+                variations.push((*file, choices));
+            }
+        }
+        if count == 1 {
+            return Some(BindingCheck::Complete);
+        }
+
+        let mut sources = self.files.to_vec();
+        // Replay declaration lookup in the other distinct source configurations.
+        for mut version in 1..count {
+            for (file, choices) in &variations {
+                sources[*file] = choices[version % choices.len()];
+                version /= choices.len();
+            }
+            self.same_binding(&sources, field, &lookup)?;
+        }
+        Some(BindingCheck::Complete)
+    }
+
+    fn same_binding(
+        &self,
+        sources: &[&Source],
+        field: At,
+        lookup: impl Fn(&Follower<'_>) -> Option<At>,
+    ) -> Option<()> {
+        self.budget
+            .spend(sources.len() + self.platform.places.len())?;
+        let allowance = self.budget.of_file();
+        let mut alternate = Follower::new(
+            sources,
+            self.words,
+            self.imports,
+            self.platform,
+            Rc::new(Budget::of(allowance)),
+            None,
+        );
+        let same = if alternate.declare(None) && !alternate.budget.is_spent() {
+            alternate.budget.begin(0);
+            lookup(&alternate).is_some_and(|found| {
+                found.0 == field.0 && alternate.field_name(found) == self.field_name(field)
+            })
+        } else {
+            false
+        };
+        self.budget
+            .spend(allowance - alternate.budget.left() as usize)?;
+        (same && !alternate.budget.is_spent()).then_some(())
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -3315,9 +4020,9 @@ impl<'a> Follower<'a> {
             let only = first.filter(|first| made.all(|other| other == *first));
             let only = only.or(gives.and_then(|gives| cipher(gives.name)));
             let node = self.nodes[file][body.kind as usize];
-            let known = self.made.entry((node, body.name)).or_insert(only);
-            if *known != only {
-                *known = None;
+            let known = self.made.entry((node, body.name)).or_insert((only, file));
+            if known.0 != only {
+                known.0 = None;
             }
         }
     }
@@ -3763,6 +4468,7 @@ struct Walker<'a, 'b, 'c> {
     end: usize,
     depth: usize,
     locals: Locals,
+    scoped: bool,
     /// Where the statement behind an `else` ends, as far as that is known.
     else_ends: HashMap<usize, usize>,
     /// Methods inside of this one, by what they give back.
@@ -3774,6 +4480,8 @@ struct Walker<'a, 'b, 'c> {
     returned: Option<Taker>,
     /// Finds are only noted with one.
     reader: Option<&'b mut Reader<'c>>,
+    qualifying: bool,
+    binding: Option<At>,
     /// The ciphers that are made.
     made: Vec<Algorithm>,
     /// The number of the last line where a program is started or made ready.
@@ -3793,12 +4501,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             end: to as usize,
             depth: 0,
             locals: Locals::default(),
+            scoped: false,
             else_ends: HashMap::new(),
             inner: HashMap::new(),
             gives: None,
             given: Type::unknown(),
             returned: None,
             reader: None,
+            qualifying: false,
+            binding: None,
             made: Vec::new(),
             spot: None,
             caller: None,
@@ -3906,7 +4617,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             // `class OldBox : Box<DESCryptoServiceProvider>`
             self.names(&line_above[0].arguments, line);
             let methods = self.all.methods.get(&(node, CTOR));
-            self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given);
+            self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given, line);
         }
         if let Some(above) = above {
             self.known(above, ".ctor", &given, line);
@@ -3947,6 +4658,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn statements(&mut self) {
         let mark = self.locals.mark();
+        let enclosing = self.scoped;
         let mut scopes = Vec::<Scope>::new();
         let mut pending = None::<(usize, usize)>;
         while self.at < self.end {
@@ -3995,12 +4707,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     pending = Some((start, end));
                 }
             }
+            self.scoped = enclosing || !scopes.is_empty();
             self.statement();
             if self.at == before {
                 self.at += 1;
             }
         }
         self.locals.restore(mark);
+        self.scoped = enclosing;
     }
 
     fn statement_scope(&mut self, limit: usize) -> Option<(usize, usize)> {
@@ -4355,7 +5069,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         local: None,
                         of,
                         ..value
-                    };
+                    }
+                    .narrow_basic_integer(!is_open && self.all.files[self.file].basic);
                     self.keeps(&mut value);
                     self.locals.insert(name, value);
                     let next = self.code.name(self.at + 1).filter(|_| self.is(b','));
@@ -4482,7 +5197,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 _ => break,
             };
             let strength = match sign {
-                b'=' | ADDS | CHANGES => 1,
+                b'=' | ADDS | CHANGES | RESIZES | PRESERVES => 1,
                 b'?' => 2,
                 OTHERWISE => 3,
                 EITHER => 4,
@@ -4494,8 +5209,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 b'<' | b'>' | LESS | MORE => 10,
                 SHIFT => 11,
                 b'+' | b'-' => 12,
-                b'*' | b'/' | b'%' => 13,
-                RANGE => 14,
+                BASIC_MOD => 13,
+                INT_DIV => 14,
+                b'*' | b'/' | b'%' | FLOAT_DIV => 15,
+                RANGE => 16,
                 _ => break,
             };
             if strength < least {
@@ -4503,7 +5220,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             self.at += 1;
             match sign {
-                b'=' | ADDS | CHANGES => {
+                b'=' | ADDS | CHANGES | RESIZES | PRESERVES => {
                     let of = left.of.clone();
                     let right = self.binary(1, Some(&of));
                     self.set(&left, &right, sign);
@@ -4569,8 +5286,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             b'+' => a.checked_add(b),
             b'-' => a.checked_sub(b),
             b'*' => a.checked_mul(b),
-            b'/' => a.checked_div(b),
-            b'%' => a.checked_rem(b),
+            b'/' | INT_DIV => a.checked_div(b),
+            b'%' | BASIC_MOD => a.checked_rem(b),
+            FLOAT_DIV
+                if !left.is_choice
+                    && !right.is_choice
+                    && left.of.arrays == 0
+                    && right.of.arrays == 0
+                    && matches!(left.of.is, Is::Outside(INT | LONG_TYPE) | Is::Unknown)
+                    && matches!(right.of.is, Is::Outside(INT | LONG_TYPE) | Is::Unknown)
+                    && a.unsigned_abs() <= 1 << 53
+                    && b.unsigned_abs() <= 1 << 53
+                    && a.checked_rem(b) == Some(0) =>
+            {
+                a.checked_div(b)
+            }
             SHIFT => a.checked_shl(u32::try_from(b).ok()?),
             _ => None,
         });
@@ -4589,7 +5319,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             from,
             ..Value::of(match sign {
                 b'|' | b'&' | b'^' => of,
-                b'+' | b'-' | b'*' | b'/' | b'%' | SHIFT if number.is_some() => {
+                b'+' | b'-' | b'*' | b'/' | b'%' | INT_DIV | BASIC_MOD | SHIFT
+                    if number.is_some() =>
+                {
                     Type::of(Is::Outside(INT))
                 }
                 _ => Type::unknown(),
@@ -4599,6 +5331,58 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// Something gets another value.
     fn set(&mut self, left: &Value, right: &Value, sign: u8) {
+        if matches!(sign, RESIZES | PRESERVES) {
+            let mut replacement = Value::of(left.of.clone());
+            if sign == PRESERVES {
+                let length = right.number.and_then(int32).map(|upper| upper + 1);
+                if let Some(length) = length.filter(|&length| length >= 0) {
+                    replacement.from = replacement.from.told(left.from.text.prefix(length));
+                } else if let Some(reader) = &mut self.reader {
+                    let line = self.code.line(self.at.saturating_sub(1));
+                    reader.into.missed(
+                        &reader.place.location,
+                        format!(
+                            "has a Visual Basic array resize with an open bound at line {line}"
+                        ),
+                    );
+                }
+            }
+            if let Some(name) = left.local {
+                if self.scoped {
+                    if let Some(local) = self.locals.get_mut(&name) {
+                        local.from.merge(&From::open());
+                        (local.number, local.text) = (None, None);
+                    }
+                    if let Some(reader) = &mut self.reader {
+                        let line = self.code.line(self.at.saturating_sub(1));
+                        reader.into.missed(
+                            &reader.place.location,
+                            format!(
+                            "has a Visual Basic array resize with an open result at line {line}"
+                        ),
+                        );
+                    }
+                } else {
+                    self.locals.insert(name, replacement);
+                }
+            } else if let Some(slot) = &left.slot {
+                if self.follows(&left.of) {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            "has a Visual Basic array resize through a member that is not resolved",
+                        );
+                    }
+                }
+                self.set_member(
+                    (&slot.owner, &slot.object),
+                    slot.name,
+                    replacement,
+                    slot.line,
+                );
+            }
+            return;
+        }
         if let Some(name) = left.local {
             if let Some(local) = self.locals.get_mut(&name) {
                 local.bits |= right.bits;
@@ -5067,7 +5851,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     is_type: false,
                     space: None,
                     ..value
-                };
+                }
+                .narrow_basic_integer(self.all.files[self.file].basic);
             }
         }
         self.at = start;
@@ -5135,7 +5920,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             true => self.arguments(methods.map_or(&[], Vec::as_slice)),
             false => Given::default(),
         };
-        self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given);
+        self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given, line);
         let object = Value::of(of.clone());
         let text = match of.is {
             Is::Outside(_) => self.noted(&object, ".ctor", &given, line),
@@ -5635,9 +6420,123 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
+    fn reads_value(&self, provider: usize, line: u32) {
+        if let Some(readers) = self.all.constant_readers {
+            if provider != self.file && self.all.budget.spend(8).is_some() {
+                readers
+                    .borrow_mut()
+                    .entry((provider, self.file))
+                    .or_insert(line);
+            }
+        }
+    }
+
+    fn configuration_agrees(&self, provider: usize) -> bool {
+        let membership = self.all.imports.basic_membership;
+        provider == self.file
+            || (membership[provider].is_some()
+                && membership[self.file].is_some()
+                && !same_project(membership[provider], membership[self.file]))
+            || self.all.files[self.file]
+                .configuration
+                .agrees(self.all.files[provider].configuration)
+    }
+
+    fn unresolved_binding(&self, line: u32) {
+        self.note_binding(line, false);
+    }
+
+    fn note_binding(&self, line: u32, limited: bool) {
+        self.all
+            .conditional_reads
+            .borrow_mut()
+            .entry((self.file, limited))
+            .or_insert(line);
+    }
+
+    fn agrees_with(&self, provider: usize, line: u32) -> bool {
+        let agrees = self.configuration_agrees(provider);
+        if !agrees {
+            self.unresolved_binding(line);
+        }
+        agrees
+    }
+
+    fn inherited_binding_agrees(&self, node: Node, name: Word, field: At, line: u32) -> bool {
+        if self.all.fields.get(&(node, name)) == Some(&field) {
+            return true;
+        }
+        let bases = self.all.line(node);
+        let lookup = std::iter::once(node).chain(bases.iter().filter_map(|of| self.all.own(of)));
+        let mut readers = BTreeSet::new();
+        let mut found = false;
+        for owner in lookup {
+            if self.all.fields.get(&(owner, name)) == Some(&field) {
+                found = true;
+                break;
+            }
+            let kinds = &self.all.places[owner as usize].kinds;
+            if self.all.budget.spend(1 + kinds.len()).is_none() {
+                break;
+            }
+            readers.extend(kinds.iter().map(|&(file, _)| file));
+        }
+        let agrees = readers.iter().all(|&file| self.configuration_agrees(file));
+        if found && !agrees {
+            match self.all.inherited_constant_stays(node, name, field) {
+                Some(BindingCheck::Complete) => return true,
+                Some(BindingCheck::Limited) => {
+                    self.note_binding(line, true);
+                    return false;
+                }
+                None => {}
+            }
+        }
+        for file in readers {
+            self.reads_value(file, line);
+        }
+        if found && agrees {
+            return true;
+        }
+        self.unresolved_binding(line);
+        false
+    }
+
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
+        if self.qualifying {
+            if self.at == self.end {
+                self.binding = Some(field);
+            }
+            return Value::unknown();
+        }
         let about = &self.all.unit(field.0).fields[field.1];
+        if about.constant.is_some()
+            && self
+                .all
+                .own(&owner)
+                .is_some_and(|node| !self.inherited_binding_agrees(node, name, field, line))
+        {
+            return Value::unknown();
+        }
+        let agrees = self.configuration_agrees(field.0);
+        if !agrees {
+            match self.all.constant_stays(field) {
+                Some(BindingCheck::Complete) => {}
+                Some(BindingCheck::Limited) => {
+                    self.note_binding(line, true);
+                    return Value::unknown();
+                }
+                None => {
+                    self.unresolved_binding(line);
+                    self.reads_value(field.0, line);
+                    return Value::unknown();
+                }
+            }
+        }
         if let Some(constant) = about.constant {
+            if agrees {
+                self.reads_value(field.0, line);
+            }
             let value = self.all.constant(field, constant);
             if let Some(text) = value.text {
                 self.says(text, line);
@@ -5646,7 +6545,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         // A property can make a cipher too.
         if !self.is_set() {
-            self.makes_cipher(self.all.nodes[field.0][about.kind as usize], name, true);
+            self.makes_cipher(
+                self.all.nodes[field.0][about.kind as usize],
+                name,
+                true,
+                line,
+            );
         }
         Value {
             slot: Some(Slot {
@@ -5663,7 +6567,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
-    fn makes_cipher(&mut self, node: Node, name: Word, is_property: bool) {
+    fn makes_cipher(&mut self, node: Node, name: Word, is_property: bool, line: u32) {
         let name = match is_property {
             true => {
                 let name = format!("get_{}", self.all.words.text(name));
@@ -5672,14 +6576,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             false => Some(name),
         };
         let made = name.and_then(|name| self.all.made.get(&(node, name)));
-        if let (Some(Some(cipher)), Some(reader)) = (made, &mut self.reader) {
+        let Some((Some(cipher), provider)) = made else {
+            return;
+        };
+        if !self.agrees_with(*provider, line) {
+            return;
+        }
+        if let Some(reader) = &mut self.reader {
             reader.cipher = Some(*cipher);
         }
     }
 
     /// Whether the value here is only put somewhere.
     fn is_set(&self) -> bool {
-        self.is(b'=')
+        self.is(b'=') || self.is(RESIZES) || self.is(PRESERVES)
     }
 
     /// `<RSA, string>` where that can be nothing else.
@@ -6054,9 +6964,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some(node) = all.own(of) {
             if let Some((node, methods)) = all.methods(node, name) {
                 let given = self.arguments(methods);
-                self.makes_cipher(node, name, false);
-                let method = self.gives_to(methods, None, &given);
-                return self.back(method);
+                self.makes_cipher(node, name, false, line);
+                let method = self.gives_to(methods, None, &given, line);
+                return self.back(method, line);
             }
             if let Some(field) = all.field(node, name) {
                 self.arguments(&[]);
@@ -6072,12 +6982,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         // `certificate.GetRSAPrivateKey()`
         if let Some(extends) = all.extensions.get(&name) {
             let given = self.arguments(&[]);
-            let method = self.gives_to(extends, Some(on), &given);
+            let method = self.gives_to(extends, Some(on), &given, line);
             if let Some(method) = method {
                 let node = all.nodes[method.0][all.method(method).kind as usize];
-                self.makes_cipher(node, name, false);
+                self.makes_cipher(node, name, false, line);
             }
-            return self.back(method);
+            return self.back(method, line);
         }
         let external = self.external_use(on, line);
         if let Some(extends) = API
@@ -6169,14 +7079,25 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn basic_late(&mut self, of: &Type, name: &str) {
-        if self.all.files[self.file].basic
-            && of.is == Is::Outside(OBJECT)
-            && of.arrays == 0
-            && !matches!(
-                name,
-                "ToString" | "GetType" | "GetHashCode" | "Equals" | "ReferenceEquals"
-            )
+        if matches!(
+            name,
+            "ToString" | "GetType" | "GetHashCode" | "Equals" | "ReferenceEquals"
+        ) {
+            return;
+        }
+        if of.arrays == 0
+            && self.all.files[self.file].basic
+            && matches!(of.is, Is::Outside(word) if self.all.words.text(word) == basic::GENERIC_PARAMETER)
         {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "has a Visual Basic member on a type parameter that is not resolved",
+                );
+            }
+            return;
+        }
+        if self.all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0 {
             if let Some(reader) = &mut self.reader {
                 reader.into.missed(
                     &reader.place.location,
@@ -6194,9 +7115,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let all = self.all;
         if let Some((node, methods)) = all.own(of).and_then(|node| all.methods(node, name)) {
-            let called = self.gives_to(methods, None, &Given::default())?;
-            self.makes_cipher(node, name, false);
-            return Some(self.back(Some(called)));
+            if self.qualifying {
+                return Some(Value::unknown());
+            }
+            let called = self.gives_to(methods, None, &Given::default(), line)?;
+            self.makes_cipher(node, name, false, line);
+            return Some(self.back(Some(called), line));
         }
         let known = all.known(of)?;
         let name = all.words.text(name);
@@ -6257,10 +7181,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// Give a method of the checkout its arguments, and say which one it is.
-    fn gives_to(&mut self, methods: &[At], on: Option<&Value>, given: &Given) -> Option<At> {
+    fn gives_to(
+        &mut self,
+        methods: &[At],
+        on: Option<&Value>,
+        given: &Given,
+        line: u32,
+    ) -> Option<At> {
         let mut all: Vec<&Value> = on.into_iter().chain(&given.values).collect();
         let at = self.all.fitting(methods, all.len())?;
         let method = self.all.method(at);
+        if !self.agrees_with(at.0, line) {
+            self.reads_value(at.0, line);
+            return None;
+        }
         let takes = &method.takes;
         // `Run("openssl", "dgst", "-md5")`, for one that takes `params string[]`.
         let rest;
@@ -6295,13 +7229,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// What a method of the checkout gives back.
-    fn back(&self, method: Option<At>) -> Value {
+    fn back(&self, method: Option<At>, line: u32) -> Value {
         let Some(at) = method else {
             return Value::unknown();
         };
+        let gives = &self.all.method(at).gives;
+        if gives.path.as_slice() != [VOID] {
+            self.reads_value(at.0, line);
+        }
         Value {
             from: self.taken(Taker::Given(at)),
-            ..Value::of(self.all.part(at, &self.all.method(at).gives))
+            ..Value::of(self.all.part(at, gives))
         }
     }
 
@@ -6617,6 +7555,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 uses.member(of.name, name);
             }
             reader.place.line = Some(line);
+            if of.space.starts_with(super::BOUNCY_CASTLE) {
+                crate::crypto::libraries::resolved_type(
+                    reader.into,
+                    &self.all.budget,
+                    &reader.place,
+                    &format!("{}.{name}", of.name),
+                    &of.path,
+                );
+            }
             let last = given.values.last();
             let number = last.and_then(|last| i32::try_from(last.number?).ok());
             let text = given.values.iter().rev().find_map(|value| value.text);
@@ -6636,7 +7583,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let iterations = iterations
                 .and_then(|at| given.values.get(at))
                 .filter(|value| !value.is_choice)
-                .and_then(|value| value.number);
+                .and_then(|value| value.number)
+                .and_then(int32);
             let work = password_work(&member, iterations, None);
             reader.member(
                 &member,
@@ -6685,6 +7633,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         given_back(overload.gives)
     }
+}
+
+fn int32(number: i64) -> Option<i64> {
+    i32::try_from(number).ok().map(i64::from)
 }
 
 /// What a value is as a text or list, for a command.

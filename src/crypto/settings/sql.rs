@@ -233,7 +233,95 @@ fn dollars(rest: &str) -> Option<(&str, &str)> {
     Some(rest.split_at(end + 2))
 }
 
+// SQLCipher API settings. Treat the pragmas as separate declarations,
+// so an intervening statement never borrows another connection's count.
+fn sqlcipher(reader: &mut Reader, tokens: &[(Token, u32)]) -> bool {
+    use super::super::{algorithms, WorkValue};
+    let [(Token::Name(pragma), _), (Token::Name(name), line), (Token::Mark('='), _), (token, _)] =
+        tokens
+    else {
+        return false;
+    };
+    if !pragma.eq_ignore_ascii_case("pragma") {
+        return false;
+    }
+    let value = match token {
+        Token::Name(s) | Token::Number(s) => *s,
+        Token::Text(s) => s,
+        _ => return false,
+    };
+    if name.eq_ignore_ascii_case("cipher") && value.eq_ignore_ascii_case("aes-256-cbc") {
+        reader.found(
+            algorithms::named("AES-CBC").unwrap().with(Some("256")),
+            None,
+            "SQLCipher cipher declaration",
+            *line,
+            Evidence::Config,
+        );
+        return true;
+    }
+    if name.eq_ignore_ascii_case("cipher_compatibility") {
+        let (count, hash) = match value {
+            "1" | "2" => (4000, "HMAC-SHA-1"),
+            "3" => (64000, "HMAC-SHA-1"),
+            "4" => (256000, "HMAC-SHA-512"),
+            _ => return false,
+        };
+        let symbol = "SQLCipher cipher_compatibility";
+        let place = reader.place(symbol, *line, Evidence::Config);
+        reader.into.found_with_work(
+            algorithms::named("PBKDF2").unwrap(),
+            None,
+            place,
+            Box::new([("iterations", WorkValue::Number(count))]),
+        );
+        reader.found(
+            algorithms::named(hash).unwrap(),
+            None,
+            symbol,
+            *line,
+            Evidence::Config,
+        );
+        return true;
+    }
+    let hash = if name.eq_ignore_ascii_case("cipher_kdf_algorithm") {
+        match value.to_ascii_uppercase().as_str() {
+            "PBKDF2_HMAC_SHA1" => "HMAC-SHA-1",
+            "PBKDF2_HMAC_SHA256" => "HMAC-SHA-256",
+            "PBKDF2_HMAC_SHA512" => "HMAC-SHA-512",
+            _ => return false,
+        }
+    } else if name.eq_ignore_ascii_case("kdf_iter") {
+        let Ok(n) = value.parse::<u64>() else {
+            return false;
+        };
+        let place = reader.place("SQLCipher kdf_iter", *line, Evidence::Config);
+        reader.into.found_with_work(
+            algorithms::named("PBKDF2").unwrap(),
+            None,
+            place,
+            Box::new([("iterations", WorkValue::Number(n))]),
+        );
+        return true;
+    } else {
+        return false;
+    };
+    for choice in ["PBKDF2", hash] {
+        reader.found(
+            algorithms::named(choice).unwrap(),
+            None,
+            "SQLCipher cipher_kdf_algorithm",
+            *line,
+            Evidence::Config,
+        );
+    }
+    true
+}
+
 fn tell(reader: &mut Reader, tokens: &[(Token, u32)]) {
+    if sqlcipher(reader, tokens) {
+        return;
+    }
     let is = |at: usize, name: &str| matches!(tokens.get(at), Some((Token::Name(word), _)) if word.eq_ignore_ascii_case(name));
     let mark = |at: usize, sign: char| matches!(tokens.get(at), Some((Token::Mark(mark), _)) if *mark == sign);
     let is_making = (0..tokens.len().min(4)).any(|at| {

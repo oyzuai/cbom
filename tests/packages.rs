@@ -6,7 +6,7 @@ mod made;
 #[allow(dead_code)]
 mod packs;
 
-use lzma_rust2::{LzmaOptions, LzmaWriter, XzOptions, XzWriter};
+use lzma_rust2::{LzipOptions, LzipWriter, LzmaOptions, LzmaWriter, XzOptions, XzWriter};
 use made::{entry, frame, gzip, md5, END};
 use oyzu_cbom::{
     crypto::Cryptography,
@@ -18,6 +18,12 @@ use packs::{
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
+
+fn lzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = LzipWriter::new(Vec::new(), LzipOptions::with_preset(1));
+    out.write_all(bytes).unwrap();
+    out.finish().unwrap()
+}
 
 fn xz(bytes: &[u8]) -> Vec<u8> {
     let mut out = XzWriter::new(Vec::new(), XzOptions::with_preset(1)).unwrap();
@@ -34,7 +40,7 @@ fn bzip2(bytes: &[u8]) -> Vec<u8> {
 
 /// A frame of LZ4 with these blocks, each as it is.
 fn lz4(blocks: &[&[u8]]) -> Vec<u8> {
-    let mut out = vec![0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0];
+    let mut out = vec![0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82];
     for block in blocks {
         out.extend((block.len() as u32 | 1 << 31).to_le_bytes());
         out.extend(*block);
@@ -185,12 +191,48 @@ fn kind_is_a_size(head: &[u8]) -> bool {
 }
 
 #[test]
+fn lzip_members_can_grow_inside_tar_cpio_and_rpm_entries() {
+    // A producer can shrink the first dictionary when that member is short.
+    // The second uses 6 KiB (8 KiB less four sixteenths), not a power of two.
+    let split = |plain: &[u8], at| {
+        let mut first = lzip(&plain[..at]);
+        let mut second = lzip(&plain[at..]);
+        first[5] = 12;
+        second[5] = 13 | (4 << 5);
+        [first, second].concat()
+    };
+    let archive = tar(&[("A.class", &md5())]);
+    let packed = split(&archive, 512 + 4);
+    is_found("sample.tar.lz", &packed);
+    // A small allowance should still fit these two small dictionaries, but
+    // an allowance below the first dictionary plus overhead must refuse it.
+    let limited = |held| {
+        let mut detector = Cryptography::new([]);
+        let limits = Limits {
+            held,
+            ..Limits::default()
+        };
+        walk::bytes(&packed, "sample.tar.lz", &mut [&mut detector], limits)
+    };
+    let small = limited(3 << 20);
+    assert!(small["findings"].to_string().contains("MD5"), "{small}");
+    let short = limited(1 << 20);
+    assert!(unread(&short).contains("more memory"), "{short}");
+    let files = [cpio("./A.class", FILE, &md5()), last()].concat();
+    let packed = split(&files, 128);
+    is_found("initramfs.cpio.lz", &packed);
+    let none = header(&[]);
+    is_found("sample.rpm", &rpm(&none, &none, &packed));
+}
+
+#[test]
 fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
     let (first, second) = (
         entry("c.txt", b'0', b"hello"),
         tar(&[("A.class", &md5()[..])]),
     );
-    let packs: [Pack; 7] = [
+    let packs: [Pack; 8] = [
+        lzip,
         xz,
         bzip2,
         lzma,
@@ -222,6 +264,80 @@ fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
         is_covered("a.tar.x", &whole);
         is_reported("a.tar.x", &whole[..whole.len() - 3], "damaged");
     }
+}
+
+#[test]
+fn compressed_frames_check_sums_without_losing_their_contents() {
+    use twox_hash::{XxHash32, XxHash64};
+
+    let content = tar(&[("A.class", &md5())]);
+    let mut zstd = frame(&content);
+    zstd[4] |= 4;
+    let sum = XxHash64::oneshot(0, &content) as u32;
+    zstd.extend(sum.to_le_bytes());
+    let mut lz = vec![4, 0x22, 0x4d, 0x18, 0x7c, 0x40];
+    lz.extend((content.len() as u64).to_le_bytes());
+    lz.push((XxHash32::oneshot(0, &lz[4..]) >> 8) as u8);
+    let mut checks = vec![14];
+    for part in content.chunks(256) {
+        let packed = lz4_flex::block::compress(part);
+        lz.extend((packed.len() as u32).to_le_bytes());
+        lz.extend(&packed);
+        checks.push(lz.len());
+        lz.extend(XxHash32::oneshot(0, &packed).to_le_bytes());
+    }
+    lz.extend([0; 4]);
+    checks.push(lz.len());
+    lz.extend(XxHash32::oneshot(0, &content).to_le_bytes());
+
+    for (bytes, positions) in [(&zstd, vec![zstd.len() - 4]), (&lz, checks)] {
+        assert!(!unread(&scan("a.tar.x", bytes)).contains("checksum"));
+        for position in positions {
+            let mut changed = bytes.clone();
+            changed[position] ^= 1;
+            is_reported("a.tar.x", &changed, "wrong checksum");
+            is_found("a.tar.x", &changed);
+        }
+    }
+}
+
+#[test]
+fn compressed_frames_report_a_late_checksum_error() {
+    // Empty frame produced by zstd, with the checksum of an empty string.
+    let empty = [
+        0x28, 0xb5, 0x2f, 0xfd, 0x24, 0, 1, 0, 0, 0x99, 0xe9, 0xd8, 0x51,
+    ];
+    let content = tar(&[("hello.txt", b"hello")]);
+    for (mut many, last) in [
+        (empty.repeat(24), frame(&content)),
+        (lz4(&[]).repeat(24), lz4(&[&content])),
+    ] {
+        let at = many.len() - if many[0] == 4 { 5 } else { 1 };
+        many.extend(last);
+        is_covered("a.tar.x", &many);
+        many[at] ^= 1;
+        is_reported("a.tar.x", &many, "wrong checksum");
+    }
+}
+
+#[test]
+fn gzip_reports_unusual_flags_systems_and_changing_dates() {
+    let content = tar(&[("a.txt", b"hello")]);
+    let mut member = gzip(&content);
+    member[4..8].copy_from_slice(&1_700_000_000_u32.to_le_bytes());
+    is_covered("a.tar.gz", &member);
+    for at in [8, 9] {
+        let mut unusual = member.clone();
+        unusual[at] = 99;
+        is_reported("a.tar.gz", &unusual, "gzip header fields");
+    }
+    let mut many = Vec::new();
+    for (i, part) in content.chunks(64).enumerate() {
+        let mut member = gzip(part);
+        member[4..8].copy_from_slice(&(1_700_000_000 + i as u32).to_le_bytes());
+        many.extend(member);
+    }
+    is_reported("a.tar.gz", &many, "gzip header fields");
 }
 
 /// Every unpacker skips it, so nobody would know that it is there.
@@ -395,12 +511,7 @@ fn an_empty_block_does_not_end_a_file() {
 
 #[test]
 fn what_cannot_be_unpacked_is_named() {
-    for start in [
-        &b"\x1f\x9d\x90"[..],
-        b"LZIP\x01",
-        b"\x89LZO\0\r\n\x1a\n",
-        b"ADBd",
-    ] {
+    for start in [&b"\x1f\x9d\x90"[..], b"\x89LZO\0\r\n\x1a\n", b"ADBd"] {
         let bytes = [start, &[7; 600]].concat();
         is_reported("a", &bytes, "is not read yet");
     }
@@ -413,6 +524,11 @@ fn what_cannot_be_unpacked_is_named() {
     sum.update(&large[12..20]);
     large[20..24].copy_from_slice(&sum.sum().to_le_bytes());
     is_reported("a.xz", &large, "more memory");
+    let mut large = lzip(b"hello");
+    large[5] = 29;
+    is_reported("a.lz", &large, "more memory");
+    is_reported("a.lz", &[lzip(b"hello"), large].concat(), "more memory");
+    is_reported("a.lz", b"LZIP\x01", "damaged");
 }
 
 /// A link is only as good as what it leads to.
@@ -608,6 +724,13 @@ fn all_of_an_rpm_package_is_shown() {
         is_found("a.rpm", &rpm(&none, &none, &files));
     }
     is_covered("a.rpm", &rpm(&none, &none, &xz(&plain)));
+    let signature = [0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let pgp = header(&[(268, 7, signature.len() as u32, &signature)]);
+    let answer = scan("test.rpm", &rpm(&pgp, &none, &plain));
+    assert!(
+        answer["findings"].to_string().contains("RSASSA-PKCS1"),
+        "{answer}"
+    );
     let signed = header(&[(268, 7, 64, &[7; 64])]);
     is_reported("a.rpm", &rpm(&signed, &none, &plain), "(signature)/rsa");
     let script = b"openssl dgst -md5 a\0";
@@ -632,8 +755,13 @@ fn all_of_an_rpm_package_is_shown() {
         is_reported("a.rpm", &rpm(&none, &signed, &plain), "(signature)/");
     }
     // Sums and sizes are no signatures.
-    let sums = header(&[(269, 6, 1, b"da39a3ee\0"), (1000, 4, 1, &[0; 4])]);
+    let sums = header(&[
+        (269, 6, 1, b"da39a3ee5e6b4b0d3255bfef95601890afd80709\0"),
+        (1000, 4, 1, &[0; 4]),
+    ]);
     is_covered("a.rpm", &rpm(&sums, &none, &plain));
+    let short = header(&[(269, 6, 1, b"da39a3ee\0")]);
+    is_reported("a.rpm", &rpm(&short, &none, &plain), "malformed checksum");
     // Values that aren't there, or not all of them, and two for one tag.
     for broken in [
         placed(&[[1024, 6, 0, 1]], b"true"),
@@ -711,6 +839,11 @@ fn small_files_cannot_ask_for_much() {
     is_cheap("empty.xz", &xz(b"").repeat(50_000));
 }
 
+#[test]
+fn many_empty_lzip_members_end_somewhere() {
+    assert!(is_cheap("empty.lz", &lzip(b"").repeat(50_000)).contains("too much work"));
+}
+
 /// Two names that aren't text can look the same.
 #[test]
 fn links_to_what_is_no_text_lead_out() {
@@ -783,6 +916,7 @@ fn small_packages_cannot_ask_for_much() {
     for (name, pack) in [
         ("gz", made::gzip as Pack),
         ("xz", xz),
+        ("lz", lzip),
         ("lzma", lzma),
         ("lz4", |_| lz4(&[])),
     ] {
@@ -810,5 +944,100 @@ fn what_is_in_a_package_has_its_digest() {
         "initrd.img",
     ] {
         packs::knows_what_is_inside(&packs::scan(name, &built(name)));
+    }
+}
+
+#[test]
+fn package_checksums_name_their_fields_without_printing_digest_values() {
+    let digest = "0123456789abcdef".repeat(2);
+    let names = format!("{digest}  etc/config\n");
+    let control = gzip(&tar(&[("./md5sums", names.as_bytes())]));
+    let deb = ar(&[("debian-binary", b"2.0\n"), ("control.tar.gz", &control)]);
+    let arch = format!("#mtree\n./a type=file md5digest={digest} sha256digest={digest}{digest}\n");
+    let arch = tar(&[(".MTREE", &gzip(arch.as_bytes()))]);
+    let apk = [
+        entry(
+            "pax",
+            b'x',
+            &made::line("APK-TOOLS.checksum.SHA1", &"1".repeat(40)),
+        ),
+        entry("usr/a", b'0', b"hello"),
+        END.to_vec(),
+    ]
+    .concat();
+    let check = |name: &str, data: &[u8], algorithm: &str, field: &str| {
+        let answer = scan(name, data);
+        let items = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|i| i["name"] == algorithm && i["occurrences"].to_string().contains(field)),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains(&digest));
+    };
+    check("a.deb", &deb, "MD5", "damage detection only");
+    check("a.pkg.tar", &arch, "MD5", ".MTREE");
+    check("a.pkg.tar", &arch, "SHA-256", "sha256digest");
+    check(
+        "a.apk",
+        &gzip(&apk),
+        "SHA-1",
+        "usr/a (attribute APK-TOOLS.checksum.SHA1)",
+    );
+    for field in [
+        "SHA256HEADER",
+        "FILEDIGESTS",
+        "PAYLOADDIGEST",
+        "PAYLOADDIGESTALT",
+    ] {
+        check("a.rpm", &built("planted.rpm"), "SHA-256", field);
+    }
+    let bad = header(&[(1035, 8, 1, b"bad\0")]);
+    is_reported("a.rpm", &rpm(&header(&[]), &bad, &last()), "FILEDIGESTS");
+    is_reported(
+        "a.pkg.tar",
+        &tar(&[(".MTREE", b"#mtree\n./a sha256digest=bad\n")]),
+        "checksum",
+    );
+}
+
+#[test]
+fn ima_and_evm_hashes_are_read_from_binary_attributes() {
+    let headers = [
+        made::line(
+            "SCHILY.xattr.security.ima",
+            &format!("\x01{}", "a".repeat(20)),
+        ),
+        made::line(
+            "LIBARCHIVE.xattr.security.ima",
+            "BAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        ),
+        made::line(
+            "SCHILY.xattr.security.evm",
+            &format!("\x02{}", "c".repeat(20)),
+        ),
+    ]
+    .concat();
+    let data = [
+        entry("pax", b'x', &headers),
+        entry("etc/a", b'0', b"hello"),
+        END.to_vec(),
+    ]
+    .concat();
+    let answer = scan("a.tar", &data);
+    for (name, field) in [
+        ("SHA-1", "security.ima"),
+        ("SHA-256", "security.ima"),
+        ("HMAC-SHA-1", "security.evm"),
+    ] {
+        assert!(
+            answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["name"] == name && i["occurrences"].to_string().contains(field)),
+            "{answer}"
+        );
     }
 }

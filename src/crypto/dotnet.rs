@@ -3,18 +3,22 @@
 
 mod addresses;
 mod api;
-mod basic;
+pub(super) mod basic;
 mod checks;
 mod commands;
 mod declare;
 mod derives;
+pub(super) mod fsharp;
 mod libraries;
 mod numbers;
-mod pages;
+pub(super) mod pages;
+mod portable;
 mod runtime;
+pub(super) mod sidecar;
 mod source;
 mod tokens;
 
+pub(super) use basic::{starts_xml, xml_literal};
 pub(super) use source::{
     basic_project, follow as finish, project, read as source, unread_input, DotnetSource, Files,
 };
@@ -859,8 +863,19 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
 }
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let result = read_il(into, file);
+    into.sidecars.site = None;
+    result
+}
+
+fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
     let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
+    let sidecar = portable::identifier(&image);
+    let lines = portable::embedded(&image, file.budget).unwrap_or_else(|why| {
+        into.missed(file.path, why);
+        Default::default()
+    });
     if let Some((name, [major, minor, build, revision])) = assembly.identity {
         use super::libraries::{add, Kind, Origin};
         let version = format!("{major}.{minor}.{build}.{revision}");
@@ -1019,6 +1034,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let mut variables = BTreeMap::new();
         let mut bits = 0;
         for (offset, step) in steps_at(method.code) {
+            reader.into.sidecars.site = None;
+            if matches!(step, Step::Member(_)) {
+                reader.into.sidecars.site = sidecar.map(|id| (id, method.token, offset));
+                reader.place.source = lines.at(method.token, offset, file.budget);
+            }
             broken |= step == Step::Broken;
             if let Step::Member(token) = step {
                 if let Some(cipher) = made.get(&token) {
@@ -1137,6 +1157,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 _ => None,
             };
         }
+        reader.into.sidecars.site = None;
     }
     library_gaps.report(into, file.path);
     // Last, so that all of the above is told when this is too much.

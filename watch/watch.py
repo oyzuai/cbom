@@ -185,12 +185,23 @@ def write(libraries):
 
 def show(libraries):
     versions = {library: releases.listed(library, settings) for library, settings in libraries.items()}
+    pq_to_check(versions)
     defaults_to_check(versions)
     for library, settings in libraries.items():
         for version in versions[library]:
             before = read(state(library, version, settings))
             word = "never measured" if not before else "measured" if before["version"] == version else f"last measured {before['version']}"
             print(f"{settings['title']} {version}: {word}")
+
+
+def pq_to_check(versions_by_library):
+    rows = read(KNOWLEDGE / "pq-releases.json")
+    for stack, project in (("go", "Go"), ("java", "JDK"), ("node", "Node.js"),
+                           ("dotnet", ".NET"), ("openssl", "OpenSSL")):
+        for version in versions_by_library.get(stack, ()):
+            upstream = version.partition("+")[0] if stack == "java" else version
+            if upstream not in rows.get(project, {}).get("checked", ()):
+                print(f"{project} {version}: no reviewed post-quantum availability row")
 
 
 def defaults_to_check(versions_by_library=None):

@@ -473,6 +473,19 @@ impl<'a> Toml<'a, '_> {
                 }
             }
             Value::Array(values) => {
+                if path.selects_groups(name) {
+                    let words: Option<Vec<_>> = values
+                        .iter()
+                        .map(|value| match value {
+                            Value::Scalar(word) => Some(word.as_ref()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(words) = words {
+                        reader.generic(path, name, &words.join(" "), line);
+                        return;
+                    }
+                }
                 for value in values {
                     self.report_value(reader, path, name, value, line);
                 }

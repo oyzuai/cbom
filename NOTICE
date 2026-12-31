@@ -1,0 +1,24 @@
+The Caddyfile reader uses the supported curve, protocol and certificate-key
+names from Caddy 2.11.9, modules/caddytls/values.go.
+
+Copyright 2015 Matthew Holt and The Caddy Authors
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The OpenSSL groups reader uses the group and alias names from OpenSSL 3.5,
+providers/common/capabilities.c.
+
+Copyright 2019-2025 The OpenSSL Project Authors. All Rights Reserved.
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The Envoy group reader uses the group and alias names from BoringSSL
+58f3bc83230d2958bb9710bc910972c4f5d382dc, ssl/ssl_key_share.cc.
+
+Copyright (c) 2015, Google Inc. ISC license.
+https://github.com/google/boringssl/blob/58f3bc83230d2958bb9710bc910972c4f5d382dc/ssl/ssl_key_share.cc
+
+The validate command embeds CycloneDX 1.6 and 1.7 JSON schemas and their
+cryptography definitions, SPDX identifier list and JSON Signature Format
+(JSF 0.82) schema from the CycloneDX Specification project. The JSF schema
+credits Anders Rundgren. The bundled schemas are distributed under the Apache
+License, Version 2.0. See LICENSE and the notices in tests/schemas/*.json.
+https://github.com/CycloneDX/specification/tree/master/schema

@@ -42,9 +42,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let mut names = Names::new();
     if tables.iter().any(|(name, _)| name == "_StringPool") {
         let tables = Tables::new(&ole, &tables, out)?;
+        tables.others(out)?;
         names = tables.names(out)?;
         tables.scripts(out)?;
-        tables.others(out);
     } else {
         for (name, stream) in tables {
             let content = Spread::new(&ole, stream)?;
@@ -167,11 +167,21 @@ impl Tables {
         let name = ("Name".to_owned(), Column::Text);
         tables.columns.insert("_Tables".into(), vec![name]);
         let mut columns: HashMap<String, Vec<_>> = HashMap::new();
-        tables.rows("_Columns", out, &mut |row, _| {
+        let mut unusual = false;
+        let parsed = tables.rows("_Columns", out, &mut |row, _| {
             let table = super::text(text(&row, "Table"));
+            let kind = number(&row, "Type");
+            let position = number(&row, "Number");
+            // Even tables with no stream can have definitions. MSI allows 32
+            // columns, numbered from one. Only strings have a variable width.
+            unusual |= table.is_empty()
+                || text(&row, "Name").is_empty()
+                || !(1..=32).contains(&position)
+                || !(0..0x4000).contains(&kind)
+                || kind & 0x100 == 0
+                || !matches!(kind & 0xfff, 0x104 | 0x502 | 0x900 | 0xd00..=0xfff);
             // Those that aren't there would only take room.
             if tables.content.contains_key(&table) && !tables.columns.contains_key(&table) {
-                let kind = number(&row, "Type");
                 let column = match (kind & 0xfff, kind & 0xff) {
                     (0x900, _) => Column::Number,
                     (kind, _) if kind & 0x800 != 0 => Column::Text,
@@ -180,26 +190,38 @@ impl Tables {
                 };
                 let name = String::from_utf8_lossy(text(&row, "Name")).into_owned();
                 let columns = columns.entry(table).or_default();
-                columns.push((number(&row, "Number"), name, column));
+                columns.push((position, name, column));
             }
             Ok(())
-        })?;
+        });
         for (table, mut all) in columns {
             all.sort_by_key(|(number, _, _)| *number);
+            unusual |= all
+                .iter()
+                .enumerate()
+                .any(|(i, (n, _, _))| *n != i as i64 + 1);
             let all = all.into_iter().map(|(_, name, kind)| (name, kind));
             tables.columns.insert(table, all.collect());
         }
+        if unusual || parsed.is_err() {
+            if let Some(bytes) = tables.content.get("_Columns") {
+                out.file("(tables)/_Columns", &mut &bytes[..]);
+            }
+        }
+        parsed?;
         Ok(tables)
     }
 
-    /// Tables whose columns aren't known, or are others than it says.
-    fn others(&self, out: &mut dyn Out) {
+    /// Tables whose columns or values are not accounted for.
+    fn others(&self, out: &mut dyn Out) -> io::Result<()> {
         let mut others: Vec<_> = self.content.iter().collect();
         others.sort_unstable();
         for (name, content) in others {
-            let columns = self.columns.get(name).map_or(&[][..], |columns| columns);
-            let row: usize = columns.iter().map(|(_, column)| self.size(*column)).sum();
-            if !content.is_empty() && (row == 0 || content.len() % row != 0) {
+            if name == "_Columns" || content.is_empty() {
+                continue;
+            }
+            out.pay(content.len())?;
+            if !self.usual(name, content) {
                 out.file(&format!("(tables)/{name}"), &mut &content[..]);
             }
         }
@@ -209,6 +231,51 @@ impl Tables {
         if rest.iter().any(|byte| *byte != 0) {
             out.file("(tables)/(behind the end)", &mut &rest[..]);
         }
+        Ok(())
+    }
+
+    /// Columns are contiguous, so validating them doesn't require copying a
+    /// row or expanding repeated references to the same string.
+    fn usual(&self, table: &str, content: &[u8]) -> bool {
+        let Some(columns) = self.columns.get(table) else {
+            return false;
+        };
+        let row: usize = columns.iter().map(|(_, column)| self.size(*column)).sum();
+        if row == 0 || !content.len().is_multiple_of(row) {
+            return false;
+        }
+        let count = content.len() / row;
+        let mut rest = content;
+        for (name, column) in columns {
+            let width = self.size(*column);
+            let (values, next) = rest.split_at(count * width);
+            rest = next;
+            let mut values = values.chunks_exact(width);
+            if matches!(column, Column::Text) {
+                if values.any(|bytes| {
+                    let mut reference = [0; 4];
+                    reference[..width].copy_from_slice(bytes);
+                    u32::from_le_bytes(reference) as usize >= self.places.len()
+                }) {
+                    return false;
+                }
+                continue;
+            }
+            let Some(range) = numeric_range(table, name, width) else {
+                return false;
+            };
+            if values.any(|bytes| {
+                let value = match column {
+                    Column::LongNumber => i64::from(u32_at(bytes, 0)) - 0x8000_0000,
+                    _ => i64::from(u16_at(bytes, 0)) - 0x8000,
+                };
+                // All-zero fields represent null.
+                bytes.iter().any(|&byte| byte != 0) && !range.contains(&value)
+            }) {
+                return false;
+            }
+        }
+        true
     }
 
     fn size(&self, column: Column) -> usize {
@@ -348,6 +415,37 @@ impl Tables {
         out.file("(tables).txt", &mut all.as_bytes());
         Ok(())
     }
+}
+
+/// Integer fields of the Windows Installer tables. A custom table or
+/// unfamiliar column has no known range, so its bytes go to the file reader.
+fn numeric_range(table: &str, column: &str, width: usize) -> Option<std::ops::RangeInclusive<i64>> {
+    Some(match (table, column, width) {
+        ("File", "FileSize", 4) => 0..=0x7fff_ffff,
+        ("File", "Sequence", 2 | 4) | ("Media", "LastSequence", 2 | 4) => 0..=0x7fff_ffff,
+        ("Media", "DiskId", 2) => 1..=0x7fff,
+        ("File", "Attributes", 2) => 0..=0x7fff,
+        ("Component", "Attributes", 2) => 0..=0x7ff,
+        ("Feature", "Attributes", 2) => 0..=0x3f,
+        ("Feature", "Display" | "Level", 2) => 0..=0x7fff,
+        ("CustomAction", "Type", 2) => 0..=0x7fff,
+        ("CustomAction", "ExtendedType", 4) => 0..=1,
+        ("MsiFileHash", "Options", 2) => 0..=0,
+        ("MsiFileHash", "HashPart1" | "HashPart2" | "HashPart3" | "HashPart4", 4) => {
+            -0x7fff_ffff..=0x7fff_ffff
+        }
+        ("Registry" | "RemoveRegistry" | "RegLocator", "Root", 2) => -1..=3,
+        (
+            "AdminUISequence"
+            | "AdminExecuteSequence"
+            | "InstallUISequence"
+            | "InstallExecuteSequence"
+            | "AdvtExecuteSequence",
+            "Sequence",
+            2,
+        ) => -4..=0x7fff,
+        _ => return None,
+    })
 }
 
 fn text<'a>(row: &Row<'a>, column: &str) -> &'a [u8] {

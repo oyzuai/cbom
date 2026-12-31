@@ -22,6 +22,10 @@ const MAX_NAME: usize = 1_024;
 const WORK: usize = 48 << 20;
 
 pub fn read(path: &Path) -> Result<Value, String> {
+    parse(&read_bytes(path)?)
+}
+
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if !path
         .metadata()
         .map_err(|error| error.to_string())?
@@ -41,11 +45,15 @@ pub fn read(path: &Path) -> Result<Value, String> {
     file.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    parse(&bytes)
+    Ok(bytes)
 }
 
 /// Also used by the fuzzer. serde_json enforces its nesting limit.
 pub fn parse(bytes: &[u8]) -> Result<Value, String> {
+    checked(parse_json(bytes)?)
+}
+
+pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     if bytes.len() > MAX_BYTES {
         return Err("CycloneDX file exceeds the 32 MiB byte limit".to_owned());
     }
@@ -65,7 +73,10 @@ pub fn parse(bytes: &[u8]) -> Result<Value, String> {
             _ => {}
         }
     }
-    let document: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+fn checked(document: Value) -> Result<Value, String> {
     if document["bomFormat"] != "CycloneDX"
         || document["specVersion"].as_str().is_none()
         || document
@@ -199,18 +210,35 @@ impl Root<'_> {
     }
 }
 
-fn roots(bill: &Value) -> impl Iterator<Item = (usize, &str, bool, &Value)> {
+// A merged native file can be the primary component of the supplying SBOM.
+// Ordinary SBOM metadata is not itself a scanned file.
+fn files(bill: &Value) -> impl Iterator<Item = (&Value, bool)> {
+    let primary = bill["metadata"].get("component").filter(|part| {
+        part["bom-ref"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("artifact:"))
+    });
     parts(bill)
-        .filter(|part| part["type"] == "file")
-        .filter_map(|part| {
-            let (index, _) = part["bom-ref"]
-                .as_str()?
-                .strip_prefix("artifact:")?
-                .split_once(':')?;
-            let name = part["name"].as_str().and_then(short)?;
-            let source = properties(part, "is-source").any(|value| value == "true");
-            Some((index.parse().ok()?, name, source, part))
-        })
+        .map(|part| (part, false))
+        .chain(primary.map(|part| (part, true)))
+        .filter(|(part, _)| part["type"] == "file")
+}
+
+fn roots(bill: &Value) -> impl Iterator<Item = (usize, &str, bool, &Value)> {
+    files(bill).filter_map(|(part, primary)| {
+        let (index, path) = part["bom-ref"]
+            .as_str()?
+            .strip_prefix("artifact:")?
+            .split_once(':')?;
+        // A primary component may have a release title instead of the original path.
+        let name = short(if primary {
+            path
+        } else {
+            part["name"].as_str()?
+        })?;
+        let source = properties(part, "is-source").any(|value| value == "true");
+        Some((index.parse().ok()?, name, source, part))
+    })
 }
 
 fn sole_root(bill: &Value) -> Option<(&str, bool)> {
@@ -227,6 +255,7 @@ struct Group<'a> {
     source: bool,
     caller: &'a str,
     symbol: &'a str,
+    declared_non_security: bool,
 }
 
 struct Place<'a> {
@@ -336,9 +365,7 @@ impl<'a> Scan<'a> {
                     .or_insert(Some(index));
             }
         }
-        if scan.native
-            && parts(bill).filter(|part| part["type"] == "file").count() != scan.roots.len()
-        {
+        if scan.native && files(bill).count() != scan.roots.len() {
             scan.notes
                 .push("An artifact has no usable name or reference.");
         }
@@ -378,11 +405,28 @@ impl<'a> Scan<'a> {
                 scan.truncated.insert((kind, algorithm));
             }
             let mut any = false;
-            for occurrence in component["evidence"]["occurrences"]
+            let occurrences = component["evidence"]["occurrences"]
                 .as_array()
-                .into_iter()
-                .flatten()
-            {
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut declared = BTreeSet::new();
+            for property in properties(component, "occurrence-usedforsecurity") {
+                #[derive(serde::Deserialize)]
+                struct Declaration {
+                    occurrence: usize,
+                    value: bool,
+                }
+                pay(&budget, 512 + property.len())?;
+                let fact: Declaration = serde_json::from_str(property)
+                    .map_err(|_| "invalid usedforsecurity property")?;
+                if fact.value
+                    || fact.occurrence >= occurrences.len()
+                    || !declared.insert(fact.occurrence)
+                {
+                    return Err("invalid usedforsecurity declaration".to_owned());
+                }
+            }
+            for (index, occurrence) in occurrences.iter().enumerate() {
                 any = true;
                 let reference = occurrence["bom-ref"].as_str();
                 let path = occurrence["location"].as_str().unwrap_or_default();
@@ -419,6 +463,11 @@ impl<'a> Scan<'a> {
                 let matched = root.and_then(|(id, caller)| {
                     let root = scan.roots.get(&id)?;
                     let caller = short(caller)?;
+                    let caller = if context.starts_with("config from column ") {
+                        without_column(caller)
+                    } else {
+                        caller
+                    };
                     let path = short(path).filter(|path| inside(path, root.raw))?;
                     let symbol = short(symbol)?;
                     let nested = path.rsplit_once("!/").map_or(root.raw, |(outer, _)| outer);
@@ -443,6 +492,7 @@ impl<'a> Scan<'a> {
                     source: root.key.source,
                     caller,
                     symbol,
+                    declared_non_security: declared.contains(&index),
                 };
                 scan.groups.entry(group).or_default().push(Place {
                     root: id,
@@ -520,6 +570,18 @@ fn legacy_caller(context: &str) -> Option<&str> {
         .min()
         .unwrap_or(caller.len());
     Some(&caller[..end])
+}
+
+fn without_column(caller: &str) -> &str {
+    let Some(position) = caller.strip_prefix("column ") else {
+        return caller;
+    };
+    let (column, outer) = position.split_once(" in ").unwrap_or((position, ""));
+    if !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit()) {
+        outer
+    } else {
+        caller
+    }
 }
 
 fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {
@@ -647,6 +709,7 @@ impl Report {
         let headings = [
             ("new", "New finding"),
             ("new-place", "New place of a known finding"),
+            ("library-version", "Library version changed"),
             ("gone", "Gone"),
             ("not-read", "Not read this time"),
             ("read-in-part", "Can't tell: read in part both times"),
@@ -707,6 +770,9 @@ impl Report {
                 {
                     let _ = write!(out, " from {}", label(caller));
                 }
+                if change["usedforsecurity"] == false {
+                    out.push_str(" (author declares usedforsecurity=False)");
+                }
                 if let Some(reason) = change["reason"].as_str() {
                     let _ = write!(out, " ({})", plain(reason));
                 }
@@ -735,6 +801,9 @@ impl Report {
             "kind":printable(group.kind), "artifact":printable(&group.artifact),
             "source":group.source, "caller":printable(group.caller),
             "symbol":printable(group.symbol), "location":printable(place.raw), "line":place.line});
+        if group.declared_non_security {
+            change["usedforsecurity"] = json!(false);
+        }
         if let Some(reason) = reason {
             change["reason"] = json!(reason);
         }
@@ -743,6 +812,66 @@ impl Report {
             self.current.insert(reference.to_owned(), (state, reason));
         }
     }
+}
+
+/// Pair versions only for a unique registry package at the same project path.
+/// Lockfile lines can move without changing which version is named.
+fn locked_versions(
+    old: &Value,
+    new: &Value,
+    paired_name: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    if !is_native(old) || !is_native(new) {
+        return Ok(Vec::new());
+    }
+    let budget = Budget::of(WORK);
+    type Versions = BTreeMap<(String, String), BTreeSet<String>>;
+    let collect = |bill: &Value| -> Result<Versions, String> {
+        let pair = paired_name.zip(sole_root(bill).map(|(name, _)| name));
+        let mut all = BTreeMap::new();
+        for part in parts(bill).filter(|part| part["type"] == "library") {
+            let Some(path) = properties(part, "version-from").next().and_then(short) else {
+                continue;
+            };
+            if properties(part, "lock-status").next().is_none() {
+                continue;
+            }
+            let Some((package, version)) = part["purl"]
+                .as_str()
+                .and_then(short)
+                .and_then(|s| s.rsplit_once('@'))
+            else {
+                continue;
+            };
+            pay(&budget, path.len() + package.len() + version.len() + 64)?;
+            let path = match pair {
+                Some((name, root)) if inside(path, root) => {
+                    pay(&budget, name.len())?;
+                    format!("{}{}", name, &path[root.len()..])
+                }
+                _ => path.to_owned(),
+            };
+            all.entry((package.to_owned(), path))
+                .or_insert_with(BTreeSet::new)
+                .insert(version.to_owned());
+        }
+        Ok(all)
+    };
+    let mut changes = Vec::new();
+    let after = collect(new)?;
+    for ((package, path), old) in collect(old)? {
+        let Some(new) = after.get(&(package.clone(), path.clone())) else {
+            continue;
+        };
+        if old == *new || old.len() != 1 || new.len() != 1 {
+            continue;
+        }
+        let before = printable(old.first().unwrap());
+        let after = printable(new.first().unwrap());
+        changes.push(json!({"kind":"library","state":"library-version","algorithm":printable(&package),
+        "location":printable(&path),"before":before,"after":after,"symbol":format!("{before} -> {after}")}));
+    }
+    Ok(changes)
 }
 
 pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
@@ -758,11 +887,12 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         })
         .map(|(old, new)| [old, new].map(|one| printable(&name(one))));
     let pair = pair.map(|(old, _)| old);
+    let library_changes = locked_versions(old, new, pair)?;
     let (mut old, mut new) = (Scan::of(old, pair)?, Scan::of(new, pair)?);
     let mut report = Report {
         warnings: Vec::new(),
         names,
-        changes: Vec::new(),
+        changes: library_changes,
         current: BTreeMap::new(),
     };
     if !old.native || !new.native {

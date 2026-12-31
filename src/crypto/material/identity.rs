@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 
 pub(super) const RSA: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01";
 pub(super) const RSA_PSS: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a";
+// OIW elGamalAlgorithm 1.3.14.7.2.1.1.
+pub(super) const ELGAMAL: &[u8] = b"\x2b\x0e\x07\x02\x01\x01";
 pub(super) const DSA: &[u8] = b"\x2a\x86\x48\xce\x38\x04\x01";
 pub(super) const DH: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x03\x01";
 pub(super) const DH_PUBLIC_NUMBER: &[u8] = b"\x2a\x86\x48\xce\x3e\x02\x01";
@@ -96,7 +98,7 @@ pub(super) fn public(oid: &[u8], parameters: &[u8], key: &[u8]) -> Option<Finger
             };
             (parameters, &canonical[..])
         }
-        DSA | DH | DH_PUBLIC_NUMBER => {
+        DSA | DH | DH_PUBLIC_NUMBER | ELGAMAL => {
             if !(oid == DSA && parameters.is_empty()) && !single_parameter(parameters, SEQUENCE) {
                 return None;
             }

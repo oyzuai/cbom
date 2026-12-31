@@ -36,6 +36,22 @@ in CRX headers. It also reads signer algorithms and certificates in Firefox's
 PKCS #7 signatures use the same certificate and key reader as other signed files.
 These findings describe the signing metadata carried with the package.
 
+For Windows programs and MSI packages, the inventory keeps the Authenticode
+file digest distinct from each signer's declared digest and signature algorithm.
+A nested signature (Microsoft OID `1.3.6.1.4.1.311.2.4.1`) can use a different
+digest. The reader follows legacy [countersignatures](https://www.rfc-editor.org/rfc/rfc5652#section-11.4)
+and [RFC 3161 timestamps](https://www.rfc-editor.org/rfc/rfc3161#section-2.4.2),
+including the timestamp message imprint. It shares a limit of 32 nested values
+and four levels across a signed message. Unknown attributes or incomplete
+metadata leave an unread reason. The scanner does not verify signatures,
+certificate trust or claimed signing times.
+
+With OpenSSL, osslsigncode and the built CLI on PATH, run
+`python3 ci/test_authenticode.py` for the PE and MSI compatibility matrix.
+The test creates a temporary key and certificate and signs copies of the corpus
+fixtures with SHA-1, SHA-256 and both. It does not run the signed programs
+or contact a timestamp service.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of
@@ -54,6 +70,9 @@ with an archive behind its end or among its resources, so a program is shown as 
 file, and what is attached to it is opened. Texts and scripts from the tables of an
 installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
 long text many times, so each use of it is paid for and counted as memory.
+The reader checks string references, column definitions and the ranges of
+known integer fields. A table with unfamiliar numbers or inconsistent fields
+is also read as a file under `(tables)/`.
 
 Disk images for a Mac are told by their last bytes, so one that is inside another
 archive is only opened once all of it is there. It holds pieces that are compressed
@@ -63,10 +82,28 @@ list of files in XML with an archive in it. LZFSE and LZVN, which Apple uses for
 of these, have a decoder of our own (`src/unpack/lzfse.rs`). Volumes that are sealed
 or behind a password, and the older files in snapshots, are named as not read. What a
 disk says of its own parts is compared with those parts, and shown as a file if it says
-something else. Nothing can tell whether the numbers of the changes in APFS are right, so
-they are shown once it takes more than 32 bytes to write them down, which is less than
-a private key in a file. A link to `/Applications` is left out below, because a disk
+something else. A link to `/Applications` is left out below, because a disk
 image has one to drop the app on.
+
+**Disk metadata.** Coverage follows files and their extended attributes. A
+timestamp, a volume identifier, fixed Finder information in a catalog record,
+and a checksum in a disk image describe something else. Their values alone do
+not count as files or cause an unread report. Even ordinary dates in a single
+image can occupy hundreds of distinct bytes. There is no size threshold across
+these fields and no test for whether a date looks ordinary. A covered result
+does not certify these values or cover unallocated file system blocks. This
+exception applies only to the defined fields. It does not extend to extra
+bytes in a record or to a field that contradicts the structure it describes
+where the reader checks that structure.
+
+APFS transaction numbers have a separate rule. Consecutive copies of a number
+usually describe one change to many blocks. For each container we count runs
+of equal numbers in read order. Each run costs the bit width of the largest
+number plus the bit width of the total count of numbers. The allowance is
+256 bits across the whole artifact, including other images inside it. At
+exactly 256 bits nothing extra is shown. The container that takes the total
+over 256 bits and subsequent containers also supply their transaction numbers
+as a file named `(changes)`. The reader checks that file like any other.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
@@ -182,8 +219,13 @@ it is, and has a reader for each:
   work parameters in its KDF module, plus the cost of a bcrypt creation
   call. A spread that can supply a work parameter leaves it open.
 - *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
-  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
-  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
+  `.ez` archives and the `contents.tar.gz` in Hex packages. The source reader
+  (`crypto/beam/source.rs`) follows literal calls in `.ex`, `.exs`, `.erl` and
+  `.hrl` files using the same operation and TLS tables as the bytecode reader.
+  It reads simple aliases, imports, module attributes, pipes and Erlang defines
+  in the same file. It does not evaluate code or expand macros. A cryptography
+  name next to an unresolved macro can leave an unread reason. Files are bounded
+  by 200,000 tokens, 48 nested groups, 48 block scopes and the scan work budget.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
@@ -214,6 +256,12 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The Caddyfile reader walks logical lines and directive blocks with a bounded
+  stack. It reads explicit site and HTTP transport TLS settings, certificate
+  key types, HTTPS upstreams and password hash schemes in the supported scopes
+  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
+  unsupported block layouts, unresolved imports and named route invocations,
+  dynamic directives or TLS choices, and the TLS options it leaves open.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
@@ -276,6 +324,13 @@ The findings keep the kernel name alongside the algorithm names used in the bill
 - Python follows the family given to `socket.socket` and the address tuple passed
   to `bind` on the same socket. An unresolved address or a socket whose bind
   could not be followed is reported as partially read.
+- Visual Basic and C# source follow their own string and comment rules. C#
+  interpolation expressions and code from possible conditional branches are
+  searched. In Razor and Web Forms, the same check reads the page's code.
+  Where the boundary between code and text is uncertain, the check searches
+  the whole file and reports partial coverage. A socket whose Linux family is
+  visible and whose algorithm depends on the address passed at run time is
+  reported as partially read.
 - ELF data can contain a populated `sockaddr_alg`. The reader checks the address
   family and the positions of the type and name in the Linux UAPI layout. A call
   to `socket` and separate strings naming a compatible type and algorithm also
@@ -831,7 +886,11 @@ file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose
 there is part of the app. Who uses it isn't told. Packages that sound like cryptography
 and aren't known are named, and so are files of the known packages that aren't in the
 list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
-so which one it is used with is only told if there is one cipher. Every app has files of
+so which one it is used with is only told if there is one cipher. In PointyCastle
+[3.9.1](https://pub.dev/packages/pointycastle/versions/3.9.1) and
+[4.0.0](https://pub.dev/packages/pointycastle/versions/4.0.0), `block/desede_engine.dart`
+imports the helper `block/des_base.dart`. Only the engine identifies 3DES. Unknown block
+files leave the mode unresolved, even when they share an engine's prefix. Every app has files of
 Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
 that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
 any native one.

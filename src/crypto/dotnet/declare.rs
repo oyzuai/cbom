@@ -51,7 +51,7 @@ pub(super) enum Root {
 }
 
 /// `using System.Security.Cryptography;` and its kind.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Using {
     Space(Written),
     /// The members of a type can be named without it.
@@ -79,6 +79,7 @@ pub(super) enum Form {
     Delegate,
 }
 
+#[derive(PartialEq)]
 pub(super) struct Kind {
     /// With the namespace, and the types around it. One that takes types has
     /// how many in its name, like in an assembly.
@@ -112,6 +113,7 @@ pub(super) struct Reach {
     pub is_setting: bool,
 }
 
+#[derive(PartialEq)]
 pub(super) struct Method {
     pub kind: u32,
     pub name: Word,

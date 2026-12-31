@@ -13,10 +13,10 @@ cd "$work"
 digest() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 
 name=oyzu-cbom-9.9.9-x86_64-linux
-mkdir -p releases/v9.9.9 "here/action" "$name"
+mkdir -p releases/download/v9.9.9 "here/action" "$name"
 cp "$program" "$name/oyzu-cbom"
-tar -czf "releases/v9.9.9/$name.tar.gz" "$name"
-{ echo 9.9.9 && (cd releases/v9.9.9 && digest "$name.tar.gz"); } >here/action/release.txt
+tar -czf "releases/download/v9.9.9/$name.tar.gz" "$name"
+{ echo 9.9.9 && (cd releases/download/v9.9.9 && digest "$name.tar.gz"); } >here/action/release.txt
 cp "$built/planted.jar" "a b.jar"
 cp "$built/clean.jar" .
 
@@ -25,7 +25,7 @@ run() {
   local status=0 want=$1 text=$2
   shift 2
   : >"$work/out" && : >"$work/summary"
-  env HERE="$work/here" RUNNER_OS=Linux RUNNER_ARCH=X64 RELEASES="file://$work/releases" \
+  env HERE="$work/here" RUNNER_OS=Linux RUNNER_ARCH=X64 RELEASES="file://$work/releases/download" \
     RUNNER_TEMP="$work" \
     GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY="$work/summary" \
     OUTPUT=cbom.cdx.json SARIF=cbom.sarif "$@" bash "$here/scan.sh" >"$work/log" 2>&1 || status=$?
@@ -102,7 +102,70 @@ grep -q '"executionSuccessful": false' "$reports/cbom.sarif"
 grep -q 'Build rules could not be evaluated' "$reports/cbom.sarif"
 run 1 "There is no oyzu-cbom for S390X" ARTIFACT=clean.jar RUNNER_ARCH=S390X
 run 1 "has no release yet" ARTIFACT=clean.jar HERE=/nothing
-echo x >>"releases/v9.9.9/$name.tar.gz"
+# Both the asset and release page must be missing. Record every attempt.
+previous=oyzu-cbom-9.9.8-x86_64-linux
+mkdir -p mock releases/download/v9.9.8 "$previous"
+cp "$program" "$previous/oyzu-cbom"
+tar -czf "releases/download/v9.9.8/$previous.tar.gz" "$previous"
+{ echo 9.9.8 && (cd releases/download/v9.9.8 && digest "$previous.tar.gz"); } >here/action/previous.txt
+cat >mock/curl <<'END'
+#!/usr/bin/env bash
+set -eu
+url=${!#}
+echo "${url##*/}" >>attempts
+case $url in
+  */releases/tag/v9.9.9)
+    case $RESPONSE in
+      published) echo 200 ;;
+      probe-offline) echo 000; exit 7 ;;
+      probe-error) echo 500 ;;
+      *) echo 404 ;;
+    esac
+    exit 0 ;;
+  */releases/download/v9.9.9/*)
+    case $RESPONSE in
+      offline) echo 000; exit 7 ;;
+      interrupted) echo 404; exit 18 ;;
+      200) ;;
+      both|published|probe-offline|probe-error|previous-offline) echo 404; exit 22 ;;
+      *) echo "$RESPONSE"; exit 22 ;;
+    esac ;;
+  */releases/download/v9.9.8/*)
+    case $RESPONSE in
+      both) echo 404; exit 22 ;;
+      previous-offline) echo 000; exit 7 ;;
+    esac ;;
+  *) exit 99 ;;
+esac
+exec "$REAL_CURL" "$@"
+END
+chmod +x mock/curl
+fetch() {
+  : >attempts
+  run "$2" "$3" ARTIFACT=clean.jar REAL_CURL="$(command -v curl)" PATH="$work/mock:$PATH" RESPONSE="$1"
+  printf '%s\n' "$name.tar.gz" "${@:4}" | diff - attempts
+}
+fetch 200 0 "complete=true"
+fetch published 1 "can't be fetched" v9.9.9
+fetch probe-offline 1 "can't be fetched" v9.9.9
+fetch probe-error 1 "can't be fetched" v9.9.9
+fetch 404 0 "9.9.9" v9.9.9 "$previous.tar.gz"
+grep -qF '9.9.8' log
+# A later run must still start with the current release.
+fetch 200 0 "complete=true"
+fetch offline 1 "can't be fetched"
+fetch interrupted 1 "can't be fetched"
+fetch previous-offline 1 "can't be fetched" v9.9.9 "$previous.tar.gz"
+mv here/action/previous.txt previous.saved
+fetch 404 1 "can't be fetched"
+mv previous.saved here/action/previous.txt
+fetch 403 1 "can't be fetched"
+fetch 500 1 "can't be fetched"
+fetch both 1 "can't be fetched" v9.9.9 "$previous.tar.gz"
+echo x >>"releases/download/v9.9.8/$previous.tar.gz"
+fetch 404 1 "isn't the file that was released" v9.9.9 "$previous.tar.gz"
+echo x >>"releases/download/v9.9.9/$name.tar.gz"
+fetch 200 1 "isn't the file that was released"
 run 1 "isn't the file that was released" ARTIFACT=clean.jar
 echo 9.9.9 >here/action/release.txt
 run 1 "isn't the file that was released" ARTIFACT=clean.jar

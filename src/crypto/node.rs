@@ -16,6 +16,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
+    linux_kernel::source_code::LineEnds,
     marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
@@ -187,16 +188,21 @@ const MAX_CHOICES: usize = 10_000;
 const MAX_NESTED: usize = 3;
 
 pub(super) fn is_script(bytes: &[u8], extension: &str) -> bool {
-    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(b"");
-    let runs =
-        |name: &[u8]| first.ends_with(name) || crate::contains(first, &[name, b" "].concat());
-    matches!(
+    if matches!(
         extension,
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts"
-    ) || first.starts_with(b"#!")
-        && [&b"node"[..], b"nodejs", b"bun", b"deno", b"tsx", b"ts-node"]
-            .iter()
-            .any(|name| runs(name))
+    ) {
+        return true;
+    }
+    if !bytes.starts_with(b"#!") {
+        return false;
+    }
+    let first = &bytes[..LineEnds::JavaScript.offset(bytes)];
+    let runs =
+        |name: &[u8]| first.ends_with(name) || crate::contains(first, &[name, b" "].concat());
+    [&b"node"[..], b"nodejs", b"bun", b"deno", b"tsx", b"ts-node"]
+        .iter()
+        .any(|name| runs(name))
 }
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
@@ -758,12 +764,15 @@ fn code(
             super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
         }
     }
-    let is_end = |at: &usize| match bytes[*at] {
-        b'\n' => true,
-        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
-        _ => false,
-    };
-    let ends: Vec<_> = (0..bytes.len()).filter(is_end).collect();
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let width = LineEnds::JavaScript.width(&bytes[at..]);
+        if width != 0 {
+            ends.push(at + width - 1);
+        }
+        at += width.max(1);
+    }
     let line = |token: u32| {
         let line = from.line + ends.partition_point(|end| *end < program.start(token));
         u32::try_from(line).ok()
@@ -1939,6 +1948,61 @@ impl Reader<'_> {
             }
             return;
         }
+        if module == "liboqs-node" && asked.arguments.is_some() {
+            let family = match path.as_slice() {
+                ["KeyEncapsulation"] => "OQS_KEM",
+                ["Signature"] => "OQS_SIG",
+                _ => return self.not_known(&module, asked),
+            };
+            self.used.insert(module);
+            let Some(values) = self.argument(asked, 0) else {
+                return self.later();
+            };
+            if values.open || values.known.is_empty() {
+                self.later();
+            }
+            for value in &values.known {
+                let known = match value {
+                    Value::Text(text) => super::native::oqs_parameter(family, text),
+                    _ => None,
+                };
+                match known {
+                    Some(algorithm) => self.hit(algorithm, asked),
+                    None => self.later(),
+                }
+            }
+            return;
+        }
+        if module == "@noble/post-quantum/hybrid" && asked.arguments.is_some() {
+            let group = match path.first().copied() {
+                Some("ml_kem768_x25519") => {
+                    Some(("X25519 + ML-KEM-768", "ML-KEM-768", "X25519", None))
+                }
+                Some("ml_kem768_p256") => Some((
+                    "secp256r1 + ML-KEM-768",
+                    "ML-KEM-768",
+                    "ECDH",
+                    Some("P-256"),
+                )),
+                Some("ml_kem1024_p384") => Some((
+                    "secp384r1 + ML-KEM-1024",
+                    "ML-KEM-1024",
+                    "ECDH",
+                    Some("P-384"),
+                )),
+                _ => None,
+            };
+            if let Some((pair, kem, classic, on)) = group {
+                self.used.insert(module);
+                for algorithm in [named(pair), named(kem), named(classic).map(|a| a.with(on))]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.hit(algorithm, asked);
+                }
+                return;
+            }
+        }
         if module.starts_with("@noble/") {
             let Some(name) = path.first() else { return };
             if module.ends_with("/utils") {
@@ -2874,7 +2938,7 @@ fn key_kind(name: &str) -> Vec<Algorithm> {
         "ed448" => named("Ed448"),
         "x25519" => named("X25519"),
         "x448" => named("X448"),
-        _ if name.starts_with("slh-dsa") => named("SLH-DSA"),
+        _ if name.starts_with("slh-dsa") => super::algorithms::newer_name(name),
         _ if name.starts_with("ml-") => named(&name.to_ascii_uppercase()),
         _ => return token(name),
     };
@@ -2913,6 +2977,7 @@ fn web(
         }
         "HKDF" | "PBKDF2" => return one(&upper, None).into_iter().chain(macs()).collect(),
         "ARGON2D" | "ARGON2I" | "ARGON2ID" => one("Argon2", None),
+        _ if upper.starts_with("SLH-DSA-") => super::algorithms::newer_name(name),
         _ if upper.starts_with("ML-") => one(&upper, None),
         _ => hash(name),
     };

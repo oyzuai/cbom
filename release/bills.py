@@ -106,7 +106,7 @@ def main():
     programs = [line.split() for line in (folder / "SHA256SUMS").read_text().splitlines()]
     programs = [(digest, name) for digest, name in programs if not name.endswith(".json")]
     # The time that `build.sh` gives the programs.
-    last = ("git", "log", "-1", "--format=%ct", "--", ".", ":!action/release.txt")
+    last = ("git", "log", "-1", "--format=%ct", "--", ".", ":!action/release.txt", ":!action/previous.txt")
     seconds = os.environ.get("SOURCE_DATE_EPOCH") or output(*last)
     date = datetime.fromtimestamp(int(seconds), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # The one for this machine reads all of them.
