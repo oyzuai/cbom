@@ -31,8 +31,8 @@ jobs:
       - name: Check single-file and folder image handles
         shell: pwsh
         run: |
-          $result = cargo test --locked --test images -- --exact a_single_file_stays_read_only_until_its_digest_is_made an_image_that_changes_has_no_digest
+          $result = cargo test --locked --test images -- --exact a_single_file_stays_read_only_until_its_digest_is_made an_image_that_changes_has_no_digest the_cli_reads_and_hashes_a_file_and_a_folder_image
           $result
-          if ($LASTEXITCODE -ne 0 -or !($result -match '^test result: ok\. 2 passed;')) {
-            throw 'Both Windows handle tests must run and pass'
+          if ($LASTEXITCODE -ne 0 -or !($result -match '^test result: ok\. 3 passed;')) {
+            throw 'All three Windows handle tests must run and pass'
           }
