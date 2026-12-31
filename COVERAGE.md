@@ -868,7 +868,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   cut into pieces of up to 21 bytes, or written as a text of its own kind.
 - Package checksum inventory covers Debian md5sums, RPM header, payload and file
   digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.
-  The reader records the algorithm without verifying the checksum or establishing trust.
+  IMA type 4 requires a matching digest length. Truncated Tiger and Whirlpool
+  variants retain their lengths. Streebog is listed as GOST R 34.11-2012-256 or
+  GOST R 34.11-2012-512. The reader does not verify checksums or establish trust.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of
