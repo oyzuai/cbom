@@ -95,12 +95,35 @@ fn program() -> Vec<u8> {
     whole[..end].to_vec()
 }
 
-#[test]
-fn a_program_and_its_archive_count_as_one_level() {
+fn at_depth(bytes: &[u8], depth: usize) -> serde_json::Value {
     use oyzu_cbom::{
         crypto::Cryptography,
         walk::{self, Limits},
     };
+    let limits = Limits {
+        depth,
+        ..Limits::default()
+    };
+    walk::bytes(bytes, "a.exe", &mut [&mut Cryptography::new([])], limits)
+}
+
+fn reads_at_boundary(bytes: &[u8], depth: usize, path: &str) {
+    let all = at_depth(bytes, depth);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    assert!(!unread(&all).contains("is past the limit"), "{all}");
+    let limited = at_depth(bytes, depth - 1);
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+    assert!(
+        unread(&limited).contains(&format!("{path}: is past the limit")),
+        "{limited}"
+    );
+}
+
+#[test]
+fn a_program_and_its_archive_count_as_one_level() {
     let mut nested = CERTIFICATE.to_vec();
     for _ in 0..4 {
         // A stored copy would let the certificate reader see the PEM in the
@@ -108,21 +131,54 @@ fn a_program_and_its_archive_count_as_one_level() {
         let archive = one(&[3, 4, 1, 8], &deflated(&nested), nested.len() as u64);
         nested = [program(), archive].concat();
     }
-    let at_depth = |depth| {
-        let limits = Limits {
-            depth,
-            ..Limits::default()
-        };
-        walk::bytes(&nested, "a.exe", &mut [&mut Cryptography::new([])], limits)
-    };
-    let all = at_depth(4);
-    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
-    let limited = at_depth(3);
+    reads_at_boundary(
+        &nested,
+        4,
+        &format!("a.exe{}", "!/(file without a name)".repeat(4)),
+    );
+}
+
+#[test]
+fn only_the_attached_archive_shares_the_programs_level() {
+    let payload = made::gzip(CERTIFICATE);
+    let installer = [program(), payload].concat();
+    reads_at_boundary(&installer, 1, "a.exe!/(behind the end)");
+    // A second program in the overlay still consumes a level.
+    let chain = [program(), installer.clone()].concat();
+    reads_at_boundary(&chain, 2, "a.exe!/(behind the end)!/(behind the end)");
+    // So does each additional compressed member.
+    reads_at_boundary(&made::gzip(&installer), 2, "a.exe!/(behind the end)");
+}
+
+#[test]
+fn nested_archives_stop_at_the_hard_depth_limit() {
+    let mut nested = CERTIFICATE.to_vec();
+    for level in 1..=16 {
+        nested = made::gzip(&nested);
+        if matches!(level, 8 | 9) {
+            let answer = scan("a.gz", &nested);
+            assert_eq!(
+                answer["findings"].to_string().contains("rsa.example"),
+                level == 8,
+                "{answer}"
+            );
+            assert_eq!(
+                unread(&answer).contains("a.gz: is past the limit"),
+                level == 9,
+                "{answer}"
+            );
+        }
+    }
+    reads_at_boundary(&nested, 16, "a.exe");
+    let limited = at_depth(&made::gzip(&nested), usize::MAX);
     assert!(
         !limited["findings"].to_string().contains("rsa.example"),
         "{limited}"
     );
-    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        unread(&limited).contains("a.exe: is past the limit"),
+        "{limited}"
+    );
 }
 
 #[test]
