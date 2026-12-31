@@ -49,6 +49,7 @@ struct Folder {
     packed: Vec<usize>,
     /// How much comes out of each step.
     sizes: Vec<u64>,
+    crc: Option<u32>,
 }
 
 #[derive(Default)]
@@ -56,8 +57,8 @@ struct Streams {
     /// Where each is in the file, and its size.
     packed: Vec<(u64, u64)>,
     folders: Vec<Folder>,
-    /// The sizes of the files in each folder.
-    files: Vec<Vec<u64>>,
+    /// The sizes and optional checksums of the files in each folder.
+    files: Vec<Vec<(u64, Option<u32>)>>,
 }
 
 impl Streams {
@@ -117,16 +118,27 @@ impl<'a> List<'a> {
         }
     }
 
-    /// Sums, which are not checked.
-    fn sums(&mut self, count: usize) -> io::Result<Vec<bool>> {
+    /// CRCs are stored only for the set bits, in order.
+    fn sums(&mut self, count: usize) -> io::Result<impl Iterator<Item = Option<u32>> + 'a> {
+        self.meter.pay(count)?;
         let known = self.known(count)?;
-        self.take(4 * known.iter().filter(|known| **known).count())?;
-        Ok(known)
+        let mut sums = self
+            .take(4 * known.iter().filter(|yes| **yes).count())?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied();
+        Ok(known.into_iter().map(move |yes| {
+            if yes {
+                sums.next().map(u32::from_le_bytes)
+            } else {
+                None
+            }
+        }))
     }
 
     fn streams(&mut self) -> io::Result<Streams> {
         let mut streams = Streams::default();
-        let mut known = Vec::new();
         let mut before = 0;
         loop {
             // Each comes once, and in this order.
@@ -169,24 +181,29 @@ impl<'a> List<'a> {
                         let sizes = (0..folder.steps.len()).map(|_| self.number());
                         folder.sizes = sizes.collect::<io::Result<_>>()?;
                     }
-                    known = vec![false; count];
                     loop {
                         match self.byte()? {
                             0 => break,
-                            10 => known = self.sums(count)?,
+                            10 => {
+                                for (folder, sum) in
+                                    streams.folders.iter_mut().zip(self.sums(count)?)
+                                {
+                                    folder.crc = sum;
+                                }
+                            }
                             _ => return Err(damaged()),
                         }
                     }
                 }
                 8 => {
-                    self.parts(&mut streams, &known)?;
+                    self.parts(&mut streams)?;
                 }
                 _ => return Err(damaged()),
             }
         }
         if streams.files.is_empty() {
             for folder in &streams.folders {
-                streams.files.push(vec![folder.size()?]);
+                streams.files.push(vec![(folder.size()?, None)]);
             }
         }
         // What no folder has would never be looked at.
@@ -202,7 +219,7 @@ impl<'a> List<'a> {
     }
 
     /// How many files each folder has, and how large they are.
-    fn parts(&mut self, streams: &mut Streams, known: &[bool]) -> io::Result<()> {
+    fn parts(&mut self, streams: &mut Streams) -> io::Result<()> {
         let mut counts = vec![1; streams.folders.len()];
         let mut kind = self.byte()?;
         if kind == 13 {
@@ -221,11 +238,11 @@ impl<'a> List<'a> {
                     false => return Err(damaged()),
                 };
                 left = left.checked_sub(size).ok_or_else(damaged)?;
-                sizes.push(size);
+                sizes.push((size, None));
             }
             // The size of the last one is what is left.
             if *count > 0 {
-                sizes.push(left);
+                sizes.push((left, None));
             }
             streams.files.push(sizes);
         }
@@ -236,9 +253,22 @@ impl<'a> List<'a> {
             if kind != 10 {
                 return Err(damaged());
             }
-            let without = counts.iter().zip(known);
-            let without = without.filter(|(count, known)| **count != 1 || !**known);
-            self.sums(without.map(|(count, _)| *count).sum())?;
+            // A single file inherits the folder CRC and has no slot here.
+            let files = streams
+                .files
+                .iter_mut()
+                .zip(&streams.folders)
+                .filter(|(files, folder)| files.len() != 1 || folder.crc.is_none())
+                .flat_map(|(files, _)| files);
+            let count = counts
+                .iter()
+                .zip(&streams.folders)
+                .filter(|(count, folder)| **count != 1 || folder.crc.is_none())
+                .map(|(count, _)| *count)
+                .sum();
+            for ((_, crc), sum) in files.zip(self.sums(count)?) {
+                *crc = sum;
+            }
             kind = self.byte()?;
         }
         Ok(())
@@ -291,6 +321,7 @@ impl<'a> List<'a> {
             joined,
             packed,
             sizes: Vec::new(),
+            crc: None,
         };
         match folder.is_tree()? {
             true => Ok(folder),
@@ -489,7 +520,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         // Restarting separately for every sibling could cost quadratic work.
         let mut remaining = REWINDS;
         let mut offset = 0u64;
-        for size in files {
+        let expected = streams.folders[index].crc;
+        let mut total = flate2::Crc::new();
+        let mut wrong = false;
+        for (size, crc) in files {
             let prefix = offset;
             offset = offset.checked_add(*size).ok_or_else(damaged)?;
             let (name, is_link) = names.next().map_or_else(
@@ -503,7 +537,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                     continue;
                 }
             };
-            let mut file = Exactly(stream, *size);
+            let mut file = Exactly(flate2::CrcReader::new(stream), *size);
             let read = if is_link {
                 super::link(&name, &mut file, out)
             } else if remaining > 0 && *size >= START && *size > out.whole_limit() {
@@ -556,9 +590,21 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 let reason = failed(out)?;
                 out.missed(&name, reason);
                 content = Err(reason);
+            } else {
+                let actual = file.0.crc();
+                if expected.is_some() {
+                    total.combine(actual);
+                }
+                if crc.is_some_and(|sum| sum != actual.sum()) {
+                    wrong = true;
+                    out.missed(&name, "has a wrong 7z file checksum");
+                }
             }
         }
         if let Ok(content) = content {
+            if wrong || !files.is_empty() && expected.is_some_and(|sum| sum != total.sum()) {
+                out.missed(&format!("(folder {})", index + 1), "has a wrong checksum");
+            }
             layers::rest(
                 content,
                 &format!("(behind the end of folder {})", index + 1),
@@ -652,13 +698,15 @@ fn opened<'a>(
 /// or one archive can seek twice for its packed directory and files.
 const REWINDS: u64 = 2;
 
+type CheckedFile<'a, 'b> = Exactly<flate2::CrcReader<&'b mut Content<'a>>>;
+
 /// Rewind from the start of the solid folder, discarding earlier siblings
 /// without keeping a second dictionary or exposing them to the inner reader.
 struct Replay<'a, 'b, 'c> {
     prefix: u64,
     head: [u8; START as usize],
     size: u64,
-    file: RefCell<&'c mut Exactly<&'b mut Content<'a>>>,
+    file: RefCell<&'c mut CheckedFile<'a, 'b>>,
     // None records an attempted seek beyond the folder budget.
     rewinds: Cell<Option<u64>>,
     make: Make<'a, 'c>,
@@ -683,13 +731,15 @@ impl Disk for Replay<'_, '_, '_> {
             self.rewinds.set(left);
             left.ok_or_else(damaged)?;
             let last = self.make.folder.last()?;
-            *file.0 = Box::new(Plain(io::empty()));
+            **file.0.get_mut() = Box::new(Plain(io::empty()));
             let mut stream = self.make.step(last)?.map_err(|_| damaged())?;
             self.make
                 .meter
                 .pay(usize::try_from(self.prefix).map_err(|_| damaged())?)?;
             io::copy(&mut Exactly(&mut stream, self.prefix), &mut io::sink())?;
-            *file.0 = stream;
+            **file.0.get_mut() = stream;
+            // Only the final pass contributes to the file's checksum.
+            file.0.reset();
             file.1 = self.size;
         }
         let skip = at - (self.size - file.1);
