@@ -358,6 +358,8 @@ pub(super) struct Call {
     pub line: u32,
     /// What it can be on without saying so: `cipher.apply { init(mode, key) }`.
     pub receiver: Option<Id>,
+    /// Whether another implicit receiver is in scope.
+    pub has_outer_receiver: bool,
 }
 
 pub(super) struct Variable {
@@ -455,6 +457,7 @@ pub(super) struct Import {
     pub is_static: bool,
     /// All that is below.
     pub is_all: bool,
+    pub is_implicit: bool,
     /// What the file calls it.
     pub alias: Option<Name>,
 }
@@ -518,6 +521,12 @@ pub(super) struct Unit {
     pub defaults: Vec<(u32, Id, u32)>,
     /// Arguments that say which parameter they are for.
     pub named: HashMap<Id, Name>,
+    /// Bare names with a receiver in scope.
+    pub receivers: HashMap<Id, Ids>,
+    /// The type qualifier of a Java `this` expression.
+    pub qualified_this: HashMap<Id, Id>,
+    /// The declared type of an array creation expression.
+    pub arrays: HashMap<Id, Type>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
@@ -928,6 +937,17 @@ impl<'a> Parser<'a, '_> {
                         if module == "java.base" || module == "java.se" {
                             self.base();
                         }
+                        for package in super::source::module_packages(&module) {
+                            let path = package.trim_end_matches('/').replace('/', ".");
+                            let path = self.number_of(&path);
+                            self.unit.imports.push(Import {
+                                path,
+                                is_static: false,
+                                is_all: true,
+                                is_implicit: true,
+                                alias: None,
+                            });
+                        }
                         continue;
                     }
                     let is_static = self.takes_word("static")?;
@@ -940,6 +960,7 @@ impl<'a> Parser<'a, '_> {
                         path,
                         is_static,
                         is_all,
+                        is_implicit: false,
                         alias: None,
                     });
                 }
@@ -970,6 +991,7 @@ impl<'a> Parser<'a, '_> {
                 path,
                 is_static: false,
                 is_all: true,
+                is_implicit: true,
                 alias: None,
             });
         }
@@ -2405,6 +2427,7 @@ impl<'a> Parser<'a, '_> {
             arguments,
             line,
             receiver: None,
+            has_outer_receiver: false,
         });
         let number = self.unit.calls.len() as u32 - 1;
         self.node(Node::Call(number))
@@ -2413,24 +2436,27 @@ impl<'a> Parser<'a, '_> {
     /// Behind `new`.
     fn creation(&mut self, line: u32) -> Result<Id> {
         let name = self.type_name()?.ok_or(NOT_JAVA)?;
-        let kind = Type {
+        let mut kind = Type {
             name: self.number_of(&name),
             arrays: 0,
         };
         self.annotations()?;
         if self.is(b'[') {
             while self.is(b'[') {
+                kind.arrays = kind.arrays.saturating_add(1);
                 self.next()?;
                 if !self.is(b']') {
                     self.expression()?;
                 }
                 self.wants(b']')?;
             }
-            if self.is(b'{') {
-                return self.value();
-            }
-            // Nothing is in it yet.
-            return Ok(self.node(Node::Nothing));
+            let value = if self.is(b'{') {
+                self.value()?
+            } else {
+                self.node(Node::Nothing)
+            };
+            self.unit.arrays.insert(value, kind);
+            return Ok(value);
         }
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);
@@ -2467,7 +2493,12 @@ impl<'a> Parser<'a, '_> {
                     value = match word {
                         "new" => self.creation(line)?,
                         "class" => self.node(Node::Class(value)),
-                        "this" | "super" if !self.is(b'(') => self.node(Node::This),
+                        "this" if !self.is(b'(') => {
+                            let receiver = self.node(Node::This);
+                            self.unit.qualified_this.insert(receiver, value);
+                            receiver
+                        }
+                        "super" if !self.is(b'(') => self.node(Node::This),
                         _ if self.is(b'(') => {
                             let arguments = self.arguments()?;
                             self.call(Some(value), None, word, arguments, line)

@@ -18,6 +18,7 @@ pub(super) fn selector(name: &str, tls: bool) -> bool {
         "ecdhcurves",
         "curvepreferences",
         "tlsgroups",
+        "tlsnamedgroups",
         "sslgroups",
         "tlseecdhautocurves",
         "tlsffdheautogroups",

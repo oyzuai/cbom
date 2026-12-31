@@ -256,6 +256,8 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  A long value of a TLS setting is reported as not read. The same rule applies
+  when the file reaches its settings budget.
   Postfix reads logical `main.cf` assignments and `master.cf` service overrides
   with a shared table for TLS settings. Unbraced and braced overrides use the
   final value in their own service. Whole parameter references resolve once
@@ -369,8 +371,20 @@ The interface and names come from the [Linux UAPI header](https://github.com/tor
 The source reader resolves a call's owner before looking up the method or constant.
 It follows qualified calls, static imports, Kotlin import and type aliases, explicit
 and inferred receiver types, constructors and `super`, and callable references.
-It also follows fluent methods whose return types are in the table. The class and
-DEX readers use the same owner and member rules for calls and references.
+It also follows fluent calls with known return types and Kotlin properties backed
+by recognized Java getters, including through implicit receivers.
+With an implicit Kotlin receiver, the reader falls back to an import when it
+can rule out an applicable receiver member. It reports the call as unread when
+an import could apply and receiver lookup is inconclusive.
+The class and DEX readers use the same owner and member rules for calls and references.
+
+A name in a package of the Java platform is the platform's type. This applies
+to names in the current package, explicit, wildcard, and module imports, qualified
+and nested names, aliases, and types reached through inheritance. The source reader
+reads method bodies in platform source trees. The modules for Kerberos, SASL and
+XML signatures choose their algorithms by themselves or in a document. The
+source reader reports calls that start or use cryptography in these modules as
+unread. Queries about a name, a ticket or an element don't add a finding.
 
 A cryptography library can offer several algorithms through one call. The reader
 reports a known owner and member as unread when the arguments, provider, negotiated
