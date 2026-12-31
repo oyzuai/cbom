@@ -389,12 +389,12 @@ pub(super) fn read(
     into: &mut Cryptography,
     file: &File,
     loaded: &[&[u8]],
-    is_encrypted: bool,
+    incomplete: bool,
 ) -> Result<(), &'static str> {
     // Many parts can be the same bytes.
     let length = loaded.iter().map(|part| part.len()).sum();
     file.budget.spend(length).ok_or(SPENT)?;
-    if !is_encrypted
+    if !incomplete
         && !loaded
             .iter()
             .any(|part| CORE.iter().any(|core| contains(part, core)))
@@ -444,10 +444,24 @@ fn packages(
         }
         let (folder, name) = inside.rsplit_once('/').unwrap_or(("", inside));
         let name = name.strip_suffix(".dart").unwrap_or(name);
-        if folder == "block" {
-            ciphers.insert(name.split('_').next().unwrap_or(name));
+        if package == "pointycastle"
+            && folder == "random"
+            && matches!(name, "block_ctr_random" | "auto_seed_block_ctr_random")
+        {
+            named("DRBG").into_iter().for_each(|it| add(it, path));
+            modes.push(("AES-CTR", path));
+            continue;
         }
-        match holds(folder, name) {
+        let item = holds(folder, name);
+        // PointyCastle's desede_engine imports this helper. Unknown block
+        // files still preclude a unique match, even with a familiar prefix.
+        if folder == "block" && !(package == "pointycastle" && name == "des_base") {
+            ciphers.insert(match &item {
+                Holds::Algorithm(algorithm) => algorithm.family,
+                _ => None,
+            });
+        }
+        match item {
             Holds::Algorithm(algorithm) => add(algorithm, path),
             Holds::Mode(mode) => modes.push((mode, path)),
             Holds::Nothing => {}
@@ -458,10 +472,23 @@ fn packages(
     }
     // A mode is for any cipher, so what it is used with is only clear if there
     // is one.
-    if ciphers.iter().eq(["aes"].iter()) {
+    let triple_des = match modes.first() {
+        Some((mode, path))
+            if ciphers.iter().copied().eq([Some("3DES")])
+                && modes.iter().all(|(other, _)| mode == other) =>
+        {
+            let mode = named(mode).and_then(|it| it.mode);
+            mode.filter(|mode| matches!(*mode, "cbc" | "cfb" | "ctr" | "ecb" | "ofb"))
+                .and_then(|mode| named("3DES").map(|it| (it.in_mode(mode), *path)))
+        }
+        _ => None,
+    };
+    if ciphers.iter().copied().eq([Some("AES")]) {
         for (mode, path) in modes {
             named(mode).into_iter().for_each(|it| add(it, path));
         }
+    } else if let Some((cipher, path)) = triple_des {
+        add(cipher, path);
     } else if !modes.is_empty() {
         let modes = modes
             .iter()
