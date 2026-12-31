@@ -15624,6 +15624,14 @@ fn web_pages_report_what_other_files_and_controls_bring() {
 }
 
 #[test]
+fn lockfile_owner_evidence_bounds_repeated_calls() {
+    let mut source = String::from("using Org.BouncyCastle.Crypto.Digests; class App { void F(){\n");
+    source.push_str(&"new Sha256Digest();\n".repeat(2048));
+    source.push_str("} }");
+    is_cheap_source("App.cs", source.as_bytes());
+}
+
+#[test]
 fn lockfile_records_have_a_limit_and_secrets_stay_out() {
     let many = format!("packages:\n{}", "  unrelated@1.0: {}\n".repeat(500_001));
     for (file, text) in [
