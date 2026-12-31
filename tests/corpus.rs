@@ -2323,6 +2323,9 @@ the lists under the table say what is known to go wrong.
          \x20 there can be more. A module in a script is found in base64, hex, a list of\n\
          \x20 numbers or the bytes themselves, also compressed as zlib or gzip. One that was\n\
          \x20 packed in another way is only told by the code that runs it.\n\
+         - Native symbol names share a 128 MiB allowance for retained entries in each\n\
+         \x20 object. A Windows import can be kept both as a call and in the library index.\n\
+         \x20 A report that exceeds this allowance names the program as incompletely read.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\

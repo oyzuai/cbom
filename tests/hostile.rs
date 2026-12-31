@@ -12812,7 +12812,18 @@ fn distinct_native_names_that_share_their_bytes_are_bounded() {
     let mut program = library(62, &parts);
     // Enough work is allowed to read all the names.
     program.resize(6 << 20, 0);
-    is_reported("tool", &program, "has more names than can be kept");
+    let reason = "has more names than can be kept";
+    is_reported("tool", &program, reason);
+
+    // The CLI runs under the usual memory limit. A readable sibling must
+    // leave a partial report that still names the program it could not read.
+    let archive = zip(&[("tool", &program), ("later.sh", b"sha256sum file\n")]);
+    let said = is_cheap("tools.zip", &archive);
+    assert!(said.contains("read in part"), "{said}");
+    assert!(
+        said.contains(&format!("tools.zip!/tool: {reason}")),
+        "{said}"
+    );
 }
 
 /// Names that end late, or are not text, or don't end.
