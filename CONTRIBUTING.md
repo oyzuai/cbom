@@ -11,7 +11,7 @@ file that oyzu-cbom gets wrong.
 - [If you use AI](#if-you-use-ai)
 - [How a pull request is reviewed](#how-a-pull-request-is-reviewed)
 
-Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). If you found a security
+If you found a security
 problem, please don't open an issue: [SECURITY.md](SECURITY.md) says how to report it
 privately.
 
