@@ -5,6 +5,7 @@
 mod ansible;
 mod azure;
 mod cloudformation;
+mod inventory;
 pub(super) mod pulumi;
 
 pub(super) use cloudformation::function;
@@ -45,6 +46,7 @@ struct Level {
     up: usize,
     deep: u16,
     name: Rc<str>,
+    is_item: bool,
     tls: bool,
     named: bool,
     signature_excluded: bool,
@@ -94,6 +96,7 @@ impl Tree {
                 up: 0,
                 deep: 0,
                 name: "".into(),
+                is_item: false,
                 tls: false,
                 named: false,
                 signature_excluded: false,
@@ -111,6 +114,10 @@ impl Tree {
 
     pub(super) fn len(&self) -> usize {
         self.leaves.len()
+    }
+
+    pub(super) fn list_document(&mut self, level: usize) {
+        self.levels[level].is_item = true;
     }
 
     pub(super) fn skip_level(&mut self, level: usize) {
@@ -191,6 +198,7 @@ impl Tree {
         self.levels.push(Level {
             up,
             deep: above.deep + 1,
+            is_item: name.is_none(),
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             signature_excluded: above.signature_excluded
@@ -261,6 +269,15 @@ impl Tree {
                 if find("", "$schema").is_some_and(|leaf| leaf.value.contains("json-schema.org")) {
                     let thing = self.levels[*level].thing;
                     self.things[thing].skip = true;
+                } else if find("", "bomFormat").is_some_and(|leaf| leaf.value == "CycloneDX") {
+                    self.checksums(*level, *start..end, inventory::Bill::CycloneDx);
+                } else if find("", "spdxVersion").is_some_and(|leaf| {
+                    matches!(
+                        leaf.value.as_str(),
+                        "SPDX-2.0" | "SPDX-2.1" | "SPDX-2.2" | "SPDX-2.3"
+                    )
+                }) {
+                    self.checksums(*level, *start..end, inventory::Bill::Spdx);
                 }
                 continue;
             };
