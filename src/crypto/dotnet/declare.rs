@@ -155,6 +155,7 @@ pub(super) enum Made {
     Plain,
 }
 
+#[derive(PartialEq)]
 pub(super) struct GlobalUsing {
     pub using: Using,
     pub conditional: bool,
