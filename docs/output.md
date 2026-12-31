@@ -5,6 +5,118 @@ Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a f
 or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 `--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
 
+## Validate a CycloneDX file offline
+
+```sh
+oyzu-cbom validate report.cdx.json
+oyzu-cbom validate report.cdx.json --format json
+```
+
+The command selects the bundled 1.6 or 1.7 JSON schema by `specVersion`.
+It never follows a URL supplied by the document. Exit 0 means the file passed.
+Exit 1 means invalid input or a limit prevented validation. Exit 2 means
+incorrect command options. JSON output has a `valid` boolean and an `errors`
+array. Each error includes a JSON Pointer in `path` (a single slash for the
+document itself) and a `message`. Diagnostics omit the offending value.
+
+Schema validation checks document structure. It cannot confirm that the
+reported cryptography is present in software or that signatures are authentic.
+
+## Portable PDB source locations
+
+Pass a symbol file or package as an input alongside the assembly, in either order.
+
+```sh
+oyzu-cbom scan app.dll app.pdb
+oyzu-cbom scan app.dll symbols.snupkg
+```
+
+The reader also checks embedded Portable PDBs. It matches the build identifier
+before adding a source file name and line to a managed call. A missing or
+mismatched file leaves the method location unchanged. The scanner never opens
+a path from a debug record or automatically adds a sibling of a file argument.
+When a separate symbol file is supplied, the scan skips layer cache reuse.
+A damaged or oversized embedded symbol payload leaves the assembly findings
+intact and reports the unreadable symbols. A different build identifier
+simply leaves the method location unchanged.
+
+HTML, CSV and Markdown retain the assembly location alongside the source file
+and line. The source name omits directory components. Hidden sequence points
+keep the method location. The older Windows PDB format is reported as unread.
+
+## Paths into archives
+
+Below the artifact root, a recorded path uses `!/` to enter an archive. For example,
+`app/code.zip!/task.py` names an entry in `code.zip`. The same file name
+under a literal directory called `code.zip!` appears as
+`app/code.zip!~/task.py`. A directory ending in `!` followed by any number
+of tildes gains one tilde before the slash. This also applies to directory
+names inside archives. The artifact root, file names and
+ordinary directory names are unchanged.
+
+This spelling distinguishes inventory locations. To recover a literal
+directory name in that form, remove one trailing tilde. Reports made before
+this distinction can show fewer places or different paths for such inputs.
+SARIF uses the same inventory spelling relative to the working directory
+when possible, with URI escaping. For the affected directory names, the
+result is a logical location and may not open a file directly. Terminal
+summaries can shorten long locations.
+
+## Spreadsheets and Markdown
+
+```sh
+oyzu-cbom scan --format csv --output inventory.csv ./server
+oyzu-cbom scan --format markdown --output inventory.md ./server
+```
+
+Artifact summaries and unread parts come before the findings. Each recorded
+place gets a row with the asset name, location, line, caller and evidence.
+When a finding has no direct line, the Line column uses the line from its
+source mapping. The Location column still includes the original artifact.
+The UTF-8 CSV quotes every cell, prefixes possible spreadsheet formulas with
+an apostrophe and stops with an error above 64 MiB. The Markdown table fits
+in 64 KiB and counts the omitted rows by kind. With `--baseline`, Markdown
+continues to show the comparison. CSV and HTML reject `--baseline`.
+CSV, HTML and plain scan Markdown request all recorded occurrences, including
+when scanning an artifact without a source checkout.
+
+## CycloneDX 1.6
+
+```sh
+oyzu-cbom scan --spec-version 1.6 --output inventory.cdx.json ./server
+```
+
+The version option selects CycloneDX even in a terminal. It also applies to
+the CycloneDX file in `--format reports`. The default is 1.7. Both versions
+use the same component references, dependencies and evidence. Version 1.6
+uses `curve` for the elliptic curve and retains unsupported fields as JSON
+text in component properties named `oyzu-cbom:cdx-1.7:<field>`. These include
+algorithm families, TLS groups, fingerprints and related asset references.
+An unsupported primitive or protocol is marked `other` with its original name
+in a property. Use 1.7 for complete native fields in rules and comparisons.
+
+Tests use the [official 1.6 schema](https://github.com/CycloneDX/specification/blob/1.6/schema/bom-1.6.schema.json).
+Import into Dependency-Track has not been verified.
+
+## Sharing a report offline
+
+```sh
+oyzu-cbom scan --format html --output inventory.html tests/corpus/built/planted.iso
+```
+
+Open the file in a browser. It contains the styles, logo and filters. It makes
+no network requests. Coverage comes first, including what the scanner could
+not read and why. A file digest appears only when the scanner can report it.
+Folders have no digest and one that could identify a private key is withheld.
+
+Findings list the recorded locations for each artifact. Filter by name, whose
+code uses it or how it was identified, and security level. The levels are the
+same classical strengths in bits and NIST post-quantum categories as in the
+CycloneDX document. Unspecified means the scanner has no level for that entry.
+Without JavaScript, or on paper, the report shows every recorded row.
+Check the paths and names before sharing them. For reports larger than 64 MiB,
+scan the artifacts separately or use CycloneDX.
+
 ## Reading the text report
 
 For each artifact, the first line says how much was read. Each reason that kept
@@ -47,6 +159,20 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
+
+In display text, including CycloneDX occurrence descriptions and SARIF
+messages, invisible characters appear as numeric escapes. Literal backslashes
+are doubled so a file named `\u{1b}` displays as `\\u{1b}`, distinct from
+an escape character. SARIF also escapes punctuation for its message syntax.
+CycloneDX locations and occurrence references retain the original strings.
+SARIF uses URI encoding for paths relative to the scan directory when possible.
+
+In a paged `scan --format json` inventory, `location` and `line` refer to the
+scanned file. When a reader maps a compiled call to source, the optional
+`source_location` field holds the file name and any mapped line, for example
+`Hash.cs:4`. JSON decoding restores the original characters in these fields
+and in `caller`. A row marked `shortened` has at least one string shortened to
+fit the 384-byte field limit.
 
 ## Comparing scans
 
@@ -390,3 +516,29 @@ A scan without rules ends with 0 even if it could read nothing. In a script, loo
 `compositions` to know whether everything was read. With [rules](rules.md), `scan` and
 `check` return 3 for a broken rule or 4 when strict mode finds an unknown or unread part.
 Input and output errors return 1, and command-line errors return 2.
+
+## Joining inventories
+
+```sh
+oyzu-cbom merge application.cdx.json server.cdx.json agent.cdx.json --output release.cdx.json
+```
+
+Merge reads local CycloneDX JSON bills and writes one 1.7 document. It needs no network.
+It accepts 1.5, 1.6 and 1.7 input. Use documents approved for sharing. Merge keeps supplied
+SBOM fields such as licenses, descriptions and properties. It does not redact their contents.
+
+Each file has its own reference namespace. Exact package URLs and matching digest
+algorithms and values identify packages. A shared name or local reference does not.
+Algorithms must have the same name and crypto properties, including the primitive.
+Library dependency and provision links follow the joined components. Their evidence,
+occurrences and incomplete compositions stay in the result. Signed bills and
+conflicting component types, package URLs or shared digest values give an error.
+
+An SBOM with a primary component takes precedence for descriptive fields. A digest
+of the input document breaks ties so file order has no effect. Additional primary
+components appear in the component list. A repeated identical 1.7 document
+contributes once. A merge creates a new serial number for the combined bill.
+
+The limits are 64 files, 32 MiB per file, 64 MiB in all and 64 JSON nesting levels.
+Items and repeated work are bounded separately. Older versions' fields are carried
+through where compatible. The reader does not translate every legacy extension.

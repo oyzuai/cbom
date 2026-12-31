@@ -83,6 +83,15 @@ impl Files {
 }
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    if super::clojure::matches(file.name()) {
+        return super::clojure::read(into, file);
+    }
+    if super::scala::matches(file.name()) {
+        return super::scala::read(into, file);
+    }
+    if super::groovy::matches(file.name()) {
+        return super::groovy::read(into, file);
+    }
     let text = std::str::from_utf8(file.bytes);
     let text = text.map_err(|_| "is not text that can be read")?;
     if into.java.program.is_full() {
@@ -1159,7 +1168,8 @@ impl<'a> Follower<'a> {
                     location: self.all.files[file].path.clone(),
                     line: None,
                     symbol: crate::crypto::name(&path.replace(['/', '$'], ".")),
-                    caller: Some(crate::crypto::name(&caller.replace(['/', '$'], "."))),
+                    // Keep the same JVM class spelling as method callers.
+                    caller: Some(crate::crypto::name(&caller.replace('/', "."))),
                     source: None,
                 };
                 for (algorithm, function) in declared

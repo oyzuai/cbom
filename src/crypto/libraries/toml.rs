@@ -42,10 +42,11 @@ impl Delimiters {
 }
 
 /// The empty key marks the beginning of a table.
-fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
+fn entries(text: &str, mut out: impl FnMut(&str, &str, &str, u32)) -> bool {
     let mut section = "";
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
+    let mut lines = text.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
+        let number = index as u32 + 1;
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -56,7 +57,7 @@ fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
                 return false;
             }
             section = header.trim_matches(['[', ']']).trim();
-            out(section, "", "");
+            out(section, "", "", number);
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -72,7 +73,7 @@ fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
             .find(|marker| value.starts_with(marker))
         {
             if !value[marker.len()..].contains(marker)
-                && !lines.by_ref().any(|line| line.contains(marker))
+                && !lines.by_ref().any(|(_, line)| line.contains(marker))
             {
                 return false;
             }
@@ -83,7 +84,7 @@ fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
             return false;
         };
         if delimiters.closed() {
-            out(section, key, value[..end].trim());
+            out(section, key, value[..end].trim(), number);
             continue;
         }
         if delimiters.depth == 0 {
@@ -91,7 +92,7 @@ fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
         }
         let mut full = value[..end].trim_end().to_owned();
         while !delimiters.closed() {
-            let Some(line) = lines.next() else {
+            let Some((_, line)) = lines.next() else {
                 return false;
             };
             let Some(end) = delimiters.take(line) else {
@@ -100,7 +101,7 @@ fn entries(text: &str, mut out: impl FnMut(&str, &str, &str)) -> bool {
             full.push('\n');
             full.push_str(line[..end].trim_end());
         }
-        out(section, key, &full);
+        out(section, key, &full, number);
     }
     true
 }
@@ -167,7 +168,7 @@ pub(super) fn dependencies(
     out: &mut impl FnMut(&str, &str, &str),
 ) -> bool {
     let mut table = Dependency::default();
-    let okay = entries(text, |section, key, value| {
+    let okay = entries(text, |section, key, value, _| {
         if python {
             if (section == "project" && key == "dependencies")
                 || section == "project.optional-dependencies"
@@ -229,24 +230,28 @@ pub(super) fn dependencies(
     okay
 }
 
-pub(super) fn locked(text: &str, mut put: impl FnMut(&str, &str, &str)) -> bool {
+pub(super) fn locked(text: &str, mut put: impl FnMut(&str, &str, &str, u32)) -> bool {
     let (mut name, mut version, mut source) = (String::new(), String::new(), String::new());
-    let okay = entries(text, |section, key, value| {
+    let mut line = 1;
+    let okay = entries(text, |section, key, value, number| {
         if key.is_empty() {
-            put(&name, &version, &source);
+            put(&name, &version, &source, line);
             name.clear();
             version.clear();
             source.clear();
         } else if section == "package" {
             match key {
-                "name" => name = unquote(value).to_owned(),
+                "name" => {
+                    name = unquote(value).to_owned();
+                    line = number;
+                }
                 "version" => version = unquote(value).to_owned(),
                 "source" => source = unquote(value).to_owned(),
                 _ => {}
             }
         }
     });
-    put(&name, &version, &source);
+    put(&name, &version, &source, line);
     okay
 }
 

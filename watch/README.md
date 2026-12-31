@@ -1,5 +1,8 @@
 # The watch
 
+The [public interface table](INTERFACES.md) and [unknown names](interfaces/unknown.txt)
+use local release facts. See [scope and regeneration](interfaces/README.md).
+
 Finds new releases of Go, Java, .NET, Node.js and OpenSSL, measures what each one does,
 and holds that against what `oyzu-cbom` says. It uses no AI and never changes the
 program. [docs/staying-current.md](../docs/staying-current.md) says what it is a part of.
@@ -106,3 +109,22 @@ after 60 days in which nothing happens in the repository, and says so on that pa
 [`checks.yml`](../.github/workflows/checks.yml) runs the tests for every pull request. GitHub doesn't
 start those by itself for a pull request that a workflow opened, so the watch starts them.
 For such a pull request GitHub also shows a second run that waits for approval. It would only do the same again.
+
+The scheduled look also runs `python3 watch/cloud_tls.py`. It compares normalized
+table text and cell boundaries on each provider page with the dated fingerprints
+in `knowledge/cloud-tls.txt`. A change or a failed fetch emits a warning. Review
+the provider tables before replacing a fingerprint or changing the inventory.
+Rows below each source contain the exact name, protocol versions, IANA suites,
+and advertised groups separated by pipes. API Gateway rows for TLS_1_0 and
+TLS_1_2 append `@REGIONAL` or `@EDGE` to distinguish the two tables on the
+[AWS policy page](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html).
+These suffixes are internal lookup keys. The Regional table also covers private
+endpoints. The edge TLS_1_2 row applies to custom domain names only.
+A dash means the provider table does
+not specify groups per policy. The CloudFront marker identifies service-wide
+groups listed outside the policy table. The watch includes the lists on that
+page and their TLS 1.3 restriction. No network access is used during a scan.
+
+The last fingerprint watches the Microsoft.Cdn 2025-04-15 custom domain schema
+for changes to Front Door's Bicep selector names. It adds no suite rows.
+The Front Door policy table supplies the capabilities and their snapshot date.

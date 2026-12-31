@@ -1,0 +1,478 @@
+{
+  "OpenSSL": {
+    "checked": [
+      "3.5.0",
+      "3.5.1",
+      "3.5.2",
+      "3.5.3",
+      "3.5.4",
+      "3.5.5",
+      "3.5.6",
+      "3.5.7",
+      "3.5.8",
+      "3.5.9",
+      "3.5.10",
+      "3.6.0",
+      "3.6.1",
+      "3.6.2",
+      "3.6.3",
+      "3.6.4",
+      "3.6.5"
+    ],
+    "first": {
+      "ML-KEM": "3.5.0",
+      "ML-DSA": "3.5.0",
+      "SLH-DSA": "3.5.0",
+      "X25519MLKEM768": "3.5.0"
+    },
+    "defaults": {
+      "X25519MLKEM768": "3.5.0"
+    },
+    "scope": "TLS key shares and provider algorithms.",
+    "sources": [
+      "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.0/NEWS.md"
+    ],
+    "releaseSources": {
+      "3.5.1": [
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/providers/common/capabilities.c"
+      ],
+      "3.5.2": [
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/providers/common/capabilities.c"
+      ],
+      "3.5.3": [
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/providers/common/capabilities.c"
+      ],
+      "3.5.4": [
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/providers/common/capabilities.c"
+      ],
+      "3.5.5": [
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/providers/common/capabilities.c"
+      ],
+      "3.5.6": [
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/providers/common/capabilities.c"
+      ],
+      "3.5.7": [
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/providers/common/capabilities.c"
+      ],
+      "3.5.8": [
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/providers/common/capabilities.c"
+      ],
+      "3.5.9": [
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/providers/common/capabilities.c"
+      ],
+      "3.5.10": [
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/providers/common/capabilities.c"
+      ],
+      "3.6.0": [
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/providers/common/capabilities.c"
+      ],
+      "3.6.1": [
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/providers/common/capabilities.c"
+      ],
+      "3.6.2": [
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/providers/common/capabilities.c"
+      ],
+      "3.6.3": [
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/providers/common/capabilities.c"
+      ],
+      "3.6.4": [
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/providers/common/capabilities.c"
+      ],
+      "3.6.5": [
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/providers/common/capabilities.c"
+      ]
+    }
+  },
+  "BoringSSL": {
+    "checked": [],
+    "first": {},
+    "defaults": {},
+    "scope": "Bundled snapshots have no common upstream release number.",
+    "sources": [
+      "https://raw.githubusercontent.com/google/boringssl/main/README.md"
+    ]
+  },
+  "AWS-LC": {
+    "checked": [
+      "1.35.0"
+    ],
+    "first": {
+      "ML-KEM": "1.35.0"
+    },
+    "defaults": {},
+    "scope": "Final FIPS 203, excluding drafts.",
+    "sources": [
+      "https://github.com/aws/aws-lc/releases/tag/v1.35.0"
+    ]
+  },
+  "Go": {
+    "checked": [
+      "1.24.0"
+    ],
+    "first": {
+      "ML-KEM": "1.24.0",
+      "X25519MLKEM768": "1.24.0"
+    },
+    "defaults": {
+      "X25519MLKEM768": "1.24.0"
+    },
+    "scope": "crypto/mlkem and crypto/tls with nil CurvePreferences.",
+    "sources": [
+      "https://go.dev/doc/go1.24"
+    ]
+  },
+  "JDK": {
+    "checked": [
+      "24"
+    ],
+    "first": {
+      "ML-KEM": "24",
+      "ML-DSA": "24"
+    },
+    "defaults": {},
+    "scope": "Oracle JDK provider APIs. TLS defaults depend on the update line.",
+    "sources": [
+      "https://docs.oracle.com/en/java/javase/24/security/oracle-providers.html"
+    ]
+  },
+  ".NET": {
+    "checked": [
+      "10.0.0"
+    ],
+    "first": {
+      "ML-KEM": "10.0.0",
+      "ML-DSA": "10.0.0",
+      "SLH-DSA": "10.0.0"
+    },
+    "defaults": {},
+    "scope": "APIs require platform support.",
+    "sources": [
+      "https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-10/libraries"
+    ]
+  },
+  "Bouncy Castle": {
+    "checked": [
+      "1.79",
+      "1.80",
+      "1.81",
+      "1.82",
+      "1.83",
+      "1.84",
+      "1.85",
+      "1.86",
+      "1.87"
+    ],
+    "first": {
+      "ML-KEM": "1.79",
+      "ML-DSA": "1.79",
+      "SLH-DSA": "1.79"
+    },
+    "defaults": {},
+    "scope": "Java BC provider and lightweight API, excluding draft algorithms.",
+    "sources": [
+      "https://raw.githubusercontent.com/bcgit/bc-java/main/docs/releasenotes.md"
+    ],
+    "releaseSources": {
+      "1.80": [
+        "https://github.com/bcgit/bc-java/blob/5ce0d4d4536bcb622c1077a6b9157b02ad8adcc5/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.81": [
+        "https://github.com/bcgit/bc-java/blob/228211ecb973fe87fdd0fc4ab16ba0446ec1a29c/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.82": [
+        "https://github.com/bcgit/bc-java/blob/de42702b6cda2631e8e3ff94f8458198860b328e/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.83": [
+        "https://github.com/bcgit/bc-java/blob/d4cc9614fc849e840ffdc7941f4a2941131d0c9c/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.84": [
+        "https://github.com/bcgit/bc-java/blob/d716d7716a452bad283323aefd88ff21eba8deef/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.85": [
+        "https://github.com/bcgit/bc-java/blob/57fbd3c501f7a369f64eda311d6a709fc0bcae84/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.86": [
+        "https://github.com/bcgit/bc-java/blob/eacda831fbe15b272933e40841d8b0827b556fae/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.87": [
+        "https://github.com/bcgit/bc-java/blob/dd1e61c26066d0793d3f348bf6b4d9b73b701e77/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ]
+    }
+  },
+  "rustls": {
+    "checked": [
+      "0.23.22",
+      "0.23.23",
+      "0.23.24",
+      "0.23.25",
+      "0.23.26",
+      "0.23.27",
+      "0.23.28",
+      "0.23.29",
+      "0.23.30",
+      "0.23.31",
+      "0.23.32",
+      "0.23.33",
+      "0.23.34",
+      "0.23.35",
+      "0.23.36",
+      "0.23.37",
+      "0.23.38",
+      "0.23.39",
+      "0.23.40",
+      "0.23.41",
+      "0.23.42",
+      "0.23.43",
+      "0.23.44",
+      "0.23.45",
+      "0.23.46",
+      "0.23.47",
+      "0.23.48",
+      "0.23.49"
+    ],
+    "first": {
+      "X25519MLKEM768": "0.23.22"
+    },
+    "defaults": {
+      "X25519MLKEM768": "0.23.22"
+    },
+    "scope": "aws-lc-rs provider with upstream Cargo defaults only. X25519MLKEM768 is last in 0.23.22–0.23.26 and first in 0.23.27–0.23.49.",
+    "sources": [
+      "https://github.com/rustls/rustls/releases/tag/v%2F0.23.22"
+    ],
+    "releaseSources": {
+      "0.23.22": [
+        "https://github.com/rustls/rustls/blob/784b87330788becaad1d932d0c592a4051e9ea0b/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/784b87330788becaad1d932d0c592a4051e9ea0b/rustls/Cargo.toml"
+      ],
+      "0.23.23": [
+        "https://github.com/rustls/rustls/blob/774214751ba5e8e62a49f80fbaf13630441eddd1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/774214751ba5e8e62a49f80fbaf13630441eddd1/rustls/Cargo.toml"
+      ],
+      "0.23.24": [
+        "https://github.com/rustls/rustls/blob/3ab8a8ef9359cba2e711c4b07dfe8444e5f66f29/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/3ab8a8ef9359cba2e711c4b07dfe8444e5f66f29/rustls/Cargo.toml"
+      ],
+      "0.23.25": [
+        "https://github.com/rustls/rustls/blob/1e2b4f3c946ad159ee9774a14dec23c544603a49/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/1e2b4f3c946ad159ee9774a14dec23c544603a49/rustls/Cargo.toml"
+      ],
+      "0.23.26": [
+        "https://github.com/rustls/rustls/blob/88dccec476595321af9a32708ffbf63200701a98/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/88dccec476595321af9a32708ffbf63200701a98/rustls/Cargo.toml"
+      ],
+      "0.23.27": [
+        "https://github.com/rustls/rustls/blob/260190933b0ac2408dc6b5939dd6273fe110de83/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/260190933b0ac2408dc6b5939dd6273fe110de83/rustls/Cargo.toml"
+      ],
+      "0.23.28": [
+        "https://github.com/rustls/rustls/blob/12fe0c123fa7dd0d2ed46cc815d3629d9f07c335/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/12fe0c123fa7dd0d2ed46cc815d3629d9f07c335/rustls/Cargo.toml"
+      ],
+      "0.23.29": [
+        "https://github.com/rustls/rustls/blob/4e0b5fed1731d70447baecb14e87412dc5286078/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4e0b5fed1731d70447baecb14e87412dc5286078/rustls/Cargo.toml"
+      ],
+      "0.23.30": [
+        "https://github.com/rustls/rustls/blob/0ccbc63df37c846691d87670c412decb3c4f23a1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/0ccbc63df37c846691d87670c412decb3c4f23a1/rustls/Cargo.toml"
+      ],
+      "0.23.31": [
+        "https://github.com/rustls/rustls/blob/647ece13463bbb6eaf756146596fe182644424b1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/647ece13463bbb6eaf756146596fe182644424b1/rustls/Cargo.toml"
+      ],
+      "0.23.32": [
+        "https://github.com/rustls/rustls/blob/6a188a70a0e1bf4547884a9cdd7710936d653a22/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/6a188a70a0e1bf4547884a9cdd7710936d653a22/rustls/Cargo.toml"
+      ],
+      "0.23.33": [
+        "https://github.com/rustls/rustls/blob/b4597ca1f6d386eee64e99b528dd58c8b4e073b5/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b4597ca1f6d386eee64e99b528dd58c8b4e073b5/rustls/Cargo.toml"
+      ],
+      "0.23.34": [
+        "https://github.com/rustls/rustls/blob/4cee226dbeb3fafeedda9041a2673d139319b51f/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4cee226dbeb3fafeedda9041a2673d139319b51f/rustls/Cargo.toml"
+      ],
+      "0.23.35": [
+        "https://github.com/rustls/rustls/blob/7768cd2b44049e040685d48318d13bfa7f7d32a8/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/7768cd2b44049e040685d48318d13bfa7f7d32a8/rustls/Cargo.toml"
+      ],
+      "0.23.36": [
+        "https://github.com/rustls/rustls/blob/b47bf5466a282cd63db8fc73a533ea05c1a90d5e/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b47bf5466a282cd63db8fc73a533ea05c1a90d5e/rustls/Cargo.toml"
+      ],
+      "0.23.37": [
+        "https://github.com/rustls/rustls/blob/4b455b819962978b4b6e009def15107ac5f4c5e8/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4b455b819962978b4b6e009def15107ac5f4c5e8/rustls/Cargo.toml"
+      ],
+      "0.23.38": [
+        "https://github.com/rustls/rustls/blob/6b116bc5e8556fd65286a1b4220f57dd9fbb5e54/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/6b116bc5e8556fd65286a1b4220f57dd9fbb5e54/rustls/Cargo.toml"
+      ],
+      "0.23.39": [
+        "https://github.com/rustls/rustls/blob/05416057db6a08b70581c179f9fb32144e288b30/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/05416057db6a08b70581c179f9fb32144e288b30/rustls/Cargo.toml"
+      ],
+      "0.23.40": [
+        "https://github.com/rustls/rustls/blob/b44c09fbca5172b3f5e5ed6ba2ffe6fcd934e07a/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b44c09fbca5172b3f5e5ed6ba2ffe6fcd934e07a/rustls/Cargo.toml"
+      ],
+      "0.23.41": [
+        "https://github.com/rustls/rustls/blob/642a10300a1e703279bdc70e73f7e6db8d99ccbf/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/642a10300a1e703279bdc70e73f7e6db8d99ccbf/rustls/Cargo.toml"
+      ],
+      "0.23.42": [
+        "https://github.com/rustls/rustls/blob/411fb0278820bbf81ac825b24823f31bed55190e/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/411fb0278820bbf81ac825b24823f31bed55190e/rustls/Cargo.toml"
+      ],
+      "0.23.43": [
+        "https://github.com/rustls/rustls/blob/fcf61cdbba30913cfd5b40aefa83989c6233812d/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/fcf61cdbba30913cfd5b40aefa83989c6233812d/rustls/Cargo.toml"
+      ],
+      "0.23.44": [
+        "https://github.com/rustls/rustls/blob/64ad386785c718c74262b79e6893813db381adfe/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/64ad386785c718c74262b79e6893813db381adfe/rustls/Cargo.toml"
+      ],
+      "0.23.45": [
+        "https://github.com/rustls/rustls/blob/2976d90fd1c2db6b518700dd101b714069cfcb17/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/2976d90fd1c2db6b518700dd101b714069cfcb17/rustls/Cargo.toml"
+      ],
+      "0.23.46": [
+        "https://github.com/rustls/rustls/blob/f04804fa13341a9b1dc02b5d1dd8a746f2c4b7fb/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/f04804fa13341a9b1dc02b5d1dd8a746f2c4b7fb/rustls/Cargo.toml"
+      ],
+      "0.23.47": [
+        "https://github.com/rustls/rustls/blob/76ecf30768bd596064caa9277664ac7f2682d2a0/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/76ecf30768bd596064caa9277664ac7f2682d2a0/rustls/Cargo.toml"
+      ],
+      "0.23.48": [
+        "https://github.com/rustls/rustls/blob/caa8b108a545eebbb9e7425a501660f464389a82/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/caa8b108a545eebbb9e7425a501660f464389a82/rustls/Cargo.toml"
+      ],
+      "0.23.49": [
+        "https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/Cargo.toml"
+      ]
+    }
+  },
+  "GnuTLS": {
+    "checked": [
+      "3.8.8",
+      "3.8.9"
+    ],
+    "first": {
+      "X25519MLKEM768": "3.8.8",
+      "SecP256r1MLKEM768": "3.8.8",
+      "ML-DSA": "3.8.9"
+    },
+    "defaults": {},
+    "scope": "Experimental support via liboqs.",
+    "sources": [
+      "https://raw.githubusercontent.com/gnutls/gnutls/master/NEWS"
+    ]
+  },
+  "NSS": {
+    "checked": [
+      "3.105"
+    ],
+    "first": {
+      "ML-KEM-768": "3.105",
+      "mlkem768x25519": "3.105"
+    },
+    "defaults": {},
+    "scope": "Softoken and libssl.",
+    "sources": [
+      "https://firefox-source-docs.mozilla.org/security/nss/releases/nss_3_105.html"
+    ]
+  },
+  "wolfSSL": {
+    "checked": [
+      "5.7.4",
+      "5.7.6"
+    ],
+    "first": {
+      "ML-KEM": "5.7.4",
+      "ML-DSA": "5.7.4"
+    },
+    "defaults": {},
+    "scope": "Final FIPS 203 and 204 implementations. Separate Kyber and ML-KEM configuration came in 5.7.6.",
+    "sources": [
+      "https://raw.githubusercontent.com/wolfSSL/wolfssl/master/ChangeLog.md",
+      "https://github.com/wolfSSL/wolfssl/pull/7877"
+    ]
+  },
+  "OpenSSH": {
+    "checked": [
+      "9.9",
+      "10.0"
+    ],
+    "first": {
+      "mlkem768x25519-sha256": "9.9"
+    },
+    "defaults": {
+      "mlkem768x25519-sha256": "9.9"
+    },
+    "scope": "Available by default in 9.9. Preferred by default in 10.0.",
+    "sources": [
+      "https://www.openssh.com/releasenotes.html"
+    ]
+  },
+  "Node.js": {
+    "checked": [
+      "24.6.0",
+      "24.7.0",
+      "24.8.0"
+    ],
+    "first": {
+      "ML-KEM": "24.7.0",
+      "ML-DSA": "24.6.0",
+      "SLH-DSA": "24.8.0"
+    },
+    "defaults": {},
+    "scope": "Node crypto key-pair generation API.",
+    "sources": [
+      "https://nodejs.org/api/crypto.html"
+    ]
+  },
+  "Python": {
+    "checked": [],
+    "first": {},
+    "defaults": {},
+    "scope": "The ssl module uses the linked OpenSSL build. Python version alone is insufficient.",
+    "sources": [
+      "https://docs.python.org/3/library/ssl.html"
+    ]
+  }
+}
