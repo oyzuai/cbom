@@ -1,7 +1,7 @@
 //! Dated capabilities of provider policies. A suite here is an allowed option,
 //! not evidence that a handshake chose any of its component algorithms.
 use super::{
-    meaning::{Reader, TOO_MUCH},
+    meaning::{Reader, Setting, TOO_MUCH},
     names,
 };
 use std::{collections::HashMap, sync::LazyLock};
@@ -39,15 +39,53 @@ static POLICIES: LazyLock<HashMap<&str, Policy>> = LazyLock::new(|| {
     policies
 });
 
-pub(super) fn report(reader: &mut Reader, value: &str, shown: &str, line: u32, google: bool) {
+pub(super) fn report(reader: &mut Reader, setting: &Setting, value: &str, field: &str) {
+    let Setting {
+        shown, line, kind, ..
+    } = *setting;
+    // Microsoft.Cdn 2025-04-15 uses different spellings than the Front Door table.
+    let key = if field == "ciphersuitesettype" {
+        match value {
+            "TLS12_2023" => "TLSv1.2_2023",
+            "TLS12_2022" => "TLSv1.2_2022",
+            "Customized" => {
+                reader.tls(shown, line);
+                return reader.missed(shown, line, "uses a custom Front Door cipher suite set");
+            }
+            _ => "",
+        }
+    } else {
+        value
+    };
     let profile = matches!(
         value,
         "MODERN" | "COMPATIBLE" | "RESTRICTED" | "FIPS_202205"
     );
     // Qualified API Gateway table keys are internal, never user policy names.
     let Some(policy) = POLICIES
-        .get(value)
-        .filter(|_| !value.contains('@') && profile == google)
+        .get(key)
+        .filter(|_| !value.contains('@') && profile == (field == "profile"))
+        .filter(|policy| match (kind, field) {
+            (
+                "aws_lb_listener" | "aws_alb_listener" | "AWS::ElasticLoadBalancingV2::Listener",
+                "sslpolicy",
+            ) => key.starts_with("ELBSecurityPolicy-"),
+            (
+                "aws_cloudfront_distribution" | "AWS::CloudFront::Distribution",
+                "minimumprotocolversion",
+            ) => policy.groups == "CloudFront",
+            (
+                "aws_api_gateway_domain_name"
+                | "AWS::ApiGateway::DomainName"
+                | "AWS::ApiGateway::DomainNameV2",
+                "securitypolicy",
+            ) => key.starts_with("SecurityPolicy_"),
+            (
+                "azurerm_application_gateway" | "Microsoft.Network/applicationGateways",
+                "policyname",
+            ) => key.starts_with("AppGwSslPolicy"),
+            _ => true,
+        })
     else {
         reader.tls(shown, line);
         let reason = if matches!(value, "TLS_1_0" | "TLS_1_2") {
@@ -60,11 +98,7 @@ pub(super) fn report(reader: &mut Reader, value: &str, shown: &str, line: u32, g
     describe(reader, value, shown, line, policy);
 }
 
-pub(super) fn gateway(
-    reader: &mut Reader,
-    setting: &super::meaning::Setting,
-    endpoint: &str,
-) -> bool {
+pub(super) fn gateway(reader: &mut Reader, setting: &Setting, endpoint: &str) -> bool {
     if setting.kind == "AWS::ApiGateway::DomainNameV2" && endpoint != "PRIVATE" {
         return false;
     }

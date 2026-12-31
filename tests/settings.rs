@@ -1723,6 +1723,66 @@ fn cloud_tls_gateway_policies_use_only_their_own_endpoint() {
 }
 
 #[test]
+fn cloud_tls_front_door_bicep_uses_the_arm_selector() {
+    let domain = |choice: &str| {
+        format!(
+        "resource a 'Microsoft.Cdn/profiles/customDomains@2025-04-15' = {{\n properties: {{\n  tlsSettings: {{\n   cipherSuiteSetType: {choice}\n  }}\n }}\n}}"
+    )
+    };
+    for (selector, count) in [("TLS12_2023", 4), ("TLS12_2022", 6)] {
+        let answer = scan("domain.bicep", &domain(&format!("'{selector}'")));
+        let tls = &answer["findings"]["cryptography"][0];
+        assert_eq!(
+            tls["versions"],
+            serde_json::json!(["1.2", "1.3"]),
+            "{answer}"
+        );
+        assert_eq!(tls["suites"].as_array().unwrap().len(), count);
+        assert!(tls["suites"].to_string().contains("TLS_AES_256_GCM_SHA384"));
+        assert!(
+            places(&answer, "TLS")
+                .iter()
+                .any(|(symbol, line)| *line == 4
+                    && symbol.contains(selector)
+                    && symbol.contains("2026-12-29")),
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("key exchange groups"), "{answer}");
+    }
+    for (choice, why) in [
+        ("'TLS12_2099'", "not known"),
+        ("'Customized'", "custom"),
+        ("selected", "variable"),
+    ] {
+        let answer = scan("domain.bicep", &domain(choice));
+        assert!(unread(&answer).contains(why), "{answer}");
+        assert!(
+            !answer["findings"].to_string().contains("TLS_AES"),
+            "{answer}"
+        );
+    }
+    let other = domain("'TLS12_2023'").replace(
+        "Microsoft.Cdn/profiles/customDomains",
+        "Other.Service/domains",
+    );
+    assert!(!scan("other.bicep", &other)["findings"]
+        .to_string()
+        .contains("TLS_AES"));
+}
+
+#[test]
+fn cloud_tls_policy_names_must_fit_the_service() {
+    for (file, text) in [
+        ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"AppGwSslPolicy20220101S\"\n}"),
+        ("a.yaml","Resources:\n  A:\n    Type: AWS::CloudFront::Distribution\n    Properties:\n      DistributionConfig:\n        ViewerCertificate:\n          MinimumProtocolVersion: ELBSecurityPolicy-2016-08\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(unread(&answer).contains("not known"), "{answer}");
+        assert!(!answer["findings"].to_string().contains("suites"), "{answer}");
+    }
+}
+
+#[test]
 fn cloud_tls_policy_names() {
     for (file,text,name,suite) in [
         ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}", "ELBSecurityPolicy-2016-08","TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
