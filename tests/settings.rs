@@ -8,6 +8,8 @@ mod launcher;
 mod limit;
 #[path = "settings/postfix.rs"]
 mod postfix;
+#[path = "settings/sbom.rs"]
+mod sbom;
 #[path = "settings/stunnel.rs"]
 mod stunnel;
 
