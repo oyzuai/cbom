@@ -16079,6 +16079,13 @@ fn native_system_pkcs7_identifiers_and_project_functions() {
 
 #[test]
 fn wifi_settings_bound_repeated_values() {
+    let repeated = format!("wpa_key_mgmt={}PRIVATE_MARKER\n", "SAE-EXT-KEY ".repeat(65));
+    let answer = scan("hostapd.conf", repeated.as_bytes(), Limits::default());
+    assert!(
+        finds(&answer, "SAE") && unread(&answer).contains("has more settings"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("PRIVATE_MARKER"));
     let text = format!("rsn_pairwise={}\n", "CCMP ".repeat(80_000));
     let answer = scan("hostapd.conf", text.as_bytes(), Limits::default());
     assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");

@@ -622,6 +622,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   management frame protection and a passphrase alone do not select a cipher.
   802.1X is recorded as TLS without identifying the negotiated EAP method.
   This includes hostapd and wpa_supplicant FT-EAP-SHA384 and WPA-EAP-SUITE-B.
+  Their explicit SAE-EXT-KEY and FT-SAE-EXT-KEY settings identify SAE.
   Only recognized security sections count in NetworkManager and iwd files.
   Split XML values are unread. Defaults and credentials are outside scope.
 - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,

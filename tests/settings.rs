@@ -2706,20 +2706,22 @@ fn what_iis_has_of_its_own_is_read() {
 #[test]
 fn wifi_settings_report_only_explicit_algorithms() {
     for (file, text, expected) in [
-        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", 3), ("RC4", 3), ("AES-GCM-256", 4), ("SAE", 5)][..]),
-        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", 2), ("AES-CCM-128", 3), ("OWE", 4)]),
-        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", 2), ("AES-CCM-128", 3), ("RC4", 4)]),
-        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", 2)]),
-        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", 3), ("AES-CCM-128", 4)]),
-        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", 1)]),
+        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", "pairwise", 3), ("RC4", "pairwise", 3), ("AES-GCM-256", "group", 4), ("SAE", "key_mgmt", 5)][..]),
+        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", "wpa_pairwise", 2), ("AES-CCM-128", "rsn_pairwise", 3), ("OWE", "wpa_key_mgmt", 4)]),
+        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", "key-mgmt", 2), ("AES-CCM-128", "pairwise", 3), ("RC4", "group", 4)]),
+        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", "EAP-Method", 2)]),
+        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", "authentication", 3), ("AES-CCM-128", "encryption", 4)]),
+        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", "WEP", 1)]),
     ] {
         let answer = scan(file, text);
-        for &(name, line) in expected {
-            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        assert_eq!(names(&answer).len(),expected.len(),"{answer}");
+        for &(name, key, line) in expected {
+            assert_eq!(places(&answer,name),[(key.to_owned(),line)], "{file} {name}: {answer}");
         }
         assert!(!written(file, text).contains("PRIVATE_MARKER"));
     }
     for (file, text) in [
+        ("cafe.open", "[Settings]\nAutoConnect=true\n"),
         ("home.psk", "[Security]\nPassphrase=PRIVATE_MARKER\n"),
         ("hostapd.conf", "wpa=0\nieee80211w=0\n"),
         ("wpa_supplicant.conf", "network={\nkey_mgmt=NONE\n}\n"),
@@ -2810,6 +2812,54 @@ fn wifi_enterprise_choices_in_hostapd_and_supplicant_keep_their_lines() {
             assert!(names(&answer).is_empty(), "{answer}");
             assert_ne!(state(&answer), "covered", "{answer}");
         }
+    }
+}
+
+#[test]
+fn wifi_extended_sae_names_are_specific_to_wpa_profiles() {
+    for label in ["SAE-EXT-KEY", "FT-SAE-EXT-KEY"] {
+        for (file, setting, text) in [
+            (
+                "hostapd.conf",
+                "wpa_key_mgmt",
+                format!("wpa=2\nwpa_key_mgmt={label}\n"),
+            ),
+            (
+                "wpa_supplicant.conf",
+                "key_mgmt",
+                format!("network={{\nkey_mgmt={label}\n}}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert_eq!(state(&answer), "covered", "{answer}");
+            assert_eq!(names(&answer), ["SAE"], "{answer}");
+            assert_eq!(places(&answer, "SAE"), [(setting.to_owned(), 2)]);
+        }
+        for (file,text) in [
+            ("work.nmconnection",format!("[wifi-security]\nkey-mgmt={label}\n")),
+            ("hostapd.conf",format!("wpa_key_mgmt={label}-UNKNOWN\n")),
+            ("work.xml",format!("<WLANProfile><MSM><security><authEncryption><authentication>{label}</authentication></authEncryption></security></MSM></WLANProfile>")),
+        ] {
+            let answer=scan(file,&text);
+            assert!(names(&answer).is_empty(),"{answer}");
+            assert!(unread(&answer).contains("not known"),"{answer}");
+        }
+    }
+}
+
+#[test]
+fn wifi_unknown_labels_keep_only_the_setting_and_line() {
+    for (file,key,text) in [
+        ("wpa_supplicant.conf","key_mgmt","network={\nkey_mgmt=PRIVATE_MARKER\n}\n"),
+        ("hostapd.conf","wpa_key_mgmt","wpa=2\nwpa_key_mgmt=PRIVATE_MARKER\n"),
+        ("work.nmconnection","key-mgmt","[wifi-security]\nkey-mgmt=PRIVATE_MARKER\n"),
+        ("work.8021x","EAP-Method","[Security]\nEAP-Method=PRIVATE_MARKER\n"),
+        ("work.xml","authentication","<WLANProfile><MSM><security><authEncryption>\n<authentication>PRIVATE_MARKER</authentication></authEncryption></security></MSM></WLANProfile>"),
+    ] {
+        let answer=scan(file,text);
+        assert!(names(&answer).is_empty(),"{answer}");
+        assert!(unread(&answer).contains(&format!("{file}:2 ({key})")),"{answer}");
+        assert!(!written(file,text).contains("PRIVATE_MARKER"));
     }
 }
 
