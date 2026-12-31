@@ -321,6 +321,40 @@ fn compressed_frames_report_a_late_checksum_error() {
 }
 
 #[test]
+fn multipart_archives_check_the_last_nonempty_member() {
+    use twox_hash::{XxHash32, XxHash64};
+
+    let zstd: Pack = |part| {
+        let mut out = frame(part);
+        out[4] |= 4;
+        out.extend((XxHash64::oneshot(0, part) as u32).to_le_bytes());
+        out
+    };
+    let lz: Pack = |part| {
+        let mut out = lz4(&[part]);
+        out[4] |= 4;
+        out[6] = (XxHash32::oneshot(0, &out[4..6]) >> 8) as u8;
+        out.extend(XxHash32::oneshot(0, part).to_le_bytes());
+        out
+    };
+    let content = tar(&[("hello.txt", b"hello world\n")]);
+    let (start, end) = content.split_at(512 + 6);
+    // The gzip trailer has a size after its CRC.
+    for (name, pack, trailer, reason) in [
+        ("a.tar.gz", gzip as Pack, 8, "damaged"),
+        ("a.tar.zst", zstd, 4, "wrong checksum"),
+        ("a.tar.lz4", lz, 4, "wrong checksum"),
+    ] {
+        let mut packed: Vec<_> = start.chunks(32).flat_map(pack).collect();
+        packed.extend(pack(end));
+        is_covered(name, &packed);
+        let at = packed.len() - trailer;
+        packed[at] ^= 1;
+        is_reported(name, &packed, reason);
+    }
+}
+
+#[test]
 fn gzip_reports_unusual_flags_systems_and_changing_dates() {
     let content = tar(&[("a.txt", b"hello")]);
     let mut member = gzip(&content);
