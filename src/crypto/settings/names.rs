@@ -864,9 +864,9 @@ mod tests {
             "",
             "0",
             "123",
-            "３DES",
-            "KES128-SHA",
-            "ＴLS_AES_256_GCM_SHA384",
+            "\u{ff13}DES",
+            "\u{212a}ES128-SHA",
+            "\u{ff34}LS_AES_256_GCM_SHA384",
         ] {
             assert!(suite(other).is_none(), "{other}");
         }
