@@ -710,7 +710,7 @@ mod tests {
             std::mem::take(&mut later.loose),
         );
 
-        let settings = program.environment((0, 0), Takes::Whole);
+        let settings = program.environment((0, 0), Takes::Whole, false);
         assert!(!settings.is_open);
         let words: Vec<_> = settings.words(program.names).collect();
         assert_eq!(words, [("FIRST", "same"), ("SECOND", "same")]);
