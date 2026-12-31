@@ -1041,3 +1041,68 @@ fn ima_and_evm_hashes_are_read_from_binary_attributes() {
         );
     }
 }
+
+#[test]
+fn ima_type_four_reports_the_named_digest_only_at_its_declared_length() {
+    // Linux v6.12 include/uapi/linux/hash_info.h and crypto/hash_info.c
+    // give the IDs, kernel names and widths. crypto/wp512.c and v4.19 crypto/tgr192.c
+    // define truncated outputs. crypto/streebog_generic.c uses GOST R 34.11-2012.
+    let known = [
+        ("MD4", 16),
+        ("MD5", 16),
+        ("SHA-1", 20),
+        ("RIPEMD-160", 20),
+        ("SHA-256", 32),
+        ("SHA-384", 48),
+        ("SHA-512", 64),
+        ("SHA-224", 28),
+        ("RIPEMD-128", 16),
+        ("RIPEMD-256", 32),
+        ("RIPEMD-320", 40),
+        ("Whirlpool (truncated to 256 bits)", 32),
+        ("Whirlpool (truncated to 384 bits)", 48),
+        ("Whirlpool", 64),
+        ("Tiger (truncated to 128 bits)", 16),
+        ("Tiger (truncated to 160 bits)", 20),
+        ("Tiger", 24),
+        ("SM3", 32),
+        ("GOST R 34.11-2012-256", 32),
+        ("GOST R 34.11-2012-512", 64),
+        ("SHA3-256", 32),
+        ("SHA3-384", 48),
+        ("SHA3-512", 64),
+    ];
+    let archive = |id: u8, size| {
+        let value = format!("\x04{}{}", char::from(id), "a".repeat(size));
+        let ima = made::line("SCHILY.xattr.security.ima", &value);
+        [entry("x", b'x', &ima), tar(&[("app", b"")])].concat()
+    };
+    for (id, (name, size)) in known.into_iter().enumerate() {
+        let id = id as u8;
+        let answer = scan("a.tar", &archive(id, size));
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|item| item["name"] == name
+                && item["occurrences"]
+                    .to_string()
+                    .contains("app (attribute security.ima)")),
+            "{name}: {answer}"
+        );
+        for wrong in [size - 1, size + 1] {
+            let answer = scan("a.tar", &archive(id, wrong));
+            assert!(
+                !answer["findings"].to_string().contains("security.ima"),
+                "{name}: {answer}"
+            );
+            // Beyond the maximum digest length the attribute still goes
+            // through ordinary file detection, which reports its own reason.
+            let reason = if wrong > 64 {
+                "its format is not known"
+            } else {
+                "checksum"
+            };
+            assert!(unread(&answer).contains(reason), "{name}: {answer}");
+        }
+    }
+    is_reported("a.tar", &archive(127, 32), "checksum");
+}

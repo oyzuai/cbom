@@ -4130,9 +4130,9 @@ impl<'a> Follower<'a> {
                 caller,
                 installed: false,
                 is_fed: false,
-                settings: &[],
+                settings: [],
             };
-            settings::started(into, &budget, &place, Some((*start).clone()));
+            settings::started(into, &budget, place, Some((*start).clone()));
         }
         let openings = self.openings.take();
         let has_base = openings

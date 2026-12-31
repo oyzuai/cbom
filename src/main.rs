@@ -789,15 +789,20 @@ fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, 
                     .map(move |place| {
                         let location = place["location"].as_str().unwrap_or_default();
                         let caller = place["caller"].as_str().unwrap_or_default();
-                        json!({
+                        let source = place["source"].as_str().unwrap_or_default();
+                        let mut row = json!({
                             "name": short(name),
                             "location": short(location),
                             "line": place["line"],
                             "usedforsecurity": place["usedforsecurity"],
                             "caller": short(caller),
                             "evidence": place["evidence"],
-                            "shortened": ([name, location, caller].iter().any(|s| short(s) != *s))
-                        })
+                            "shortened": ([name, location, caller, source].iter().any(|s| short(s) != *s))
+                        });
+                        if !source.is_empty() {
+                            row["source_location"] = json!(short(source));
+                        }
+                        row
                     })
             });
         for mut row in coverage.chain(reasons).chain(places) {
@@ -810,7 +815,7 @@ fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, 
                 row["shortened"] = json!(true)
             }
             let bytes = json_bytes(&row)?;
-            // A row contains at most four shortened strings. Leave space for
+            // A row contains at most five shortened strings. Leave space for
             // the closing bracket, next offset (at most 20 digits) and newline.
             if out.len() + bytes.len() + 40 > LIMIT {
                 next = Some(index);
@@ -854,6 +859,54 @@ fn summary(name: &str, answer: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_pages_preserve_names_and_bound_source_locations() {
+        let path = r"C:\tmp\file";
+        let names = [r"\u001b", r"\u{1b}", "\x1b"];
+        let long = "\x01".repeat(385);
+        let places: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "location":path, "caller":name, "source":format!("{path}{name}:7")
+                })
+            })
+            .chain((0..10).map(|_| json!({"location":path,"source":long})))
+            .collect();
+        let answer = json!({"detectors":[{"state":"covered"}],
+            "findings":{"cryptography":[{"name":"SHA-256","occurrences":places}]}});
+        let input = [Artifact {
+            name: path,
+            answer: &answer,
+            is_source: false,
+            sha256: None,
+        }];
+        let mut rows = Vec::new();
+        loop {
+            let bytes = inventory_page(&input, rows.len()).unwrap();
+            assert!(bytes.len() <= 16384);
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            let records = page["records"].as_array().unwrap();
+            assert!(!records.is_empty());
+            rows.extend_from_slice(records);
+            if page["next"].is_null() {
+                break;
+            }
+            assert_eq!(page["next"], rows.len());
+        }
+        assert_eq!(rows.len(), 14);
+        for (row, name) in rows[1..4].iter().zip(names) {
+            assert_eq!(row["location"], path);
+            assert_eq!(row["caller"], name);
+            assert_eq!(row["source_location"], format!("{path}{name}:7"));
+            assert_eq!(row["shortened"], false);
+        }
+        for row in &rows[4..] {
+            assert_eq!(row["shortened"], true);
+            assert_eq!(row["source_location"], &long[..384]);
+        }
+    }
 
     #[test]
     fn gate_formats_scan_the_same_inventory_as_the_export() {
