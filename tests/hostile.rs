@@ -2684,6 +2684,20 @@ fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
+fn release_signing_short_options_do_not_repeat_arguments() {
+    let script = format!(
+        "gpg -ab --local-user REDACT_ME --digest-algo SHA256 {}",
+        "x".repeat(4096)
+    );
+    let result = scan("package.sh", script.as_bytes(), Limits::default());
+    assert!(unread(&result).contains("signing key"), "{result}");
+    assert!(!result.to_string().contains("REDACT_ME"));
+    let lookalike = format!("gpg -{}b archive", "a".repeat(4096));
+    let result = scan("package.sh", lookalike.as_bytes(), Limits::default());
+    assert!(!unread(&result).contains("signing key"));
+}
+
+#[test]
 fn release_signing_metadata_is_bounded_and_does_not_claim_trust() {
     let unrelated = scan("theme.bundle", br#"{"theme":"light"}"#, Limits::default());
     assert!(!unrelated.to_string().contains("release signing metadata"));

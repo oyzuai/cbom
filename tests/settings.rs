@@ -1981,6 +1981,27 @@ fn what_ansible_does_is_read_as_its_modules_have_it() {
 }
 
 #[test]
+fn release_signing_armored_gpg_commands_keep_the_key_uncertainty() {
+    for option in ["-ab", "-ba", "-as", "-sa", "-abs", "-sab"] {
+        let text = format!("gpg {option} --digest-algo=SHA512 archive");
+        let answer = scan("release.sh", &text);
+        assert!(names(&answer).contains(&"SHA-512"), "{answer}");
+        assert!(unread(&answer).contains("signing key"), "{answer}");
+    }
+    for command in [
+        "gpg -a --export name",
+        "gpg --verify -- -ab",
+        "gpg -o -as --export name",
+    ] {
+        assert!(!unread(&scan("release.sh", command)).contains("signing key"));
+    }
+    let gitlab = "release:\n  script:\n    - gpg2 -abs --digest-algo SHA384 archive\n";
+    let answer = scan(".gitlab-ci.yml", gitlab);
+    assert!(names(&answer).contains(&"SHA-384"), "{answer}");
+    assert!(unread(&answer).contains("signing key"), "{answer}");
+}
+
+#[test]
 fn release_signing_steps_name_only_explicit_choices() {
     for (command, expected) in [
         ("cosign sign image", "cosign"),

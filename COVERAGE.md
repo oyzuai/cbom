@@ -827,6 +827,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Shell and CI steps include cosign, GPG, SignTool, codesign, jarsigner,
   minisign, OpenSSL dgst and GitHub attestation actions. GitLab script
   commands are read independently of Sigstore identity tokens.
+  GPG also recognizes initial -ab, -as and -abs in any letter order.
   These findings do not verify a signature, certificate or log inclusion.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program
   and the names that an old Windows program keeps for debugging are not files,
