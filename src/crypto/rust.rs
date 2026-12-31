@@ -211,13 +211,19 @@ impl Crates {
 /// and its path in that crate without the end.
 type Source<'a> = (&'a str, Option<&'a str>, &'a str);
 
+#[derive(Default)]
+struct Folders<'a> {
+    members: BTreeSet<&'a str>,
+    vendored: BTreeSet<&'a str>,
+}
+
 /// The files whose names are there for the messages of a panic.
-fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> (BTreeSet<Source<'a>>, BTreeSet<&'a str>) {
+fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> (BTreeSet<Source<'a>>, Folders<'a>) {
     static FOLDER: LazyLock<AhoCorasick> =
         LazyLock::new(|| AhoCorasick::new(["/src/", "\\src\\"]).expect("they are fixed and few"));
     let in_name = |byte: &u8| byte.is_ascii_alphanumeric() || b"-_.+".contains(byte);
     let mut out = BTreeSet::new();
-    let mut workspace = BTreeSet::new();
+    let mut workspace = Folders::default();
     for found in FOLDER.find_iter(bytes) {
         if budget.spend(384).is_none() {
             break;
@@ -262,11 +268,33 @@ fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> (BTreeSet<Source<'a>>, BTree
                     b"" | b"crates/" | b"crates\\" | b"libs/" | b"libs\\"
                 )
             {
-                workspace.insert(name);
+                workspace.members.insert(name);
+            } else if relative
+                .split(|b| matches!(b, b'/' | b'\\'))
+                .any(|part| matches!(part, b"vendor" | b"third_party" | b"third-party"))
+            {
+                workspace.vendored.insert(name);
             }
         }
     }
     (out, workspace)
+}
+
+/// A relative Cargo member path at the entry of this particular function.
+fn member(path: &str, name: &str) -> bool {
+    let path = path.replace('\\', "/");
+    let Some((folder, file)) = path.split_once("/src/") else {
+        return false;
+    };
+    let folder = folder
+        .strip_prefix("crates/")
+        .or_else(|| folder.strip_prefix("libs/"))
+        .unwrap_or(folder);
+    folder.replace('-', "_") == name
+        && file.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && file
+            .rsplit_once(':')
+            .is_some_and(|(file, _)| file.ends_with(".rs"))
 }
 
 /// An algorithm by its whole name, with a size or curve at the end of it.
@@ -457,6 +485,7 @@ struct Reader<'a> {
     bytes: &'a [u8],
     crates: Crates,
     sources: BTreeSet<Source<'a>>,
+    shared_names: BTreeSet<String>,
     /// Whether the program lists everything it was built from.
     listed: bool,
     default_builder: bool,
@@ -498,9 +527,17 @@ impl<'a> Reader<'a> {
         others.extend(all().filter(|p| !p.local).map(|p| plain(&p.name)));
         own.retain(|name| !is_known(name));
         // When the package list is absent, a workspace path is stronger
-        // evidence than a crate name. A versioned copy still takes precedence.
+        // evidence than a crate name. A second copy needs per-caller evidence.
+        let mut shared_names = BTreeSet::new();
         if listed.is_none() {
-            own.extend(workspace.into_iter().map(plain));
+            others.extend(workspace.vendored.into_iter().map(plain));
+            for name in workspace.members.into_iter().map(plain) {
+                if others.contains(&name) {
+                    shared_names.insert(name);
+                } else {
+                    own.insert(name);
+                }
+            }
         }
         // The list knows better than a name that others have too.
         own.extend(all().filter(|p| p.local).map(|p| plain(&p.name)));
@@ -511,6 +548,7 @@ impl<'a> Reader<'a> {
             bytes,
             crates: Crates { own, others },
             sources,
+            shared_names,
             listed: listed.is_some(),
             default_builder: false,
             named_provider: None,
@@ -684,6 +722,16 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        // Only consult debug lines when a workspace member and a dependency
+        // share a crate name. Resolve each caller separately, never the whole crate.
+        let mut lines = BTreeMap::new();
+        if !self.shared_names.is_empty() && self.file.budget.spend(64 * uses.len()).is_some() {
+            let starts: Vec<_> = uses
+                .iter()
+                .map(|used| program.start(used.function))
+                .collect();
+            lines = super::native::lines::of(&program.object, &starts, self.file.budget);
+        }
         let mut names: HashMap<usize, (String, Whose)> = HashMap::new();
         let mut providers = BTreeMap::new();
         for used in uses {
@@ -693,7 +741,16 @@ impl<'a> Reader<'a> {
             let thing = &things[&used.address];
             let (caller, whose) = names.entry(used.function).or_insert_with(|| {
                 let name = program.name(used.function);
-                let whose = self.crates.whose(&name);
+                let first = crate_of(&name);
+                let whose = if self.shared_names.contains(first)
+                    && lines
+                        .get(&program.start(used.function))
+                        .is_some_and(|path| member(path, first))
+                {
+                    Whose::Own
+                } else {
+                    self.crates.whose(&name)
+                };
                 let _ = self.file.budget.spend(name.len() * 32);
                 (super::name(&name), whose)
             });

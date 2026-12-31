@@ -862,7 +862,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is longer than 32 bytes but for the names. A disk with many files has many of
   them, though. See the disk metadata rule in `docs/design.md`.
 - A Rust crate with a familiar name can be mistaken for a dependency when neither
-  a workspace path nor a package list identifies it.
+  a workspace path nor a package list identifies it. When a member shares a
+  name with a vendored or versioned dependency, a relative DWARF path at
+  the caller entry can identify a local call. Missing lines leave ownership uncertain.
 - Clear metadata can identify LUKS 1 and 2 AES volumes, traditional and WinZip AES ZIP,
   7z AES, PDF Standard encryption, Office Standard and Agile, and KeePass KDBX 3 and 4.
   The contents remain unread. PDF support requires a direct reference in the final

@@ -5827,6 +5827,8 @@ fn rust_workspace_members_can_share_a_name_with_a_dependency() {
         ("crates/digest/src/seal.rs", true),
         (r"crates\digest\src\lib.rs", true),
         ("vendor/digest/src/lib.rs", false),
+        ("digest/src/lib.rs\0vendor/digest/src/lib.rs", false),
+        ("digest/src/lib.rs\0third_party/digest/src/lib.rs", false),
         ("project/third_party/crates/digest/src/lib.rs", false),
         ("/home/user/project/digest/src/lib.rs", false),
         (
@@ -5842,6 +5844,40 @@ fn rust_workspace_members_can_share_a_name_with_a_dependency() {
         assert!(findings.contains("SHA-256"), "{source}: {answer}");
         assert_eq!(findings.contains("own-call"), own, "{source}: {answer}");
         assert_eq!(findings.contains("digest::seal"), own, "{source}: {answer}");
+    }
+}
+
+#[test]
+fn rust_workspace_digest_and_registry_digest_can_appear_together() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC6digest4seal"), (8, "_RNvMC4sha2NtB2_6Sha2563new")];
+    for (folder, own) in [
+        ("crates/digest/src", true),
+        ("digest/src", true),
+        ("vendor/digest/src", false),
+        ("registry/digest-0.11.3/src", false),
+        ("crates/digest/src/../../vendor/digest/src", false),
+        ("crates/other/src", false),
+    ] {
+        // DWARF 4, one directory and file. The first row covers digest::seal.
+        let mut header = vec![1, 1, 1, 251, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
+        header.extend(folder.as_bytes());
+        header.extend(b"\0\0lib.rs\0\x01\0\0\0");
+        let mut lines = vec![0, 0, 0, 0, 4, 0];
+        lines.extend((header.len() as u32).to_le_bytes());
+        lines.extend(header);
+        lines.extend([0, 9, 2]); // set_address
+        lines.extend(0x1000_u64.to_le_bytes());
+        lines.extend([1, 2, 8, 0, 1, 1]); // copy, advance_pc, end_sequence
+        let length = (lines.len() - 4) as u32;
+        lines[..4].copy_from_slice(&length.to_le_bytes());
+        let mut program = made::rust_section(&code, &symbols, b".debug_line", &lines);
+        program.extend(b"\0crates/digest/src/lib.rs\0registry/digest-0.11.3/src/lib.rs");
+        let answer = scan("app", &program, Limits::default());
+        let findings = answer["findings"]["cryptography"].to_string();
+        assert!(findings.contains("SHA-256"), "{folder}: {answer}");
+        assert_eq!(findings.contains("own-call"), own, "{folder}: {answer}");
+        assert_eq!(findings.contains("digest::seal"), own, "{folder}: {answer}");
     }
 }
 

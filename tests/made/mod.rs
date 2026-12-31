@@ -551,6 +551,10 @@ pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
 
 /// The same with the list that `cargo auditable` writes, packed with zlib.
 pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
+    rust_section(code, symbols, b".dep-v0", list)
+}
+
+pub fn rust_section(code: &[u8], symbols: &[(u64, &str)], section: &[u8], data: &[u8]) -> Vec<u8> {
     const SIGN: &[u8] = b"/library/core/src/\0";
     const BASE: u64 = 0x1000;
     let mut names = vec![0];
@@ -569,13 +573,13 @@ pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
         table.extend((BASE + address).to_le_bytes());
         table.extend([0; 8]);
     }
-    let titles = b"\0.text\0.symtab\0.strtab\0.dep-v0\0";
+    let titles = [b"\0.text\0.symtab\0.strtab\0".as_slice(), section, b"\0"].concat();
     // What each section is called, is and allows, and which one it goes with.
     let parts: [(u32, u32, u64, u32, &[u8]); 4] = [
         (1, 1, 6, 0, code),
         (7, 2, 0, 3, &table),
         (15, 3, 0, 0, &names),
-        (23, 1, 0, 0, list),
+        (23, 1, 0, 0, data),
     ];
     let mut out = elf(&[], &[]);
     out.extend(SIGN);

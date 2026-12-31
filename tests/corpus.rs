@@ -2431,7 +2431,9 @@ the lists under the table say what is known to go wrong.
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
          \x20 them, though. See the disk metadata rule in `docs/design.md`.\n\
          - A Rust crate with a familiar name can be mistaken for a dependency when neither\n\
-         \x20 a workspace path nor a package list identifies it.\n\
+         \x20 a workspace path nor a package list identifies it. When a member shares a\n\
+         \x20 name with a vendored or versioned dependency, a relative DWARF path at\n\
+         \x20 the caller entry can identify a local call. Missing lines leave ownership uncertain.\n\
          - Clear metadata can identify LUKS 1 and 2 AES volumes, traditional and WinZip AES ZIP,\n\
          \x20 7z AES, PDF Standard encryption, Office Standard and Agile, and KeePass KDBX 3 and 4.\n\
          \x20 The contents remain unread. PDF support requires a direct reference in the final\n\

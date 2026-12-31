@@ -9,7 +9,7 @@
 mod aot;
 mod apple;
 mod calls;
-mod lines;
+pub(super) mod lines;
 mod linux_kernel;
 mod loaded;
 mod names;
