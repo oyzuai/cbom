@@ -698,11 +698,15 @@ fn nested_sevens_share_two_rewinds_across_a_solid_folder() {
     let read = |second: &[u8], total| {
         let content = [inner.as_slice(), second, &inner, CERTIFICATE].concat();
         let packed = deflated(&content);
+        let mut sum = flate2::Crc::new();
+        sum.update(&content);
         let list = [
             &[1, 4, 6, 0, 1, 9][..],
             &long(packed.len() as u64),
             &[0, 7, 11, 1, 0, 1, 3, 4, 1, 8, 12],
             &long(content.len() as u64),
+            &[10, 1],
+            &sum.sum().to_le_bytes(),
             &[0, 8, 13, 4, 9],
             &long(inner.len() as u64),
             &long(second.len() as u64),
@@ -724,6 +728,7 @@ fn nested_sevens_share_two_rewinds_across_a_solid_folder() {
         )
     };
     let answer = read(&inner, 2 << 20);
+    assert!(!unread(&answer).contains("checksum"), "{answer}");
     let findings = answer["findings"].to_string();
     for index in [1, 2] {
         assert!(
@@ -766,6 +771,45 @@ fn nested_sevens_share_two_rewinds_across_a_solid_folder() {
             .contains("solid.7z!/(file 4)"),
         "{exhausted}"
     );
+}
+
+#[test]
+fn seven_folder_and_file_checksums_keep_the_next_folder_readable() {
+    let crc = |bytes: &[u8]| {
+        let mut sum = flate2::Crc::new();
+        sum.update(bytes);
+        sum.sum().to_le_bytes()
+    };
+    // Two independent Copy folders. The first has two files, the second
+    // inherits its checksum from the folder instead of the substream list.
+    let size = long(CERTIFICATE.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 2, 9, 4][..],
+        &size,
+        &[0, 7, 11, 2, 0, 1, 1, 0, 1, 1, 0, 12, 4],
+        &size,
+        &[10, 1],
+        &crc(b"abcd"),
+        &crc(CERTIFICATE),
+        &[0, 8, 13, 2, 1, 9, 2, 10, 0, 0x40],
+        &crc(b"cd"),
+        &[0, 0, 5, 3, 0, 0],
+    ]
+    .concat();
+    let archive = |text: &[u8]| seven(&[text, CERTIFICATE].concat(), &list);
+    let clean = scan("sample.7z", &archive(b"abcd"));
+    assert!(!unread(&clean).contains("checksum"), "{clean}");
+    for text in [b"xbcd", b"abcx"] {
+        let bytes = archive(text);
+        is_shown("sample.7z", &bytes, "sample.7z!/(file 3)");
+        is_reported("sample.7z", &bytes, "(folder 1): has a wrong checksum");
+        let answer = scan("sample.7z", &bytes);
+        assert_eq!(
+            unread(&answer).contains("(file 2): has a wrong 7z file checksum"),
+            text == b"abcx",
+            "{answer}"
+        );
+    }
 }
 
 #[test]

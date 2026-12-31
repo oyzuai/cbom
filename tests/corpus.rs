@@ -2449,6 +2449,9 @@ the lists under the table say what is known to go wrong.
          \x20 countersigners and RFC 3161 message imprints and signers. It follows up to\n\
          \x20 four levels and 32 nested values. Neither trust nor signing times are verified.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
+         - Damaged 7z folders leave independent folders readable. CRC checks cover\n\
+         \x20 completed decoded files and folders with listed sums. Packed stream and\n\
+         \x20 archive header CRCs are not checked.\n\
          - Oversized nested 7z archives share two rewinds per solid folder. Two files\n\
          \x20 can each rewind once or one can rewind twice. Earlier files count again on\n\
          \x20 each rewind. Further oversized archives may be skipped.\n",

@@ -880,6 +880,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   countersigners and RFC 3161 message imprints and signers. It follows up to
   four levels and 32 nested values. Neither trust nor signing times are verified.
 - Archives are opened down to 8 levels. What is further down is named as not read.
+- Damaged 7z folders leave independent folders readable. CRC checks cover
+  completed decoded files and folders with listed sums. Packed stream and
+  archive header CRCs are not checked.
 - Oversized nested 7z archives share two rewinds per solid folder. Two files
   can each rewind once or one can rewind twice. Earlier files count again on
   each rewind. Further oversized archives may be skipped.
