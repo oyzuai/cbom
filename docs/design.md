@@ -36,6 +36,22 @@ in CRX headers. It also reads signer algorithms and certificates in Firefox's
 PKCS #7 signatures use the same certificate and key reader as other signed files.
 These findings describe the signing metadata carried with the package.
 
+For Windows programs and MSI packages, the inventory keeps the Authenticode
+file digest distinct from each signer's declared digest and signature algorithm.
+A nested signature (Microsoft OID `1.3.6.1.4.1.311.2.4.1`) can use a different
+digest. The reader follows legacy [countersignatures](https://www.rfc-editor.org/rfc/rfc5652#section-11.4)
+and [RFC 3161 timestamps](https://www.rfc-editor.org/rfc/rfc3161#section-2.4.2),
+including the timestamp message imprint. It shares a limit of 32 nested values
+and four levels across a signed message. Unknown attributes or incomplete
+metadata leave an unread reason. The scanner does not verify signatures,
+certificate trust or claimed signing times.
+
+With OpenSSL, osslsigncode and the built CLI on PATH, run
+`python3 ci/test_authenticode.py` for the PE and MSI compatibility matrix.
+The test creates a temporary key and certificate and signs copies of the corpus
+fixtures with SHA-1, SHA-256 and both. It does not run the signed programs
+or contact a timestamp service.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of
@@ -203,8 +219,13 @@ it is, and has a reader for each:
   work parameters in its KDF module, plus the cost of a bcrypt creation
   call. A spread that can supply a work parameter leaves it open.
 - *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
-  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
-  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
+  `.ez` archives and the `contents.tar.gz` in Hex packages. The source reader
+  (`crypto/beam/source.rs`) follows literal calls in `.ex`, `.exs`, `.erl` and
+  `.hrl` files using the same operation and TLS tables as the bytecode reader.
+  It reads simple aliases, imports, module attributes, pipes and Erlang defines
+  in the same file. It does not evaluate code or expand macros. A cryptography
+  name next to an unresolved macro can leave an unread reason. Files are bounded
+  by 200,000 tokens, 48 nested groups, 48 block scopes and the scan work budget.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
@@ -858,7 +879,11 @@ file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose
 there is part of the app. Who uses it isn't told. Packages that sound like cryptography
 and aren't known are named, and so are files of the known packages that aren't in the
 list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
-so which one it is used with is only told if there is one cipher. Every app has files of
+so which one it is used with is only told if there is one cipher. In PointyCastle
+[3.9.1](https://pub.dev/packages/pointycastle/versions/3.9.1) and
+[4.0.0](https://pub.dev/packages/pointycastle/versions/4.0.0), `block/desede_engine.dart`
+imports the helper `block/des_base.dart`. Only the engine identifies 3DES. Unknown block
+files leave the mode unresolved, even when they share an engine's prefix. Every app has files of
 Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
 that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
 any native one.

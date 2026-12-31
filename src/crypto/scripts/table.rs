@@ -1,7 +1,7 @@
 //! What the functions and classes that scripts use for cryptography stand for.
 
 use super::Language;
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::LazyLock};
 
 /// Which of the things a function is given.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1513,10 +1513,27 @@ pub(super) fn usual(language: Language, class: &str) -> Cow<'_, str> {
     }
 }
 
+// A Ruby name can be a call even without parentheses. Keep the applicable
+// rows in table order for calls without a receiver and with an unknown one.
+static RUBY_BARE: LazyLock<Vec<Row>> = LazyLock::new(|| ruby_rows(""));
+static RUBY_UNKNOWN: LazyLock<Vec<Row>> = LazyLock::new(|| ruby_rows("?"));
+
+fn ruby_rows(class: &str) -> Vec<Row> {
+    RUBY.iter()
+        .copied()
+        .filter(|(of, ..)| is_like(of, class) && begins(of, class))
+        .collect()
+}
+
 /// What a function stands for, the first row that fits.
 pub(super) fn find(language: Language, class: &str, name: &str) -> Option<&'static Row> {
     let class = usual(language, class);
-    all(language).iter().find(|(of, member, ..)| {
+    let rows = match (language, class.as_ref()) {
+        (Language::Ruby, "") => RUBY_BARE.as_slice(),
+        (Language::Ruby, "?") => RUBY_UNKNOWN.as_slice(),
+        _ => all(language),
+    };
+    rows.iter().find(|(of, member, ..)| {
         // Only the languages that don't tell capital from small letters do so.
         let is_class = is_like(of, &class) && (language == Language::Php || begins(of, &class));
         is_class && (member.is_empty() && !of.is_empty() || is_like(member, name))
@@ -1676,6 +1693,28 @@ mod tests {
             };
             for name in names {
                 assert!(named(name).is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn ruby_without_a_known_receiver_keeps_the_first_matching_row() {
+        for class in ["", "?"] {
+            for name in RUBY
+                .iter()
+                .map(|row| row.1)
+                .chain(["a", "DiGeSt", "é", "sign_pss"])
+            {
+                let expected = RUBY.iter().find(|(of, member, ..)| {
+                    is_like(of, class)
+                        && begins(of, class)
+                        && (member.is_empty() && !of.is_empty() || is_like(member, name))
+                });
+                assert_eq!(
+                    find(Language::Ruby, class, name),
+                    expected,
+                    "{class} {name}"
+                );
             }
         }
     }

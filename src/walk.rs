@@ -41,7 +41,7 @@ use std::{
 /// How much of one artifact is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
-    /// The largest file held whole. A nested 7z in its own 7z folder
+    /// The largest file held whole. Nested 7z files sharing two rewinds per solid folder
     /// can be unpacked again instead of being held whole.
     pub file: u64,
     /// Everything read. A file in an archive counts again for each archive it
@@ -385,8 +385,25 @@ const DISK: usize = 16 << 10;
 /// How much of a file tells what it is, if that is read as it comes.
 const HEAD: u64 = archive::BLOCK as u64;
 
+/// Below the artifact root only an archive boundary can spell "!/". A directory that already
+/// ends in "!~" also gains a tilde, and so on, to keep names distinct.
+fn directory_separator(name: &str) -> &'static str {
+    if name.trim_end_matches('~').ends_with('!') {
+        "~/"
+    } else {
+        "/"
+    }
+}
+
 fn within(archive: &str, name: &str) -> String {
-    let path = format!("{archive}!/{}", name.trim_end_matches('/'));
+    let mut path = format!("{archive}!/");
+    let mut rest = name.trim_end_matches('/');
+    while let Some((dir, child)) = rest.split_once('/') {
+        path.push_str(dir);
+        path.push_str(directory_separator(dir));
+        rest = child;
+    }
+    path.push_str(rest);
     shortened(&path, MAX_PATH).into_owned()
 }
 
@@ -438,6 +455,10 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
 }
 
 impl unpack::Out for Files<'_, '_, '_> {
+    fn encryption(&mut self, format: &'static str, header: &[u8]) {
+        self.walk.encryption(self.path, format, header);
+    }
+
     fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str) {
         let work = PACKED + self.path.len() + name.len();
         if self.walk.budget.unpack(work).is_none() {
@@ -467,11 +488,15 @@ impl unpack::Out for Files<'_, '_, '_> {
         self.walk.room()
     }
 
-    fn replay_seven(&mut self, name: &str, disk: &dyn Disk) -> bool {
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64, rewinds: u64) -> bool {
         let depth = self.depth + 1;
         let path = within(self.path, name);
         self.walk.enter(self.path, name);
-        let bytes = disk.size().saturating_mul(unpack::sevenz::PASSES);
+        // The first pass already visited the prefix as individual files.
+        let bytes = disk
+            .size()
+            .saturating_mul(1 + rewinds)
+            .saturating_add(prefix.saturating_mul(rewinds));
         if depth > self.walk.limits.depth
             || self.walk.files_left() == 0
             || self.walk.left.take(bytes).is_none()
@@ -753,7 +778,14 @@ impl Walk<'_, '_> {
                 left.cmp(right)
                     .then_with(|| a.file_name().cmp(&b.file_name()))
             });
-            let slash = if name.ends_with('/') { "" } else { "/" };
+            let slash = if name.ends_with('/') {
+                ""
+            } else if single {
+                // The artifact root is already known. SARIF replaces this prefix.
+                "/"
+            } else {
+                directory_separator(name)
+            };
             for (entry_name, entry) in entries.into_iter().rev() {
                 let inner = format!("{name}{slash}{entry_name}");
                 pending.push((entry.path(), inner));
@@ -942,7 +974,7 @@ impl Walk<'_, '_> {
         if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held.get());
             let meter = Meter::new(&self.budget);
-            let needs = compress::needs(kind, head);
+            let needs = compress::reservation(kind, head, memory);
             let reserved = self.counts.is_some() && needs <= memory;
             if reserved {
                 self.hold(needs)?;
@@ -1148,6 +1180,25 @@ impl Walk<'_, '_> {
         budget.disk_file.take();
     }
 
+    fn encryption(&mut self, path: &str, format: &str, header: &[u8]) {
+        if self
+            .budget
+            .unpack(PACKED + path.len() + header.len())
+            .is_none()
+        {
+            return self.unread(path, SPENT);
+        }
+        self.detectors.each(|detector| {
+            if catch_unwind(AssertUnwindSafe(|| {
+                detector.encryption(path, format, header)
+            }))
+            .is_err()
+            {
+                detector.unread_fixed(path, BROKE);
+            }
+        });
+    }
+
     /// Returns where the first file in it starts.
     fn zip(&mut self, path: &str, bytes: &[u8], end: Option<usize>, depth: usize) -> usize {
         // The list of files is kept in memory, so it is counted before.
@@ -1181,48 +1232,69 @@ impl Walk<'_, '_> {
                 Some(Ok(name)) => name.into_owned(),
                 _ => format!("(file {index})"),
             };
-            match archive.by_index(index) {
-                Ok(mut entry) => {
-                    let at = usize::try_from(entry.header_start());
-                    let at = at.unwrap_or(usize::MAX);
-                    start = start.min(at);
-                    let behind = entry.data_start().unwrap_or(0) + entry.compressed_size();
-                    known.push((at, usize::try_from(behind).unwrap_or(usize::MAX)));
-                    // A folder has no contents, whatever its name.
-                    let empty = entry.size() == 0 && entry.compressed_size() <= 2;
-                    if empty && entry.is_dir() {
-                        self.there(path, &name);
-                        continue;
-                    }
-                    if !entry.is_symlink() {
-                        if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
-                            let previous =
-                                self.budget.xpi_manifest.replace(Some(within(path, &name)));
-                            self.inner(path, &name, None, &mut entry, depth);
-                            self.budget.xpi_manifest.replace(previous);
-                            continue;
-                        }
-                        self.inner(path, &name, None, &mut entry, depth);
-                        continue;
-                    }
-                    let mut leads = Vec::new();
-                    let read = (&mut entry).take(MAX_LINK).read_to_end(&mut leads);
-                    // Not every program that opens it knows links, and one that
-                    // doesn't takes whatever is in this for a file.
-                    let is_path = |to: &str| !to.contains(char::is_control);
-                    if read.is_err() || !std::str::from_utf8(&leads).is_ok_and(is_path) {
-                        let mut whole = Cursor::new(leads).chain(entry);
-                        self.inner(path, &name, None, &mut whole, depth);
-                    } else {
-                        self.links
-                            .link(path, &name, &String::from_utf8_lossy(&leads));
-                    }
+            if let Ok(mut entry) = archive.by_index(index) {
+                let at = usize::try_from(entry.header_start());
+                let at = at.unwrap_or(usize::MAX);
+                start = start.min(at);
+                let behind = entry.data_start().unwrap_or(0) + entry.compressed_size();
+                known.push((at, usize::try_from(behind).unwrap_or(usize::MAX)));
+                // A folder has no contents, whatever its name.
+                let empty = entry.size() == 0 && entry.compressed_size() <= 2;
+                if empty && entry.is_dir() {
+                    self.there(path, &name);
+                    continue;
                 }
-                Err(_) => {
-                    let reason = "is encrypted or packed in a way that is not known";
-                    self.inner(path, &name, Some(reason), &mut io::empty(), depth);
+                if !entry.is_symlink() {
+                    if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
+                        let previous = self.budget.xpi_manifest.replace(Some(within(path, &name)));
+                        self.inner(path, &name, None, &mut entry, depth);
+                        self.budget.xpi_manifest.replace(previous);
+                        continue;
+                    }
+                    self.inner(path, &name, None, &mut entry, depth);
+                    continue;
+                }
+                let mut leads = Vec::new();
+                let read = (&mut entry).take(MAX_LINK).read_to_end(&mut leads);
+                // Not every program that opens it knows links, and one that
+                // doesn't takes whatever is in this for a file.
+                let is_path = |to: &str| !to.contains(char::is_control);
+                if read.is_err() || !std::str::from_utf8(&leads).is_ok_and(is_path) {
+                    let mut whole = Cursor::new(leads).chain(entry);
+                    self.inner(path, &name, None, &mut whole, depth);
+                } else {
+                    self.links
+                        .link(path, &name, &String::from_utf8_lossy(&leads));
+                }
+                continue;
+            }
+            if let Ok(entry) = archive.by_index_raw(index) {
+                if entry.encrypted() {
+                    if let Ok(at) = usize::try_from(entry.central_header_start()) {
+                        if let Some(head) = bytes.get(at..).filter(|v| v.len() >= 46) {
+                            let size = 46
+                                + usize::from(u16::from_le_bytes([head[28], head[29]]))
+                                + usize::from(u16::from_le_bytes([head[30], head[31]]));
+                            if let Some(header) = head.get(..size) {
+                                self.encryption(&within(path, &name), "ZIP", header);
+                            }
+                        }
+                    }
+                    if let (Ok(at), Some(end)) = (
+                        usize::try_from(entry.header_start()),
+                        entry
+                            .data_start()
+                            .and_then(|n| n.checked_add(entry.compressed_size()))
+                            .and_then(|n| usize::try_from(n).ok())
+                            .filter(|&n| n <= list),
+                    ) {
+                        start = start.min(at);
+                        known.push((at, end));
+                    }
                 }
             }
+            let reason = "is encrypted or packed in a way that is not known";
+            self.inner(path, &name, Some(reason), &mut io::empty(), depth);
         }
         if let Some(signature) = archive::signature(bytes, list) {
             known.push((signature.start, signature.end));

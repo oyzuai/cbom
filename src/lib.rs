@@ -23,6 +23,7 @@ pub mod html;
 mod image;
 pub mod join;
 mod links;
+pub mod merge;
 mod packed;
 mod phar;
 pub mod rules;
@@ -390,6 +391,9 @@ pub trait Detector {
     fn file(&mut self, _file: &File) -> Look {
         Err("nothing here can read it".into())
     }
+    /// Clear header metadata for a LUKS volume, ZIP member or 7z coder.
+    /// The payload is still reported as unread.
+    fn encryption(&mut self, _path: &str, _format: &str, _header: &[u8]) {}
     /// A digest named by package or file-system metadata. The walk reports
     /// the field and its algorithm, never the stored digest.
     fn checksum(&mut self, _path: &str, _algorithm: &str, _purpose: &str) {}

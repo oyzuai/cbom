@@ -578,6 +578,9 @@ pub(super) fn exported(reader: &mut Reader, text: &str) {
         let name = name.trim_matches('"');
         let low = path.get(path.len().saturating_sub(1024)..).unwrap_or("");
         let value = value.trim_matches('"');
+        if super::hive::exported(reader, path, name, value, line) {
+            continue;
+        }
         if low.to_ascii_lowercase().contains("schannel\\") {
             let value = value.strip_prefix("dword:").unwrap_or(value);
             schannel(reader, low, name, value, line);

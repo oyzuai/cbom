@@ -11,11 +11,16 @@ const UNREAD: &str = "has package metadata that could not be read";
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     let file_name = file.name();
     let path = file.path;
-    let project = super::own_source(path) && path.contains('/');
-    if project && into.is_source && super::locks::read(into, file) {
+    let own = super::own_source(path);
+    let source = into.is_source;
+    // A single explicit source file has no parent path. It can still
+    // establish exact pins without establishing a workspace.
+    let project = own
+        && (path.contains('/')
+            || source && matches!(file_name, "Cargo.lock" | "requirements.txt" | "pom.xml"));
+    if own && source && super::locks::read(into, file) {
         return;
     }
-    let source = into.is_source;
     if matches!(
         file_name,
         "go.work" | "settings.gradle" | "settings.gradle.kts"
@@ -235,13 +240,14 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
             };
             match file_name {
                 "requirements.txt" => {
-                    for (index, line) in text.lines().enumerate() {
+                    let mut rows = text.lines().enumerate().peekable();
+                    while let Some((index, line)) = rows.next() {
                         requirement(
                             line.split('#').next().unwrap_or_default(),
                             &mut |package, version| {
-                                if let Some(pin) = version
-                                    .strip_prefix("==")
-                                    .filter(|pin| source && super::concrete(pin, kind))
+                                if let Some(pin) =
+                                    pip_pin(version, rows.peek().map(|(_, next)| *next))
+                                        .filter(|pin| source && super::concrete(pin, kind))
                                 {
                                     record(package, pin, parent, Origin::Locked(index as u32 + 1));
                                 } else {
@@ -358,6 +364,26 @@ pub(super) fn unquote(text: &str) -> &str {
         [b'"', .., b'"'] | [b'\'', .., b'\''] => &text[1..text.len() - 1],
         _ => text,
     }
+}
+
+// PEP 440 allows whitespace around the version operator. pip can put
+// --hash options on the same line or on a continuation. Do not turn a
+// multi-part constraint into a pin by dropping the rest of the specifier.
+fn pip_pin<'a>(version: &'a str, next: Option<&str>) -> Option<&'a str> {
+    let version = version.strip_prefix("==")?;
+    let version = if let Some(first) = version.strip_suffix('\\') {
+        if !next?.trim_start().starts_with("--hash=") {
+            return None;
+        }
+        first
+    } else {
+        version
+    };
+    let mut parts = version.split_ascii_whitespace();
+    let pin = parts.next()?;
+    parts
+        .all(|option| option.starts_with("--hash="))
+        .then_some(pin)
 }
 
 pub(super) fn requirement(line: &str, out: &mut impl FnMut(&str, &str)) {

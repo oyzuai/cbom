@@ -62,6 +62,7 @@ impl Meter {
 
 /// Where the files of a package go.
 pub trait Out {
+    fn encryption(&mut self, format: &'static str, header: &[u8]);
     /// A package or file-system digest, identified by its metadata field.
     fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str);
     /// A file in it, with its name from the top of the package on.
@@ -84,7 +85,7 @@ pub trait Out {
     /// The largest file that can be read whole.
     fn whole_limit(&self) -> u64;
     /// A nested 7z that must be unpacked again to seek backwards.
-    fn replay_seven(&mut self, name: &str, disk: &dyn Disk) -> bool;
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64, rewinds: u64) -> bool;
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
     fn pay(&mut self, work: usize) -> io::Result<()>;
@@ -201,9 +202,15 @@ fn ima(value: &[u8]) -> Option<&'static str> {
                 8 => ("RIPEMD-128", 16),
                 9 => ("RIPEMD-256", 32),
                 10 => ("RIPEMD-320", 40),
+                11 => ("Whirlpool (truncated to 256 bits)", 32),
+                12 => ("Whirlpool (truncated to 384 bits)", 48),
                 13 => ("Whirlpool", 64),
+                14 => ("Tiger (truncated to 128 bits)", 16),
+                15 => ("Tiger (truncated to 160 bits)", 20),
                 16 => ("Tiger", 24),
                 17 => ("SM3", 32),
+                18 => ("GOST R 34.11-2012-256", 32),
+                19 => ("GOST R 34.11-2012-512", 64),
                 20 => ("SHA3-256", 32),
                 21 => ("SHA3-384", 48),
                 22 => ("SHA3-512", 64),
@@ -317,6 +324,28 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
     if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
         return Some(Box::new(read));
     }
+    if disk::has(disk, 0, b"LUKS\xba\xbe") {
+        return Some(Box::new(|disk, out| {
+            let size = disk.size().min(1 << 20);
+            let first = disk::bytes(disk, 0, size.min(16), &out.meter())?;
+            let wanted = match first.get(6..8) {
+                Some([0, 1]) => 592,
+                Some([0, 2]) if first.len() == 16 => {
+                    u64::from_be_bytes(first[8..].try_into().unwrap())
+                }
+                _ => 0,
+            };
+            if (16..=size).contains(&wanted) {
+                out.hold(wanted)?;
+                let header = disk::bytes(disk, 0, wanted, &out.meter())?;
+                out.encryption("LUKS", &header);
+            } else if wanted > 0 {
+                out.encryption("LUKS", &first);
+            }
+            out.missed("(files)", "is encrypted with LUKS");
+            Ok(())
+        }));
+    }
     let known = UNREAD
         .iter()
         .find(|(at, mark, _)| disk::has(disk, *at, mark));
@@ -330,7 +359,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 13] = [
+const UNREAD: [(u64, &[u8], &str); 12] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -368,7 +397,6 @@ const UNREAD: [(u64, &[u8], &str); 13] = [
         "is an exFAT file system, which is not read yet",
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
-    (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,
         b"LABELONE",

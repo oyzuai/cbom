@@ -39,6 +39,66 @@ fn check(name: &str, before: &str, programs: &[(&str, [bool; 3])]) {
 }
 
 #[test]
+fn native_client_macros_need_a_visible_header_and_call() {
+    for (name, header, definition, secure) in [
+        ("a.cpp", "<cpr/cpr.h>", "cpr::Get(cpr::Url{url})", "https"),
+        (
+            "a.cpp",
+            "\"cpr/api.h\"",
+            "cpr::Post(cpr::Url(url))",
+            "https",
+        ),
+        (
+            "a.c",
+            "\"mongoose.h\"",
+            "mg_http_connect(mgr,url,cb,NULL)",
+            "https",
+        ),
+        ("a.c", "<mongoose.h>", "mg_ws_connect(mgr,url,cb,0)", "wss"),
+    ] {
+        let prelude =
+            format!("#define CLIENT {header}\n#include CLIENT\n#define FETCH(url) {definition}\n");
+        let call = format!("void f() {{ FETCH(\"{secure}://example.org\"); }}");
+        check(
+            name,
+            &prelude,
+            &[
+                (&call, TLS),
+                ("void f(){ FETCH(\"http://example.org\"); }", NOTHING),
+                ("void f(){ FETCH(dynamic); }", OPEN),
+                (r#"void f(){ FETCH("https://example.org", other); }"#, OPEN),
+                (&format!("#undef FETCH\n{call}"), NOTHING),
+                (&format!("#define FETCH(url) other(url)\n{call}"), NOTHING),
+            ],
+        );
+        check(
+            name,
+            &prelude.replace("FETCH(url)", "FETCH (url)"),
+            &[(&call, OPEN)],
+        );
+        let result = walk::bytes(
+            format!("{prelude}{call}").as_bytes(),
+            name,
+            &mut [&mut Cryptography::new([])],
+            Limits::default(),
+        );
+        assert_eq!(
+            result["findings"]["cryptography"][0]["occurrences"][0]["line"], 4,
+            "{result}"
+        );
+        check(
+            name,
+            &prelude.replace("#include CLIENT", "#undef CLIENT\n#include CLIENT"),
+            &[(&call, NOTHING)],
+        );
+    }
+    check("a.cpp", "#define CLIENT <cpr/cpr.h>\n#include CLIENT\n", &[
+        ("void f(){ cpr::Get(cpr::Url{\"https://example.org\"}); }", TLS),
+        ("#define FETCH(url) cpr::Get(cpr::Url{other})\nvoid f(){ FETCH(\"https://example.org\"); }", OPEN),
+    ]);
+}
+
+#[test]
 fn cpp_client_addresses() {
     let headers = "#include <cpr/cpr.h>\n#include <QNetworkAccessManager>\n";
     for call in [
@@ -538,6 +598,34 @@ fn many_connections_take_no_long_time() {
         eprintln!("{name}: {took:?}");
         assert!(took < limit::seconds(30), "{name}: {took:?}");
     }
+}
+
+#[test]
+fn cpp_allocated_tls_clients_require_the_right_type_and_operation() {
+    check(
+        "client.cpp",
+        "#include <QSslSocket>\n",
+        &[
+            ("void f() { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("void f() { auto *sock = new QSslSocket(); sock->startClientEncryption(); }", TLS),
+            ("C::C(int x) : field{x} { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("C::C(int x) : field{x} { obj.sock = new QSslSocket(this); sock->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(this); sock->connectToHost(host, 80); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); other->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); } void g() { sock->startClientEncryption(); }", NOTHING),
+        ],
+    );
+    check(
+        "client.cpp",
+        "#include <Poco/Net/HTTPSClientSession.h>\n",
+        &[
+            ("using Poco::Net::HTTPSClientSession; void f() { auto s = std::make_unique<HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_shared<Poco::Net::HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_unique<HTTPClientSession>(host); }", NOTHING),
+            ("void f() { auto s = std::make_unique<Other::HTTPSClientSession>(host); }", NOTHING),
+            ("void f() { auto s = other::make_unique<Poco::Net::HTTPSClientSession>(host); }", NOTHING),
+        ],
+    );
 }
 
 #[test]

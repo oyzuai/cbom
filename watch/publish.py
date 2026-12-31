@@ -84,6 +84,7 @@ def look(again):
     releases_by_library = {}
     for library, version in todo:
         releases_by_library.setdefault(library, []).append(version)
+    watch.pq_to_check(releases_by_library)
     watch.defaults_to_check(releases_by_library)
     cloud_tls.check()
     names = " ".join(f"{library}={version}" for library, version in todo)

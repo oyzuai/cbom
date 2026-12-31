@@ -2,6 +2,7 @@
 
 mod locks;
 mod manifests;
+mod pq;
 mod toml;
 mod workspace;
 
@@ -46,18 +47,20 @@ pub(super) enum Origin {
     Assembly,
     Banner,
     Locked(u32),
+    /// A declaration retained because a pin could not be reconciled with it.
+    Unresolved,
 }
 
 impl Origin {
     fn declared(self) -> bool {
         matches!(
             self,
-            Self::Declared | Self::Development | Self::Alias | Self::Locked(_)
+            Self::Declared | Self::Development | Self::Alias | Self::Locked(_) | Self::Unresolved
         )
     }
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 struct Claim {
     kind: Kind,
     package: String,
@@ -168,7 +171,25 @@ impl Claim {
                     && below(symbol, "Org.BouncyCastle", ".")
             }
             Kind::Composer if self.package == "phpseclib/phpseclib" => {
+                let symbol = symbol.strip_prefix("new ").unwrap_or(symbol);
                 below(symbol, "phpseclib3", "\\") || below(symbol, "phpseclib", "\\")
+            }
+            Kind::Hex
+                if matches!(
+                    place.location.rsplit_once('.').map(|(_, ext)| ext),
+                    Some("ex" | "exs" | "erl" | "hrl" | "beam")
+                ) =>
+            {
+                matches!(
+                    (
+                        self.package.as_str(),
+                        symbol.split_once(':').map(|(module, _)| module)
+                    ),
+                    (
+                        "bcrypt_elixir",
+                        Some("Elixir.Bcrypt" | "Elixir.Bcrypt.Base")
+                    ) | ("bcrypt", Some("bcrypt" | "bcrypt_nif"))
+                )
             }
             Kind::Gem if self.package == "openssl" => below(symbol, "OpenSSL", "::"),
             Kind::Gem if self.package == "rbnacl" => below(symbol, "RbNaCl", "::"),
@@ -418,8 +439,8 @@ pub(super) struct Inventory {
     read_sources: BTreeSet<Kind>,
     partial_sources: BTreeSet<Kind>,
     /// By file, then by line and what the use is called there.
-    #[serde(with = "crate::wire::path_keys")]
-    java_types: BTreeMap<String, Calls>,
+    #[serde(rename = "java_types", with = "crate::wire::path_keys")]
+    resolved_types: BTreeMap<String, Calls>,
     #[serde(with = "crate::wire::path_keys")]
     ssl_links: BTreeMap<String, String>,
 }
@@ -554,23 +575,33 @@ pub(super) fn import(into: &mut Cryptography, file: &File, kind: Kind, name: &st
 }
 
 pub(super) fn java_type(into: &mut Cryptography, budget: &Budget, place: &Occurrence, class: &str) {
-    let class = class.replace('/', ".");
+    resolved_type(into, budget, place, &place.symbol, &class.replace('/', "."));
+}
+
+/// Keep the qualified owner separately from the short call symbol in reports.
+pub(super) fn resolved_type(
+    into: &mut Cryptography,
+    budget: &Budget,
+    place: &Occurrence,
+    symbol: &str,
+    class: &str,
+) {
     if !class.contains('.') {
         return;
     }
-    let size = place.location.len() + place.symbol.len() + class.len() + 128;
+    let size = place.location.len() + symbol.len() + class.len() + 128;
     if budget.spend(size).is_none() || !into.keep(size) {
         into.missed(&place.location, SPENT);
         return;
     }
     into.libraries
-        .java_types
+        .resolved_types
         .entry(shown(&place.location))
         .or_default()
         .0
-        .entry((place.line, shown(&place.symbol)))
+        .entry((place.line, shown(symbol)))
         .or_default()
-        .insert(shown(&class));
+        .insert(shown(class));
 }
 
 pub(super) fn add(
@@ -606,7 +637,10 @@ fn add_named(
         return;
     }
     if origin.declared() {
-        if (!own_source(file.path) || !file.path.contains('/')) && !version.starts_with("npm:") {
+        let direct_lock = into.is_source && matches!(origin, Origin::Locked(_));
+        if (!own_source(file.path) || (!file.path.contains('/') && !direct_lock))
+            && !version.starts_with("npm:")
+        {
             return;
         }
         if into.libraries.declarations >= MAX_DECLARATIONS {
@@ -681,7 +715,7 @@ impl Inventory {
             imports,
             read_sources,
             partial_sources,
-            java_types,
+            resolved_types,
             ssl_links,
         } = other;
         self.declarations += declarations;
@@ -707,8 +741,8 @@ impl Inventory {
         }
         self.read_sources.extend(read_sources);
         self.partial_sources.extend(partial_sources);
-        for (path, calls) in java_types {
-            let known = &mut self.java_types.entry(path).or_default().0;
+        for (path, calls) in resolved_types {
+            let known = &mut self.resolved_types.entry(path).or_default().0;
             for (call, types) in calls.0 {
                 known.entry(call).or_default().extend(types);
             }
@@ -720,7 +754,7 @@ impl Inventory {
     fn cargo_version(&self, claim: &Claim) -> Option<&LockedPackage> {
         if claim.kind != Kind::Cargo
             || !claim.origin.declared()
-            || matches!(claim.origin, Origin::Locked(_))
+            || matches!(claim.origin, Origin::Locked(_) | Origin::Unresolved)
         {
             return None;
         }
@@ -889,7 +923,7 @@ impl Inventory {
                 unread.get_or_insert_with(|| claim.path.clone());
                 break;
             };
-            if imported && !matches!(claim.origin, Origin::Locked(_)) {
+            if imported && !matches!(claim.origin, Origin::Locked(_) | Origin::Unresolved) {
                 continue;
             }
             if !imported
@@ -911,11 +945,25 @@ impl Inventory {
             unread.get_or_insert(path);
         }
         let Matches {
-            used,
+            mut used,
             calls,
             inferred,
         } = matches;
         unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
+        // A reviewed native version can identify the library without a call.
+        // Keep the actual provided algorithms, if any, independent of that fact.
+        for claim in self.by_scope.values().flatten() {
+            if work.spend(32).is_none() {
+                unread.get_or_insert_with(|| claim.path.clone());
+                break;
+            }
+            if claim.kind == Kind::Native
+                && claim.origin == Origin::Banner
+                && pq::reviewed(&claim.package, &claim.version).is_some()
+            {
+                used.entry(claim).or_default();
+            }
+        }
         let report = used
             .iter()
             .map(|(claim, assets)| (*claim, assets))
@@ -954,6 +1002,7 @@ impl Inventory {
                             .push(json!({"name": "oyzu-cbom:version-from", "value": package.from}));
                     }
                 }
+                pq::annotate(claim, &mut component);
                 json!({
                     "component": component,
                     "provides": assets,
@@ -973,11 +1022,13 @@ impl Inventory {
             return Some(Attribution::Package(peer));
         }
         let npm = npm_symbol(place);
-        let java = if matches!(
-            place.location.rsplit_once('.').map(|(_, ext)| ext),
-            Some("java" | "kt" | "kts" | "class")
-        ) {
-            self.java_types
+        let owner_kind = match place.location.rsplit_once('.').map(|(_, ext)| ext) {
+            Some("java" | "kt" | "kts" | "class") => Some(Kind::Maven),
+            Some("cs" | "vb") => Some(Kind::Nuget),
+            _ => None,
+        };
+        let class = if owner_kind.is_some() {
+            self.resolved_types
                 .get(&shown(&place.location))
                 .and_then(|calls| calls.0.get(&(place.line, shown(&place.symbol))))
                 .filter(|types| types.len() == 1)
@@ -991,8 +1042,17 @@ impl Inventory {
             .map(|(archive, _)| &place.location[..archive.len() + 1]);
         let calls_it = |claim: &Claim| {
             claim.called(place)
-                || claim.kind == Kind::Maven
-                    && java.is_some_and(|class| maven_class(&claim.package, class))
+                || owner_kind == Some(claim.kind)
+                    && class.is_some_and(|class| match claim.kind {
+                        Kind::Maven => maven_class(&claim.package, class),
+                        Kind::Nuget => {
+                            claim
+                                .package
+                                .eq_ignore_ascii_case("BouncyCastle.Cryptography")
+                                && below(class, "Org.BouncyCastle", ".")
+                        }
+                        _ => false,
+                    })
         };
         let mut scope = place.location.as_str();
         // A manifest closer to the use asks for the library, and is not a part of
@@ -1019,6 +1079,9 @@ impl Inventory {
                 }
                 if claim.origin.declared() && is_apart {
                     continue;
+                }
+                if claim.origin == Origin::Unresolved && calls_it(claim) {
+                    return Some(Attribution::Uncertain);
                 }
                 if claim.origin.declared()
                     && claim.kind == Kind::Cargo
@@ -1357,7 +1420,7 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
 mod tests {
     use super::*;
 
-    fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
+    pub(super) fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
         Claim {
             kind,
             package: package.to_owned(),

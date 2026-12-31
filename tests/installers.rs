@@ -95,12 +95,35 @@ fn program() -> Vec<u8> {
     whole[..end].to_vec()
 }
 
-#[test]
-fn a_program_and_its_archive_count_as_one_level() {
+fn at_depth(bytes: &[u8], depth: usize) -> serde_json::Value {
     use oyzu_cbom::{
         crypto::Cryptography,
         walk::{self, Limits},
     };
+    let limits = Limits {
+        depth,
+        ..Limits::default()
+    };
+    walk::bytes(bytes, "a.exe", &mut [&mut Cryptography::new([])], limits)
+}
+
+fn reads_at_boundary(bytes: &[u8], depth: usize, path: &str) {
+    let all = at_depth(bytes, depth);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    assert!(!unread(&all).contains("is past the limit"), "{all}");
+    let limited = at_depth(bytes, depth - 1);
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+    assert!(
+        unread(&limited).contains(&format!("{path}: is past the limit")),
+        "{limited}"
+    );
+}
+
+#[test]
+fn a_program_and_its_archive_count_as_one_level() {
     let mut nested = CERTIFICATE.to_vec();
     for _ in 0..4 {
         // A stored copy would let the certificate reader see the PEM in the
@@ -108,21 +131,54 @@ fn a_program_and_its_archive_count_as_one_level() {
         let archive = one(&[3, 4, 1, 8], &deflated(&nested), nested.len() as u64);
         nested = [program(), archive].concat();
     }
-    let at_depth = |depth| {
-        let limits = Limits {
-            depth,
-            ..Limits::default()
-        };
-        walk::bytes(&nested, "a.exe", &mut [&mut Cryptography::new([])], limits)
-    };
-    let all = at_depth(4);
-    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
-    let limited = at_depth(3);
+    reads_at_boundary(
+        &nested,
+        4,
+        &format!("a.exe{}", "!/(file without a name)".repeat(4)),
+    );
+}
+
+#[test]
+fn only_the_attached_archive_shares_the_programs_level() {
+    let payload = made::gzip(CERTIFICATE);
+    let installer = [program(), payload].concat();
+    reads_at_boundary(&installer, 1, "a.exe!/(behind the end)");
+    // A second program in the overlay still consumes a level.
+    let chain = [program(), installer.clone()].concat();
+    reads_at_boundary(&chain, 2, "a.exe!/(behind the end)!/(behind the end)");
+    // So does each additional compressed member.
+    reads_at_boundary(&made::gzip(&installer), 2, "a.exe!/(behind the end)");
+}
+
+#[test]
+fn nested_archives_stop_at_the_hard_depth_limit() {
+    let mut nested = CERTIFICATE.to_vec();
+    for level in 1..=16 {
+        nested = made::gzip(&nested);
+        if matches!(level, 8 | 9) {
+            let answer = scan("a.gz", &nested);
+            assert_eq!(
+                answer["findings"].to_string().contains("rsa.example"),
+                level == 8,
+                "{answer}"
+            );
+            assert_eq!(
+                unread(&answer).contains("a.gz: is past the limit"),
+                level == 9,
+                "{answer}"
+            );
+        }
+    }
+    reads_at_boundary(&nested, 16, "a.exe");
+    let limited = at_depth(&made::gzip(&nested), usize::MAX);
     assert!(
         !limited["findings"].to_string().contains("rsa.example"),
         "{limited}"
     );
-    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        unread(&limited).contains("a.exe: is past the limit"),
+        "{limited}"
+    );
 }
 
 #[test]
@@ -621,29 +677,195 @@ fn a_nested_seven_larger_than_memory_is_replayed() {
     body.extend(list);
     let inner = seven(&body, &directory);
     let outer = one(&[3, 4, 1, 8], &deflated(&inner), inner.len() as u64);
-    let scan_with = |total| {
+    let scan_with = |outer: &[u8], total| {
         let limits = Limits {
             file: chunk as u64,
             held: 4 << 20,
             total,
             ..Limits::default()
         };
-        walk::bytes(
-            &outer,
-            "outer.7z",
-            &mut [&mut Cryptography::new([])],
-            limits,
-        )
+        walk::bytes(outer, "outer.7z", &mut [&mut Cryptography::new([])], limits)
     };
-    let all = scan_with(32 << 20);
+    let all = scan_with(&outer, 32 << 20);
     assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
     assert!(!unread(&all).contains("too large"), "{all}");
-    let limited = scan_with(8 << 20);
+    let limited = scan_with(&outer, 8 << 20);
     assert!(unread(&limited).contains("is past the limit"), "{limited}");
     assert!(
         !limited["findings"].to_string().contains("rsa.example"),
         "{limited}"
     );
+
+    // Rewind past an earlier file in a shared solid folder. After reading the
+    // nested archive the decoder must still deliver the following sibling.
+    let content = [b"first".as_slice(), &inner, CERTIFICATE, &inner].concat();
+    let packed = deflated(&content);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &long(packed.len() as u64),
+        &[0, 7, 11, 1, 0, 1, 3, 4, 1, 8, 12],
+        &long(content.len() as u64),
+        &[0, 8, 13, 4, 9, 5],
+        &long(inner.len() as u64),
+        &long(CERTIFICATE.len() as u64),
+        &[0, 0, 5, 4, 0, 0],
+    ]
+    .concat();
+    let shared = seven(&packed, &list);
+    let all = scan_with(&shared, 32 << 20);
+    let findings = all["findings"].to_string();
+    assert!(findings.contains("outer.7z!/(file 2)!/(file 65)"), "{all}");
+    assert!(findings.contains("outer.7z!/(file 3)"), "{all}");
+    // A second large archive cannot start a fresh series of rewinds.
+    assert!(
+        unread(&all).contains("(file 4): is too large to be read whole"),
+        "{all}"
+    );
+    assert!(!findings.contains("outer.7z!/(file 4)!/"), "{all}");
+    let limited = scan_with(&shared, 8 << 20);
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+}
+
+#[test]
+fn nested_sevens_share_two_rewinds_across_a_solid_folder() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    // Each plain directory requires only one rewind to reach its files.
+    let size = 64 << 10;
+    let data = [vec![0; size].as_slice(), CERTIFICATE].concat();
+    let length = long(data.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &length,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &length,
+        &[0, 8, 13, 2, 9],
+        &long(size as u64),
+        &[0, 0, 5, 2, 0, 0],
+    ]
+    .concat();
+    let inner = seven(&data, &list);
+    let read = |second: &[u8], total| {
+        let content = [inner.as_slice(), second, &inner, CERTIFICATE].concat();
+        let packed = deflated(&content);
+        let mut sum = flate2::Crc::new();
+        sum.update(&content);
+        let list = [
+            &[1, 4, 6, 0, 1, 9][..],
+            &long(packed.len() as u64),
+            &[0, 7, 11, 1, 0, 1, 3, 4, 1, 8, 12],
+            &long(content.len() as u64),
+            &[10, 1],
+            &sum.sum().to_le_bytes(),
+            &[0, 8, 13, 4, 9],
+            &long(inner.len() as u64),
+            &long(second.len() as u64),
+            &long(inner.len() as u64),
+            &[0, 0, 5, 4, 0, 0],
+        ]
+        .concat();
+        let archive = seven(&packed, &list);
+
+        walk::bytes(
+            &archive,
+            "solid.7z",
+            &mut [&mut Cryptography::new([])],
+            Limits {
+                file: size as u64,
+                total,
+                ..Limits::default()
+            },
+        )
+    };
+    let answer = read(&inner, 2 << 20);
+    assert!(!unread(&answer).contains("checksum"), "{answer}");
+    let findings = answer["findings"].to_string();
+    for index in [1, 2] {
+        assert!(
+            findings.contains(&format!("solid.7z!/(file {index})!/(file 2)")),
+            "{answer}"
+        );
+    }
+    assert!(findings.contains("solid.7z!/(file 4)"), "{answer}");
+    assert!(
+        unread(&answer).contains("(file 3): is too large"),
+        "{answer}"
+    );
+    let limited = read(&inner, 6 * size as u64);
+    assert!(
+        unread(&limited).contains("(file 2): is past the limit"),
+        "{limited}"
+    );
+    // If the second directory itself needs unpacking, a third rewind is
+    // refused without losing the position of the last ordinary sibling.
+    let n = long(list.len() as u64);
+    let packed_list = [
+        &[23, 6][..],
+        &length,
+        &[1, 9],
+        &n,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &n,
+        &[0, 0],
+    ]
+    .concat();
+    let second = seven(&[data, list].concat(), &packed_list);
+    let exhausted = read(&second, 2 << 20);
+    assert!(
+        unread(&exhausted).contains("needs more rewinds"),
+        "{exhausted}"
+    );
+    assert!(
+        exhausted["findings"]
+            .to_string()
+            .contains("solid.7z!/(file 4)"),
+        "{exhausted}"
+    );
+}
+
+#[test]
+fn seven_folder_and_file_checksums_keep_the_next_folder_readable() {
+    let crc = |bytes: &[u8]| {
+        let mut sum = flate2::Crc::new();
+        sum.update(bytes);
+        sum.sum().to_le_bytes()
+    };
+    // Two independent Copy folders. The first has two files, the second
+    // inherits its checksum from the folder instead of the substream list.
+    let size = long(CERTIFICATE.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 2, 9, 4][..],
+        &size,
+        &[0, 7, 11, 2, 0, 1, 1, 0, 1, 1, 0, 12, 4],
+        &size,
+        &[10, 1],
+        &crc(b"abcd"),
+        &crc(CERTIFICATE),
+        &[0, 8, 13, 2, 1, 9, 2, 10, 0, 0x40],
+        &crc(b"cd"),
+        &[0, 0, 5, 3, 0, 0],
+    ]
+    .concat();
+    let archive = |text: &[u8]| seven(&[text, CERTIFICATE].concat(), &list);
+    let clean = scan("sample.7z", &archive(b"abcd"));
+    assert!(!unread(&clean).contains("checksum"), "{clean}");
+    for text in [b"xbcd", b"abcx"] {
+        let bytes = archive(text);
+        is_shown("sample.7z", &bytes, "sample.7z!/(file 3)");
+        is_reported("sample.7z", &bytes, "(folder 1): has a wrong checksum");
+        let answer = scan("sample.7z", &bytes);
+        assert_eq!(
+            unread(&answer).contains("(file 2): has a wrong 7z file checksum"),
+            text == b"abcx",
+            "{answer}"
+        );
+    }
 }
 
 #[test]
@@ -785,6 +1007,36 @@ fn a_wrong_cabinet_checksum_does_not_hide_the_files() {
     cab[start..start + 4].fill(0);
     assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
     is_shown("a.cab", &cab, "cert.pem");
+}
+
+#[test]
+fn a_cabinet_reports_a_wrong_checksum_even_if_the_block_cannot_be_decoded() {
+    // The first file fills a block. The next MSZIP block lacks its CK marker.
+    let mut plain = CERTIFICATE.to_vec();
+    plain.resize(32 << 10, b' ');
+    let first = [b"CK", &deflated(&plain)[..]].concat();
+    let mut cab = cabinet(
+        1,
+        &[(&first, plain.len()), (b"NO", 5)],
+        "cert.pem",
+        [&[], &[]],
+    );
+    let entry = u32::from_le_bytes(cab[16..20].try_into().unwrap()) as usize;
+    cab[entry..entry + 4].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+    let second = cab.len() - 10;
+    let correct = 0x0005_0002_u32 ^ 0x4e4f;
+    for sum in [0, correct, correct ^ 1] {
+        cab[second..second + 4].copy_from_slice(&sum.to_le_bytes());
+        let answer = scan("two.cab", &cab);
+        let parts = unread(&answer);
+        assert!(parts.contains("damaged"), "{answer}");
+        assert_eq!(
+            parts.contains("(folder 1, block 2): has a wrong checksum"),
+            sum == correct ^ 1,
+            "{answer}"
+        );
+        is_shown("two.cab", &cab, "cert.pem");
+    }
 }
 
 #[test]
@@ -1097,6 +1349,26 @@ fn windows_signatures_list_certificates_and_algorithms() {
         ("a.exe", &exe as &dyn Fn(&[u8]) -> Vec<u8>),
         ("a.msi", &msi),
     ] {
+        let times = scan(name, &make(&made::signed_data::times()));
+        for label in [
+            "PKCS #7 countersigner",
+            "RFC 3161 timestamp signer",
+            "RFC 3161 message imprint",
+        ] {
+            assert!(
+                times["findings"].to_string().contains(label),
+                "{name}: {times}"
+            );
+        }
+        let malformed = made::signed_data::signed(
+            &made::signed_data::attribute(b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01", &[0x30, 0]),
+            false,
+        );
+        is_reported(
+            name,
+            &make(&malformed),
+            "nested signature that could not be read",
+        );
         let answer = scan(name, &make(&authenticode(64)));
         let findings = answer["findings"].to_string();
         for expected in [

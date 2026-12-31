@@ -40,6 +40,8 @@ class Integrations(unittest.TestCase):
         (self.project / ".pre-commit-config.yaml").write_text(yaml.safe_dump(config))
         subprocess.run(["oyzu-cbom", "scan", "--source", ".", "--output", ".cbom-baseline.cdx.json"],
                        cwd=self.project, check=True)
+        baseline = self.project / ".cbom-baseline.cdx.json"
+        original = baseline.read_bytes()
         self.sample.write_text("import hashlib\nhashlib.sha256()\n")
         subprocess.run(["git", "add", "."], cwd=self.project, check=True)
         run = subprocess.run(["pre-commit", "run", "--all-files"], cwd=self.project,
@@ -48,6 +50,7 @@ class Integrations(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("SHA-256", run.stdout)
         self.assertIn("New finding", run.stdout)
+        self.assertEqual(original, baseline.read_bytes())
 
     @unittest.skipUnless(os.name == "posix", "GitLab Linux runner")
     def test_gitlab_checks_archive_and_keeps_reports_on_rule_failure(self):

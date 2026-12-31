@@ -327,7 +327,27 @@ fn one(bytes: &[u8], tag: u8) -> Option<Der<'_>> {
 fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     message(into, file, file.bytes);
     let der = plain(file.budget, file.bytes)?;
-    let mut outer = one(&der, SEQUENCE)?;
+    let mut remaining = 32;
+    signed_data(into, file, &der, Role::Main, 0, &mut remaining)
+}
+
+#[derive(Clone, Copy)]
+enum Role {
+    Main,
+    Nested,
+    Counter,
+    Timestamp,
+}
+
+fn signed_data(
+    into: &mut Cryptography,
+    file: &File,
+    der: &[u8],
+    role: Role,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
+    let mut outer = one(der, SEQUENCE)?;
     if outer.of(OID)? != SIGNED_DATA {
         return None;
     }
@@ -340,9 +360,24 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     let mut content = message.sequence()?;
     // SpcIndirectDataContent (1.3.6.1.4.1.311.2.1.4) has the digest
     // of the signed file, independently of how the signer signs that digest.
-    if content.of(OID)? == b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04" {
+    let content_type = content.of(OID)?;
+    if matches!(role, Role::Timestamp) {
+        if content_type != b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x01\x04" {
+            return None;
+        }
+        signed(into, file, timestamp(content)?, "RFC 3161 message imprint");
+    } else if content_type == b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04" {
         match authenticode(content) {
-            Some(hash) => signed(into, file, hash, "Authenticode file digest"),
+            Some(hash) => signed(
+                into,
+                file,
+                hash,
+                if matches!(role, Role::Nested) {
+                    "Nested Authenticode file digest"
+                } else {
+                    "Authenticode file digest"
+                },
+            ),
             None => into.missed(
                 file.path,
                 "has an Authenticode digest that could not be read",
@@ -393,7 +428,7 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     while !signers.0.is_empty() {
         file.budget.spend(8)?;
         let signer = signers.sequence()?;
-        if pkcs7_signer(into, file, signer).is_none() {
+        if pkcs7_signer(into, file, signer, role, depth, remaining).is_none() {
             into.missed(file.path, "has a PKCS #7 signer that could not be read");
         }
     }
@@ -410,7 +445,14 @@ fn authenticode(content: Der<'_>) -> Option<Algorithm> {
     if !data.0.is_empty() {
         data.item()?;
     }
-    let mut info = indirect.sequence()?;
+    let info = indirect.sequence()?;
+    if !data.0.is_empty() || !indirect.0.is_empty() {
+        return None;
+    }
+    digest_info(info)
+}
+
+fn digest_info(mut info: Der<'_>) -> Option<Algorithm> {
     let algorithm = digest(&identifier(&mut info)?)?;
     let length = match algorithm.name {
         "MD5" => 16,
@@ -421,8 +463,7 @@ fn authenticode(content: Der<'_>) -> Option<Algorithm> {
         "SHA-512" => 64,
         _ => return None,
     };
-    (data.0.is_empty() && indirect.0.is_empty() && info.only(OCTETS)?.len() == length)
-        .then_some(algorithm)
+    (info.only(OCTETS)?.len() == length).then_some(algorithm)
 }
 
 fn identifier(der: &mut Der<'_>) -> Option<String> {
@@ -441,7 +482,84 @@ fn digest(id: &str) -> Option<Algorithm> {
     })
 }
 
-fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Option<()> {
+/// RFC 5652 §11.4, RFC 3161 Appendix A and the Microsoft
+/// SPC_NESTED_SIGNATURE and szOID_RFC3161_counterSign attributes.
+fn unsigned_attributes(
+    into: &mut Cryptography,
+    file: &File,
+    mut attributes: Der<'_>,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
+    if attributes.0.is_empty() {
+        return None;
+    }
+    let mut complete = true;
+    while !attributes.0.is_empty() {
+        file.budget.spend(32)?;
+        let mut attribute = attributes.sequence()?;
+        let id = attribute.of(OID)?;
+        let mut values = Der(attribute.only(SET)?);
+        if values.0.is_empty() {
+            return None;
+        }
+        let role = match id {
+            b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x06" => Role::Counter,
+            b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01" => Role::Nested,
+            b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01"
+            | b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x0e" => Role::Timestamp,
+            _ => {
+                complete = false;
+                continue;
+            }
+        };
+        while !values.0.is_empty() {
+            if depth >= 4 || *remaining == 0 {
+                into.missed(file.path, "exceeds the PKCS #7 signature metadata limit");
+                return Some(());
+            }
+            *remaining -= 1;
+            let value = values.item()?;
+            file.budget.spend(value.whole.len())?;
+            let read = match role {
+                Role::Counter => one(value.whole, SEQUENCE).and_then(|signer| {
+                    pkcs7_signer(into, file, signer, role, depth + 1, remaining)
+                }),
+                _ => signed_data(into, file, value.whole, role, depth + 1, remaining),
+            };
+            if read.is_none() {
+                into.missed(
+                    file.path,
+                    "has a PKCS #7 nested signature that could not be read",
+                );
+            }
+        }
+    }
+    complete.then_some(())
+}
+
+fn timestamp(content: Der<'_>) -> Option<Algorithm> {
+    // RFC 3161 §2.4.2 TSTInfo. The imprint is independent of the token signer.
+    let bytes = Der(content.only(0xa0)?).only(OCTETS)?;
+    let mut info = one(bytes, SEQUENCE)?;
+    if info.of(INTEGER)? != [1] {
+        return None;
+    }
+    info.of(OID)?;
+    let imprint = info.sequence()?;
+    info.of(INTEGER)?;
+    info.of(0x18)?;
+    digest_info(imprint)
+}
+
+fn pkcs7_signer(
+    into: &mut Cryptography,
+    file: &File,
+    mut signer: Der<'_>,
+    role: Role,
+    depth: u8,
+    remaining: &mut u8,
+) -> Option<()> {
     signer.of(INTEGER)?;
     if !matches!(signer.item()?.tag, SEQUENCE | 0x80) {
         return None;
@@ -455,11 +573,13 @@ fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Op
         return None;
     }
     if signer.0.starts_with(&[0xa1]) {
-        signer.of(0xa1)?;
-        into.missed(
-            file.path,
-            "has PKCS #7 unsigned attributes that were not read",
-        );
+        let attributes = Der(signer.of(0xa1)?);
+        if unsigned_attributes(into, file, attributes, depth, remaining).is_none() {
+            into.missed(
+                file.path,
+                "has PKCS #7 unsigned attributes that were not read",
+            );
+        }
     }
     if !signer.0.is_empty() {
         return None;
@@ -470,7 +590,17 @@ fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Op
         _ => signature(&id).ok()?,
     };
     for algorithm in algorithms.into_iter().chain(hash) {
-        signed(into, file, algorithm, "PKCS #7 signer");
+        signed(
+            into,
+            file,
+            algorithm,
+            match role {
+                Role::Main => "PKCS #7 signer",
+                Role::Nested => "PKCS #7 nested signer",
+                Role::Counter => "PKCS #7 countersigner",
+                Role::Timestamp => "RFC 3161 timestamp signer",
+            },
+        );
     }
     hash.map(|_| ())
 }

@@ -96,6 +96,20 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
         }
 }
 
+/// An lzip producer can shrink the first member's dictionary independently
+/// of later members. Leave room for the standard presets (up to 64 MiB),
+/// but never reserve over half the available space just for possible growth.
+/// This is a ceiling, not an allocation. Each decoder still pays for its
+/// own header and dictionary before it starts.
+pub fn reservation(kind: Kind, head: &[u8], memory: u64) -> u64 {
+    let first = needs(kind, head);
+    if kind == Kind::Lzip {
+        first.max((memory / 2).min(BESIDES + (64 << 20)))
+    } else {
+        first
+    }
+}
+
 /// What the first block says of its dictionary. All of a file have the same one,
 /// and the decoder stops at a block that asks for more.
 fn xz_dictionary(head: &[u8]) -> Option<u64> {
@@ -142,7 +156,7 @@ pub fn open<'a, R: Read + 'a>(
     memory: u64,
     meter: &Meter,
 ) -> Option<Streams<'a, R>> {
-    let needs = needs(kind, head);
+    let needs = reservation(kind, head, memory);
     (needs <= memory.min(MOST)).then(|| Streams {
         kind: (!is_skippable(head)).then_some(kind),
         needs,
