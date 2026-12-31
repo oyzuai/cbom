@@ -16683,6 +16683,19 @@ fn zig_computed_standard_library_selection_reports_uncertainty() {
 }
 
 #[test]
+fn system_crypto_policy_nss_unknown_scopes_remain_unread() {
+    let files = made::zip(&[
+        ("etc/crypto-policies/config", b"LEGACY"),
+        ("etc/crypto-policies/back-ends/nss.config", br#"config="disallow=ALL allow=MD5/pkcs12,PRIVATE_MARKER:tls-version-min=tls1.2_PRIVATE_MARKER:dtls-version-min=tls1.2:RC4/pkcs12""#),
+    ]);
+    let answer = scan("root.zip", &files, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(finds(&answer, "RC4"), "{answer}");
+    assert!(!finds(&answer, "MD5") && !finds(&answer, "TLS"), "{answer}");
+    assert!(!answer.to_string().contains("PRIVATE_MARKER"));
+}
+
+#[test]
 fn system_crypto_policy_reads_only_selected_lists() {
     let files = made::zip(&[
         (

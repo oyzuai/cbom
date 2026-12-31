@@ -667,6 +667,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   FIPS and known modules such as DEFAULT:SHA1 in `/etc/crypto-policies/config`.
   Only explicit back-end lists supply algorithms. OpenSSL, GnuTLS, NSS,
   OpenSSH, Kerberos, BIND and Java settings retain their policy context.
+  NSS lists retain known PKCS#12 and S/MIME scopes, TLS minima of 1.0,
+  1.2 or 1.3 and DTLS minima of 1.0 or 1.2. Other bounds remain unresolved.
   Matching packaged profiles in `/usr/share/crypto-policies` are labelled
   as templates with unknown activation when the corresponding generated
   file is unavailable. Libreswan, custom modules and unresolved selectors

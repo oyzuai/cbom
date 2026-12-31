@@ -3038,6 +3038,48 @@ fn system_crypto_policy_names_alone_do_not_imply_algorithms() {
 }
 
 #[test]
+fn system_crypto_policy_nss_allow_lists_retain_scope_and_minima() {
+    let file = "etc/crypto-policies/back-ends/nss.config";
+    let answer = scan(
+        file,
+        r#"config="disallow=ALL allow=MD5/pkcs12:aes192-cbc/pkcs12,smime:SHA1/ssl-key-exchange,pkcs12:tls-version-min=tls1.2:dtls-version-min=dtls1.2""#,
+    );
+    for (name, scope) in [
+        ("MD5", "pkcs12"),
+        ("AES-CBC-192", "pkcs12,smime"),
+        ("SHA-1", "ssl-key-exchange,pkcs12"),
+    ] {
+        assert_eq!(
+            places(&answer, name),
+            [(format!("NSS allow ({scope})"), 1)],
+            "{answer}"
+        );
+    }
+    assert_eq!(places(&answer, "TLS").len(), 2, "{answer}");
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "TLS")
+        .unwrap();
+    assert_eq!(
+        tls["versions"],
+        serde_json::json!(["1.2", "DTLS 1.2"]),
+        "{answer}"
+    );
+    // UBI 10 FUTURE sets TLS 1.3 independently of the DTLS setting.
+    let future = scan(
+        file,
+        r#"config="disallow=ALL allow=tls-version-min=tls1.3:dtls-version-min=0""#,
+    );
+    assert_eq!(
+        future["findings"]["cryptography"][0]["versions"],
+        serde_json::json!(["1.3"])
+    );
+    assert_eq!(state(&future), "partial", "{future}");
+}
+
+#[test]
 fn system_crypto_policy_does_not_use_disabled_algorithms() {
     for (backend, text, expected) in [
         ("java", "jdk.tls.disabledAlgorithms=MD5, RC4", "MD5"),

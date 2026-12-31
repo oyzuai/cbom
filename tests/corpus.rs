@@ -2236,6 +2236,8 @@ the lists under the table say what is known to go wrong.
          \x20 FIPS and known modules such as DEFAULT:SHA1 in `/etc/crypto-policies/config`.\n\
          \x20 Only explicit back-end lists supply algorithms. OpenSSL, GnuTLS, NSS,\n\
          \x20 OpenSSH, Kerberos, BIND and Java settings retain their policy context.\n\
+         \x20 NSS lists retain known PKCS#12 and S/MIME scopes, TLS minima of 1.0,\n\
+         \x20 1.2 or 1.3 and DTLS minima of 1.0 or 1.2. Other bounds remain unresolved.\n\
          \x20 Matching packaged profiles in `/usr/share/crypto-policies` are labelled\n\
          \x20 as templates with unknown activation when the corresponding generated\n\
          \x20 file is unavailable. Libreswan, custom modules and unresolved selectors\n\
