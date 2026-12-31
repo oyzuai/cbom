@@ -5336,7 +5336,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if !self.enter() {
             return Value::unknown();
         }
-        let mut left = self.operand(wanted);
+        let left = self.operand(wanted);
+        let value = self.binary_tail(least, wanted, left);
+        self.depth -= 1;
+        value
+    }
+
+    // Keep temporary values for operators off the stack while reading the
+    // first operand, which can itself contain a function and its body.
+    #[inline(never)]
+    fn binary_tail(&mut self, least: u8, wanted: Option<&Type>, mut left: Value) -> Value {
         while self.at < self.end {
             if self.all.budget.spend(4).is_none() {
                 break;
@@ -5428,7 +5437,6 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
             }
         }
-        self.depth -= 1;
         left
     }
 

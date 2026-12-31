@@ -54,11 +54,14 @@ For the `nist-ir-8547` transition rules, use `--as-of YYYY-MM-DD` or
   from lock files. Where available, upstream defaults are listed separately
   from choices observed in the program.
 
-### Fewer false positives in software bills
+### Fewer false positives
 
 When scanning CycloneDX or SPDX inventories, oyzu-cbom now recognizes
 [artifact checksums](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/settings.md)
 so their hash names don't count as application settings.
+
+In native programs that contain SHA-512, a distant BLAKE2b label no longer
+turns shared constants into a BLAKE2b finding.
 
 ### Upgrading from 0.2.0
 
