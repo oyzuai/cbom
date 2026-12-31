@@ -22,6 +22,7 @@ mod plain;
 use plain::{is_structure, plain};
 pub(super) mod extension;
 mod identity;
+pub(super) mod openpgp;
 use identity::{Fingerprint, DSA, EC, ED25519, RSA};
 
 /// Structures in structures. Real ones stay under ten.
@@ -1532,8 +1533,8 @@ fn block(
         into.missed(file.path, "has a private key behind a password");
         return;
     }
-    if label.starts_with("PGP ") && body.len() > 64 {
-        into.missed(file.path, "has an OpenPGP block, which is not read yet");
+    if label.starts_with("PGP ") || label == "AGE ENCRYPTED FILE" {
+        openpgp::armor(into, file, label, body, offset);
         return;
     }
     let Some(der) = base64(body).filter(|der| !der.is_empty()) else {

@@ -308,12 +308,39 @@ fn lists(reader: &mut Reader, backend: &str, text: &str) {
                         if index >= 256 {
                             return reader.missed("NSS", line, UNKNOWN);
                         }
+                        // NSS puts protocol bounds in the same allow list as algorithms.
+                        // Preserve the lower bound without assuming an upper version.
+                        if token.contains('=') {
+                            let (key, version) = match token {
+                                "tls-version-min=tls1.0" => ("NSS tls-version-min", "1.0"),
+                                "tls-version-min=tls1.2" => ("NSS tls-version-min", "1.2"),
+                                "tls-version-min=tls1.3" => ("NSS tls-version-min", "1.3"),
+                                "dtls-version-min=dtls1.0" => ("NSS dtls-version-min", "DTLS 1.0"),
+                                "dtls-version-min=dtls1.2" => ("NSS dtls-version-min", "DTLS 1.2"),
+                                _ => {
+                                    reader.missed("NSS", line, UNKNOWN);
+                                    continue;
+                                }
+                            };
+                            reader
+                                .tls_versions(
+                                    key,
+                                    line,
+                                    super::super::TlsVersions::bound(version, true),
+                                )
+                                .versions
+                                .insert(version);
+                            continue;
+                        }
                         let (value, scope) = token.split_once('/').unwrap_or((token, ""));
                         let symbol = match scope {
                             "" => "NSS allow",
                             "ssl" => "NSS allow (ssl)",
                             "ssl-key-exchange" => "NSS allow (ssl-key-exchange)",
                             "smime-key-exchange" => "NSS allow (smime-key-exchange)",
+                            "pkcs12" => "NSS allow (pkcs12)",
+                            "pkcs12,smime" => "NSS allow (pkcs12,smime)",
+                            "ssl-key-exchange,pkcs12" => "NSS allow (ssl-key-exchange,pkcs12)",
                             "pkcs12-legacy" => "NSS allow (pkcs12-legacy)",
                             "pkcs12-legacy,smime" => "NSS allow (pkcs12-legacy,smime)",
                             "pkcs12-legacy,smime-legacy" => {

@@ -9,7 +9,7 @@
 mod aot;
 mod apple;
 mod calls;
-mod lines;
+pub(super) mod lines;
 mod linux_kernel;
 mod loaded;
 mod names;
@@ -840,9 +840,17 @@ fn found(
     let lines = lines::of(object, &at, file.budget);
     let include_wide = contents != Contents::None;
     let mut chooses = false;
+    let module = object.format() == object::BinaryFormat::Elf
+        && object.kind() == ObjectKind::Relocatable
+        && file.path.ends_with(".ko");
+    let mut allocations = BTreeSet::new();
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
+        if module && name.starts_with("crypto_alloc_") && names.calls.contains(*name) {
+            allocations.insert(*name);
+            continue;
+        }
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
             let function = code.as_ref().and_then(|code| code.function(call.at));
@@ -986,6 +994,11 @@ fn found(
         }
     }
 
+    if !allocations.is_empty() {
+        if let Err(reason) = linux_kernel::module(into, file, object, used, &mut allocations) {
+            reasons.insert(reason);
+        }
+    }
     let mut offers_unnamed = false;
     // What it offers to others is there, and nothing shows a use.
     for name in &names.offers {
@@ -1323,15 +1336,15 @@ fn unnamed(
             Some(at..at.checked_add(usize::try_from(size).ok()?)?)
         })
         .collect();
-    let arm = object.architecture() == object::Architecture::Aarch64;
-    let mut searched = 0;
+    let mut searched = 0usize;
     for range in &code {
-        searched += range.len().min(file.bytes.len());
+        searched = searched.checked_add(range.len().min(file.bytes.len()))?;
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find_with_names(
+    let mut found = by_marks(&marks::find_in_object(
         file.bytes,
-        if arm { &code } else { &[] },
+        &code,
+        object,
         own.iter().map(|algorithm| algorithm.name),
     ));
     let aes = calls::aes(object, file.bytes, &code);

@@ -1349,6 +1349,37 @@ fn places(answer: &Value, name: &str) -> Vec<(String, u64)> {
 }
 
 #[test]
+fn repeated_fields_keep_each_value_line_and_parent() {
+    let answer = scan(
+        "values.yaml",
+        "a:
+  ssl_ciphers:
+    - TLS_AES_128_GCM_SHA256
+    - TLS_AES_256_GCM_SHA384
+  ssl_ciphers: TLS_AES_128_GCM_SHA256
+b:
+  ssl_ciphers: TLS_AES_256_GCM_SHA384
+env:
+  - name: TLS_MIN_VERSION
+    value: TLSv1.2
+  - name: TLS_MAX_VERSION
+    value: TLSv1.3
+",
+    );
+    assert_eq!(
+        places(&answer, "TLS"),
+        [
+            ("a.ssl_ciphers".to_owned(), 3),
+            ("a.ssl_ciphers".to_owned(), 4),
+            ("a.ssl_ciphers".to_owned(), 5),
+            ("b.ssl_ciphers".to_owned(), 7),
+            ("TLS_MIN_VERSION".to_owned(), 10),
+            ("TLS_MAX_VERSION".to_owned(), 12),
+        ]
+    );
+}
+
+#[test]
 fn the_keys_of_asp_net_are_told_by_their_place_alone() {
     let key = "0123456789abcdef".repeat(4);
     let text = format!(
@@ -1743,6 +1774,118 @@ fn cloud_tls_cloudfront_groups_are_service_capabilities() {
 }
 
 #[test]
+fn cloud_tls_gateway_policies_use_only_their_own_endpoint() {
+    let domain = |types: &str, policy: &str| {
+        format!("Resources:\n  Api:\n    Type: AWS::ApiGateway::DomainName\n    Properties:\n      SecurityPolicy: {policy}\n      EndpointConfiguration:\n        Types: [{types}]\n")
+    };
+    for (kind, policy, count) in [
+        ("REGIONAL", "TLS_1_2", 15),
+        ("REGIONAL", "TLS_1_0", 21),
+        ("EDGE", "TLS_1_2", 16),
+        ("EDGE", "TLS_1_0", 17),
+    ] {
+        let yaml = domain(kind, policy);
+        let tf = format!("resource \"aws_api_gateway_domain_name\" \"a\" {{\n endpoint_configuration {{\n types = [\"{kind}\"]\n }}\n security_policy = \"{policy}\"\n}}");
+        for (file, text) in [("a.yaml", yaml), ("a.tf", tf)] {
+            let answer = scan(file, &text);
+            let tls = &answer["findings"]["cryptography"][0];
+            assert_eq!(
+                tls["suites"].as_array().map(Vec::len),
+                Some(count),
+                "{answer}"
+            );
+            assert_eq!(
+                tls["versions"].to_string().contains("1.0"),
+                policy == "TLS_1_0"
+            );
+            assert!(unread(&answer).contains("key exchange groups"), "{answer}");
+        }
+    }
+    let private = domain("PRIVATE", "TLS_1_2").replace("::DomainName", "::DomainNameV2");
+    let answer = scan("a.yaml", &private);
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["suites"]
+            .as_array()
+            .map(Vec::len),
+        Some(15),
+        "{answer}"
+    );
+    for text in [
+        domain("EDGE, REGIONAL","TLS_1_2"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::DomainNameV2"),
+        domain("REGIONAL","TLS_1_2").replace("EndpointConfiguration:","OtherConfiguration:"),
+        domain("!Ref Kind","TLS_1_2"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::RestApi"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::Other"),
+        domain("EDGE","TLS_1_2").replace("      EndpointConfiguration:", "  Other:\n    Type: AWS::ApiGateway::DomainName\n    Properties:\n      EndpointConfiguration:"),
+    ] {
+        let answer=scan("a.yaml",&text);
+        assert!(unread(&answer).contains("endpoint type"),"{answer}");
+        assert!(answer["findings"]["cryptography"][0]["suites"].is_null(),"{answer}");
+    }
+}
+
+#[test]
+fn cloud_tls_front_door_bicep_uses_the_arm_selector() {
+    let domain = |choice: &str| {
+        format!(
+        "resource a 'Microsoft.Cdn/profiles/customDomains@2025-04-15' = {{\n properties: {{\n  tlsSettings: {{\n   cipherSuiteSetType: {choice}\n  }}\n }}\n}}"
+    )
+    };
+    for (selector, count) in [("TLS12_2023", 4), ("TLS12_2022", 6)] {
+        let answer = scan("domain.bicep", &domain(&format!("'{selector}'")));
+        let tls = &answer["findings"]["cryptography"][0];
+        assert_eq!(
+            tls["versions"],
+            serde_json::json!(["1.2", "1.3"]),
+            "{answer}"
+        );
+        assert_eq!(tls["suites"].as_array().unwrap().len(), count);
+        assert!(tls["suites"].to_string().contains("TLS_AES_256_GCM_SHA384"));
+        assert!(
+            places(&answer, "TLS")
+                .iter()
+                .any(|(symbol, line)| *line == 4
+                    && symbol.contains(selector)
+                    && symbol.contains("2026-12-29")),
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("key exchange groups"), "{answer}");
+    }
+    for (choice, why) in [
+        ("'TLS12_2099'", "not known"),
+        ("'Customized'", "custom"),
+        ("selected", "variable"),
+    ] {
+        let answer = scan("domain.bicep", &domain(choice));
+        assert!(unread(&answer).contains(why), "{answer}");
+        assert!(
+            !answer["findings"].to_string().contains("TLS_AES"),
+            "{answer}"
+        );
+    }
+    let other = domain("'TLS12_2023'").replace(
+        "Microsoft.Cdn/profiles/customDomains",
+        "Other.Service/domains",
+    );
+    assert!(!scan("other.bicep", &other)["findings"]
+        .to_string()
+        .contains("TLS_AES"));
+}
+
+#[test]
+fn cloud_tls_policy_names_must_fit_the_service() {
+    for (file, text) in [
+        ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"AppGwSslPolicy20220101S\"\n}"),
+        ("a.yaml","Resources:\n  A:\n    Type: AWS::CloudFront::Distribution\n    Properties:\n      DistributionConfig:\n        ViewerCertificate:\n          MinimumProtocolVersion: ELBSecurityPolicy-2016-08\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(unread(&answer).contains("not known"), "{answer}");
+        assert!(!answer["findings"].to_string().contains("suites"), "{answer}");
+    }
+}
+
+#[test]
 fn cloud_tls_policy_names() {
     for (file,text,name,suite) in [
         ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}", "ELBSecurityPolicy-2016-08","TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
@@ -1997,6 +2140,76 @@ fn what_ansible_does_is_read_as_its_modules_have_it() {
             reason.is_empty(),
             "{text}: {said}"
         );
+    }
+}
+
+#[test]
+fn release_signing_armored_gpg_commands_keep_the_key_uncertainty() {
+    for option in ["-ab", "-ba", "-as", "-sa", "-abs", "-sab"] {
+        let text = format!("gpg {option} --digest-algo=SHA512 archive");
+        let answer = scan("release.sh", &text);
+        assert!(names(&answer).contains(&"SHA-512"), "{answer}");
+        assert!(unread(&answer).contains("signing key"), "{answer}");
+    }
+    for command in [
+        "gpg -a --export name",
+        "gpg --verify -- -ab",
+        "gpg -o -as --export name",
+    ] {
+        assert!(!unread(&scan("release.sh", command)).contains("signing key"));
+    }
+    let gitlab = "release:\n  script:\n    - gpg2 -abs --digest-algo SHA384 archive\n";
+    let answer = scan(".gitlab-ci.yml", gitlab);
+    assert!(names(&answer).contains(&"SHA-384"), "{answer}");
+    assert!(unread(&answer).contains("signing key"), "{answer}");
+}
+
+#[test]
+fn release_signing_steps_name_only_explicit_choices() {
+    for (command, expected) in [
+        ("cosign sign image", "cosign"),
+        ("gpg --sign --digest-algo SHA256 app", "SHA-256"),
+        ("signtool sign /fd SHA384 app.exe", "SHA-384"),
+        (
+            "codesign --sign identity --digest-algorithm sha256 app",
+            "SHA-256",
+        ),
+        ("openssl dgst -sha512 -sign private.pem app", "SHA-512"),
+    ] {
+        let answer = scan("sign.sh", command);
+        assert!(answer.to_string().contains(expected), "{answer}");
+        assert!(unread(&answer).contains("signing key"), "{answer}");
+    }
+    for (command, expected) in [
+        (
+            "jarsigner -sigalg SHA256withRSA -digestalg SHA384 app.jar alias",
+            "RSASSA-PKCS1",
+        ),
+        ("minisign -S -m file", "Ed25519"),
+    ] {
+        let answer = scan("sign.sh", command);
+        assert!(names(&answer).contains(&expected), "{answer}");
+    }
+    let text="jobs:\n  release:\n    steps:\n      - uses: actions/attest@v4\n      - run: jarsigner -storepass SECRET -sigalg SHA256withRSA f.jar alias\n";
+    let answer = written(".github/workflows/sign.yml", text);
+    assert!(
+        answer.contains("actions/attest")
+            && answer.contains("RSASSA-PKCS1")
+            && !answer.contains("SECRET"),
+        "{answer}"
+    );
+    let answer = scan(
+        ".gitlab-ci.yml",
+        "sign:\n  script:\n    - cosign sign-blob artifact\n",
+    );
+    assert!(unread(&answer).contains("cosign"), "{answer}");
+    for name in [
+        "cosign verify app",
+        "minisign -V -m app",
+        "jarsigner -verify file.jar",
+        "echo 'cosign sign image'",
+    ] {
+        assert!(!unread(&scan("script.sh", name)).contains("signing key"));
     }
 }
 
@@ -2677,20 +2890,22 @@ fn what_iis_has_of_its_own_is_read() {
 #[test]
 fn wifi_settings_report_only_explicit_algorithms() {
     for (file, text, expected) in [
-        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", 3), ("RC4", 3), ("AES-GCM-256", 4), ("SAE", 5)][..]),
-        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", 2), ("AES-CCM-128", 3), ("OWE", 4)]),
-        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", 2), ("AES-CCM-128", 3), ("RC4", 4)]),
-        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", 2)]),
-        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", 3), ("AES-CCM-128", 4)]),
-        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", 1)]),
+        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", "pairwise", 3), ("RC4", "pairwise", 3), ("AES-GCM-256", "group", 4), ("SAE", "key_mgmt", 5)][..]),
+        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", "wpa_pairwise", 2), ("AES-CCM-128", "rsn_pairwise", 3), ("OWE", "wpa_key_mgmt", 4)]),
+        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", "key-mgmt", 2), ("AES-CCM-128", "pairwise", 3), ("RC4", "group", 4)]),
+        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", "EAP-Method", 2)]),
+        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", "authentication", 3), ("AES-CCM-128", "encryption", 4)]),
+        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", "WEP", 1)]),
     ] {
         let answer = scan(file, text);
-        for &(name, line) in expected {
-            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        assert_eq!(names(&answer).len(),expected.len(),"{answer}");
+        for &(name, key, line) in expected {
+            assert_eq!(places(&answer,name),[(key.to_owned(),line)], "{file} {name}: {answer}");
         }
         assert!(!written(file, text).contains("PRIVATE_MARKER"));
     }
     for (file, text) in [
+        ("cafe.open", "[Settings]\nAutoConnect=true\n"),
         ("home.psk", "[Security]\nPassphrase=PRIVATE_MARKER\n"),
         ("hostapd.conf", "wpa=0\nieee80211w=0\n"),
         ("wpa_supplicant.conf", "network={\nkey_mgmt=NONE\n}\n"),
@@ -2706,6 +2921,130 @@ fn wifi_settings_report_only_explicit_algorithms() {
     let answer = scan("wpa_supplicant.conf", bad);
     assert!(unread(&answer).contains("pairwise"), "{answer}");
     assert!(!written("wpa_supplicant.conf", bad).contains("PRIVATE_MARKER"));
+}
+
+#[test]
+fn wifi_sections_and_unknown_values_are_local_to_the_format() {
+    for (file, text) in [
+        (
+            "test.nmconnection",
+            "group=TKIP\n[Security]\npairwise=CCMP\n[802-1x]\ngroup=TKIP\n",
+        ),
+        (
+            "test.psk",
+            "[wifi-security]\npairwise=CCMP\n[Security]\nPassphrase=PRIVATE_MARKER\n",
+        ),
+        ("test.8021x", "[802-1x]\neap=TLS\n"),
+    ] {
+        assert!(names(&scan(file, text)).is_empty(), "{file}");
+    }
+    for (file, text, field) in [
+        (
+            "test.nmconnection",
+            "[wifi-security]\ngroup=PRIVATE_MARKER;",
+            "group",
+        ),
+        (
+            "test.8021x",
+            "[Security]\nEAP-Method=PRIVATE_MARKER",
+            "EAP-Method",
+        ),
+        (
+            "test.psk",
+            "[Security]\nEncryptedSecurity=PRIVATE_MARKER",
+            "Security",
+        ),
+        (
+            "hostapd.conf",
+            "rsn_pairwise=PRIVATE_MARKER",
+            "rsn_pairwise",
+        ),
+        ("hostapd.conf", "wep_key0=", "WEP"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains(field), "{answer}");
+        for output in [answer.to_string(), written(file, text)] {
+            assert!(!output.contains("PRIVATE_MARKER") && !output.contains("wep_key0"));
+        }
+    }
+}
+
+#[test]
+fn wifi_enterprise_choices_in_hostapd_and_supplicant_keep_their_lines() {
+    for choice in ["FT-EAP-SHA384", "WPA-EAP-SUITE-B"] {
+        for (file, text) in [
+            ("hostapd.conf", format!("wpa=2\nwpa_key_mgmt={choice}\n")),
+            (
+                "wpa_supplicant.conf",
+                format!("network={{\nkey_mgmt={choice}\n}}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert_eq!(names(&answer), ["TLS"], "{file} {choice}: {answer}");
+            assert!(places(&answer, "TLS").iter().any(|(_, line)| *line == 2));
+            assert_eq!(state(&answer), "covered", "{answer}");
+        }
+        for (file, text) in [
+            ("hostapd.conf", format!("wpa_key_mgmt={choice}-UNKNOWN\n")),
+            (
+                "lab.nmconnection",
+                format!("[wifi-security]\nkey-mgmt={choice}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert!(names(&answer).is_empty(), "{answer}");
+            assert_ne!(state(&answer), "covered", "{answer}");
+        }
+    }
+}
+
+#[test]
+fn wifi_extended_sae_names_are_specific_to_wpa_profiles() {
+    for label in ["SAE-EXT-KEY", "FT-SAE-EXT-KEY"] {
+        for (file, setting, text) in [
+            (
+                "hostapd.conf",
+                "wpa_key_mgmt",
+                format!("wpa=2\nwpa_key_mgmt={label}\n"),
+            ),
+            (
+                "wpa_supplicant.conf",
+                "key_mgmt",
+                format!("network={{\nkey_mgmt={label}\n}}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert_eq!(state(&answer), "covered", "{answer}");
+            assert_eq!(names(&answer), ["SAE"], "{answer}");
+            assert_eq!(places(&answer, "SAE"), [(setting.to_owned(), 2)]);
+        }
+        for (file,text) in [
+            ("work.nmconnection",format!("[wifi-security]\nkey-mgmt={label}\n")),
+            ("hostapd.conf",format!("wpa_key_mgmt={label}-UNKNOWN\n")),
+            ("work.xml",format!("<WLANProfile><MSM><security><authEncryption><authentication>{label}</authentication></authEncryption></security></MSM></WLANProfile>")),
+        ] {
+            let answer=scan(file,&text);
+            assert!(names(&answer).is_empty(),"{answer}");
+            assert!(unread(&answer).contains("not known"),"{answer}");
+        }
+    }
+}
+
+#[test]
+fn wifi_unknown_labels_keep_only_the_setting_and_line() {
+    for (file,key,text) in [
+        ("wpa_supplicant.conf","key_mgmt","network={\nkey_mgmt=PRIVATE_MARKER\n}\n"),
+        ("hostapd.conf","wpa_key_mgmt","wpa=2\nwpa_key_mgmt=PRIVATE_MARKER\n"),
+        ("work.nmconnection","key-mgmt","[wifi-security]\nkey-mgmt=PRIVATE_MARKER\n"),
+        ("work.8021x","EAP-Method","[Security]\nEAP-Method=PRIVATE_MARKER\n"),
+        ("work.xml","authentication","<WLANProfile><MSM><security><authEncryption>\n<authentication>PRIVATE_MARKER</authentication></authEncryption></security></MSM></WLANProfile>"),
+    ] {
+        let answer=scan(file,text);
+        assert!(names(&answer).is_empty(),"{answer}");
+        assert!(unread(&answer).contains(&format!("{file}:2 ({key})")),"{answer}");
+        assert!(!written(file,text).contains("PRIVATE_MARKER"));
+    }
 }
 
 #[test]
@@ -2730,6 +3069,22 @@ fn wifi_windows_profile_uses_the_explicit_encryption() {
     );
     assert_eq!(names(&answer), ["AES-CCM-128"], "{answer}");
     assert_eq!(places(&answer, "AES-CCM-128"), [("encryption".into(), 4)]);
+    let multiline = scan("net.xml", &profile("\r\n  AES\r\n"));
+    assert_eq!(
+        places(&multiline, "AES-CCM-128"),
+        [("encryption".into(), 5)]
+    );
+    for field in [
+        "AES<!-- -->PRIVATE_MARKER",
+        "AES<part>PRIVATE_MARKER</part>",
+        "",
+    ] {
+        let split = profile(field);
+        let answer = scan("net.xml", &split);
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains("encryption"), "{answer}");
+        assert!(!written("net.xml", &split).contains("PRIVATE_MARKER"));
+    }
     let bad = profile("PRIVATE_MARKER");
     let answer = scan("net.xml", &bad);
     assert!(unread(&answer).contains("encryption"), "{answer}");
@@ -2755,6 +3110,48 @@ fn system_crypto_policy_names_alone_do_not_imply_algorithms() {
 }
 
 #[test]
+fn system_crypto_policy_nss_allow_lists_retain_scope_and_minima() {
+    let file = "etc/crypto-policies/back-ends/nss.config";
+    let answer = scan(
+        file,
+        r#"config="disallow=ALL allow=MD5/pkcs12:aes192-cbc/pkcs12,smime:SHA1/ssl-key-exchange,pkcs12:tls-version-min=tls1.2:dtls-version-min=dtls1.2""#,
+    );
+    for (name, scope) in [
+        ("MD5", "pkcs12"),
+        ("AES-CBC-192", "pkcs12,smime"),
+        ("SHA-1", "ssl-key-exchange,pkcs12"),
+    ] {
+        assert_eq!(
+            places(&answer, name),
+            [(format!("NSS allow ({scope})"), 1)],
+            "{answer}"
+        );
+    }
+    assert_eq!(places(&answer, "TLS").len(), 2, "{answer}");
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "TLS")
+        .unwrap();
+    assert_eq!(
+        tls["versions"],
+        serde_json::json!(["1.2", "DTLS 1.2"]),
+        "{answer}"
+    );
+    // UBI 10 FUTURE sets TLS 1.3 independently of the DTLS setting.
+    let future = scan(
+        file,
+        r#"config="disallow=ALL allow=tls-version-min=tls1.3:dtls-version-min=0""#,
+    );
+    assert_eq!(
+        future["findings"]["cryptography"][0]["versions"],
+        serde_json::json!(["1.3"])
+    );
+    assert_eq!(state(&future), "partial", "{future}");
+}
+
+#[test]
 fn system_crypto_policy_does_not_use_disabled_algorithms() {
     for (backend, text, expected) in [
         ("java", "jdk.tls.disabledAlgorithms=MD5, RC4", "MD5"),
@@ -2766,5 +3163,33 @@ fn system_crypto_policy_does_not_use_disabled_algorithms() {
         );
         assert!(names(&answer).is_empty(), "{answer}");
         assert!(answer.to_string().contains(expected), "{answer}");
+    }
+}
+
+#[test]
+fn vpn_late_peer_in_plain_profile() {
+    let many = format!("[Interface]\n{}[Peer]\n", "# comment\n".repeat(1100));
+    let answer = scan("wg0.conf", &many);
+    for name in ["X25519", "ChaCha20-Poly1305", "BLAKE2s"] {
+        assert_eq!(
+            places(&answer, name),
+            [("[Peer]".to_owned(), 1102)],
+            "{answer}"
+        );
+    }
+    let unrelated = scan("app.conf", "[Interface]\nMode=local\n");
+    assert!(places(&unrelated, "X25519").is_empty());
+}
+
+#[test]
+fn vpn_tabbed_kerberos_includes_stay_unread() {
+    for key in ["include", "includedir"] {
+        let text =
+            format!("{key}\tPRIVATE_MARKER\n[libdefaults]\npermitted_enctypes = aes128-cts\n");
+        let answer = scan("krb5.conf", &text);
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("refers to other Kerberos settings"));
+        assert!(!places(&answer, "AES-128").is_empty());
+        assert!(!written("krb5.conf", &text).contains("PRIVATE_MARKER"));
     }
 }

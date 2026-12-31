@@ -102,6 +102,9 @@ pub fn report(artifacts: &[Artifact<'_>]) -> Result<String, String> {
                 if let Some(line) = place["line"].as_u64().filter(|n| *n > 0) {
                     write!(out, ":{line}").unwrap();
                 }
+                if let Some(source) = place["source"].as_str().filter(|s| !s.is_empty()) {
+                    write!(out, "<small>{}</small>", escape(source)).unwrap();
+                }
                 if let Some(caller) = place["caller"].as_str().filter(|s| !s.is_empty()) {
                     write!(out, "<small>{}</small>", escape(caller)).unwrap();
                 }

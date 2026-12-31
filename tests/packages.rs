@@ -191,6 +191,41 @@ fn kind_is_a_size(head: &[u8]) -> bool {
 }
 
 #[test]
+fn lzip_members_can_grow_inside_tar_cpio_and_rpm_entries() {
+    // A producer can shrink the first dictionary when that member is short.
+    // The second uses 6 KiB (8 KiB less four sixteenths), not a power of two.
+    let split = |plain: &[u8], at| {
+        let mut first = lzip(&plain[..at]);
+        let mut second = lzip(&plain[at..]);
+        first[5] = 12;
+        second[5] = 13 | (4 << 5);
+        [first, second].concat()
+    };
+    let archive = tar(&[("A.class", &md5())]);
+    let packed = split(&archive, 512 + 4);
+    is_found("sample.tar.lz", &packed);
+    // A small allowance should still fit these two small dictionaries, but
+    // an allowance below the first dictionary plus overhead must refuse it.
+    let limited = |held| {
+        let mut detector = Cryptography::new([]);
+        let limits = Limits {
+            held,
+            ..Limits::default()
+        };
+        walk::bytes(&packed, "sample.tar.lz", &mut [&mut detector], limits)
+    };
+    let small = limited(3 << 20);
+    assert!(small["findings"].to_string().contains("MD5"), "{small}");
+    let short = limited(1 << 20);
+    assert!(unread(&short).contains("more memory"), "{short}");
+    let files = [cpio("./A.class", FILE, &md5()), last()].concat();
+    let packed = split(&files, 128);
+    is_found("initramfs.cpio.lz", &packed);
+    let none = header(&[]);
+    is_found("sample.rpm", &rpm(&none, &none, &packed));
+}
+
+#[test]
 fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
     let (first, second) = (
         entry("c.txt", b'0', b"hello"),
@@ -689,6 +724,13 @@ fn all_of_an_rpm_package_is_shown() {
         is_found("a.rpm", &rpm(&none, &none, &files));
     }
     is_covered("a.rpm", &rpm(&none, &none, &xz(&plain)));
+    let signature = [0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let pgp = header(&[(268, 7, signature.len() as u32, &signature)]);
+    let answer = scan("test.rpm", &rpm(&pgp, &none, &plain));
+    assert!(
+        answer["findings"].to_string().contains("RSASSA-PKCS1"),
+        "{answer}"
+    );
     let signed = header(&[(268, 7, 64, &[7; 64])]);
     is_reported("a.rpm", &rpm(&signed, &none, &plain), "(signature)/rsa");
     let script = b"openssl dgst -md5 a\0";
@@ -998,4 +1040,69 @@ fn ima_and_evm_hashes_are_read_from_binary_attributes() {
             "{answer}"
         );
     }
+}
+
+#[test]
+fn ima_type_four_reports_the_named_digest_only_at_its_declared_length() {
+    // Linux v6.12 include/uapi/linux/hash_info.h and crypto/hash_info.c
+    // give the IDs, kernel names and widths. crypto/wp512.c and v4.19 crypto/tgr192.c
+    // define truncated outputs. crypto/streebog_generic.c uses GOST R 34.11-2012.
+    let known = [
+        ("MD4", 16),
+        ("MD5", 16),
+        ("SHA-1", 20),
+        ("RIPEMD-160", 20),
+        ("SHA-256", 32),
+        ("SHA-384", 48),
+        ("SHA-512", 64),
+        ("SHA-224", 28),
+        ("RIPEMD-128", 16),
+        ("RIPEMD-256", 32),
+        ("RIPEMD-320", 40),
+        ("Whirlpool (truncated to 256 bits)", 32),
+        ("Whirlpool (truncated to 384 bits)", 48),
+        ("Whirlpool", 64),
+        ("Tiger (truncated to 128 bits)", 16),
+        ("Tiger (truncated to 160 bits)", 20),
+        ("Tiger", 24),
+        ("SM3", 32),
+        ("GOST R 34.11-2012-256", 32),
+        ("GOST R 34.11-2012-512", 64),
+        ("SHA3-256", 32),
+        ("SHA3-384", 48),
+        ("SHA3-512", 64),
+    ];
+    let archive = |id: u8, size| {
+        let value = format!("\x04{}{}", char::from(id), "a".repeat(size));
+        let ima = made::line("SCHILY.xattr.security.ima", &value);
+        [entry("x", b'x', &ima), tar(&[("app", b"")])].concat()
+    };
+    for (id, (name, size)) in known.into_iter().enumerate() {
+        let id = id as u8;
+        let answer = scan("a.tar", &archive(id, size));
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|item| item["name"] == name
+                && item["occurrences"]
+                    .to_string()
+                    .contains("app (attribute security.ima)")),
+            "{name}: {answer}"
+        );
+        for wrong in [size - 1, size + 1] {
+            let answer = scan("a.tar", &archive(id, wrong));
+            assert!(
+                !answer["findings"].to_string().contains("security.ima"),
+                "{name}: {answer}"
+            );
+            // Beyond the maximum digest length the attribute still goes
+            // through ordinary file detection, which reports its own reason.
+            let reason = if wrong > 64 {
+                "its format is not known"
+            } else {
+                "checksum"
+            };
+            assert!(unread(&answer).contains(reason), "{name}: {answer}");
+        }
+    }
+    is_reported("a.tar", &archive(127, 32), "checksum");
 }

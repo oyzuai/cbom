@@ -20,10 +20,12 @@ mod android;
 mod beam;
 mod checks;
 mod checksums;
+mod containers;
 mod dart;
 mod derivations;
 mod dns;
 mod dotnet;
+pub use dotnet::sidecar::Symbols;
 mod go;
 mod java;
 mod knowledge;
@@ -33,14 +35,17 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod julia;
 mod linux_kernel;
 mod native;
 mod node;
 mod plist;
 mod python;
+mod release;
 mod rust;
 mod scripts;
 mod settings;
+mod solidity;
 mod zig;
 
 use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
@@ -196,7 +201,7 @@ impl WorkValue {
 type WorkParameters = Box<[(&'static str, WorkValue)]>;
 // Keep declarations in the key so that two calls on the same line can disagree.
 // The untagged work array remains readable from earlier saved layers.
-#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 enum CallParameters {
     Work(#[serde(deserialize_with = "work")] WorkParameters),
@@ -843,6 +848,8 @@ pub struct Cryptography {
     /// The same for C#.
     #[serde(skip)]
     dotnet: dotnet::Files,
+    #[serde(skip)]
+    sidecars: dotnet::sidecar::Pending,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
     #[serde(with = "crate::wire::paths")]
@@ -956,6 +963,7 @@ enum Kind {
     /// Dart that is only compiled in part.
     Dart,
     Beam,
+    BeamSource,
     Go,
     GoSource,
     Java,
@@ -977,6 +985,7 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    Julia,
     Python,
     PythonCompiled,
     Notebook,
@@ -985,7 +994,9 @@ enum Kind {
     /// Where each place of a bundle came from.
     Map,
     RustSource,
+    SoliditySource,
     ZigSource,
+    FsharpSource,
     /// A `Cargo.toml`.
     RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -1233,6 +1244,7 @@ impl Cryptography {
     ) -> &mut Finding {
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
+        self.sidecars.record(algorithm, &place, &work);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
@@ -1504,6 +1516,26 @@ impl Cryptography {
                 return Ok(());
             }
         }
+        if file.bytes.starts_with(b"BSJB")
+            && file
+                .name()
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdb"))
+        {
+            self.sidecars.read(file)?;
+            self.read += 1;
+            return Ok(());
+        }
+        if file.bytes.starts_with(b"regf")
+            && (file.name().eq_ignore_ascii_case("SYSTEM")
+                || file.name().eq_ignore_ascii_case("SOFTWARE")
+                || file.bytes.get(4..32).is_some_and(|h| h.contains(&0)))
+        {
+            return settings::hive::read(self, file).map_err(Into::into);
+        }
+        if containers::read(self, file)? {
+            return Ok(());
+        }
         libraries::read(self, file);
         if self.is_source {
             match file.name() {
@@ -1530,14 +1562,35 @@ impl Cryptography {
         native::openssl::package(self, file)?;
         java::runtime::options(self, file)?;
         let kind = match kind(file) {
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if self.is_source && file.name().ends_with(".jl") =>
+            {
+                Kind::Julia
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if java::clojure::matches(file.name())
+                    && (self.is_source
+                        || (file.path.contains(".jar!/")
+                            && file.name() != "deps.edn"
+                            && file.name() != "project.clj")) =>
+            {
+                Kind::JavaSource
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
+            Kind::Other(_)
+                if self.is_source
+                    && (java::groovy::matches(file.name())
+                        || java::scala::matches(file.name())) =>
+            {
+                Kind::JavaSource
+            }
             kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
                 match dotnet::DotnetSource::of(file.name()) {
                     Some(source) => Kind::DotnetSource(source),
-                    None if file.name().ends_with(".fs") => {
-                        Kind::Other("F# source is not read yet")
+                    None if file.name().ends_with(".fs") || file.name().ends_with(".fsx") => {
+                        Kind::FsharpSource
                     }
                     None => kind,
                 }
@@ -1559,6 +1612,9 @@ impl Cryptography {
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
         if is_text {
             self.text(file.path);
+        }
+        if material::openpgp::read(self, file) {
+            return Ok(());
         }
         if let Some(read) = material::putty(self, file) {
             read?;
@@ -1582,6 +1638,10 @@ impl Cryptography {
             file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
         }
         let marks = material::embedded(self, file, is_text);
+        if extension.is_none() && release::read(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
         if extension.is_none() && settings::policy::remember(self, file) {
             self.read += 1;
             return Ok(());
@@ -1638,6 +1698,8 @@ impl Cryptography {
             }
             Kind::Script => node::read(self, file)?,
             Kind::RustSource => rust::read_source(self, file)?,
+            Kind::FsharpSource => dotnet::fsharp::read(self, file)?,
+            Kind::SoliditySource => solidity::read(self, file)?,
             Kind::ZigSource => zig::read(self, file)?,
             Kind::RustManifest => {
                 rust::manifest(self, file)?;
@@ -1652,6 +1714,7 @@ impl Cryptography {
                     settings::known(self, file, format, &marks);
                 }
             }
+            Kind::Julia => julia::read(self, file)?,
             Kind::Python => python::read(self, file)?,
             Kind::PythonCompiled => python::compiled(self, file)?,
             Kind::Notebook => python::notebook(self, file)?,
@@ -1661,6 +1724,7 @@ impl Cryptography {
             }
             Kind::Dart => dart::unfinished(self, file)?,
             Kind::Beam => beam::read(self, file)?,
+            Kind::BeamSource => beam::source::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -1755,7 +1819,9 @@ impl Detector for Cryptography {
 
     fn begin(&mut self) {
         let packages = std::mem::take(&mut self.packages);
+        let sidecars = self.sidecars.reset();
         *self = Self {
+            sidecars,
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
@@ -1776,6 +1842,10 @@ impl Detector for Cryptography {
         look
     }
 
+    fn encryption(&mut self, path: &str, format: &str, header: &[u8]) {
+        containers::header(self, path, format, header);
+    }
+
     fn checksum(&mut self, path: &str, algorithm: &str, purpose: &str) {
         checksums::record(self, path, algorithm, purpose, None);
     }
@@ -1789,6 +1859,7 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
+        dotnet::sidecar::Pending::finish(self);
         settings::CertificateFiles::finish(self);
         settings::policy::finish(self);
         java::finish(self);
@@ -1939,7 +2010,7 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
 /// What compilers write about code that is itself in another file.
 fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     match extension {
-        "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
+        "pdb" => bytes.starts_with(b"BSJB"),
         "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
         "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
         _ => false,
@@ -2088,6 +2159,9 @@ fn is_kotlin(name: &str) -> bool {
 /// Whatever isn't known for certain to be something else is unknown here, and so
 /// reported as not read.
 fn kind(file: &File) -> Kind {
+    if file.bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n") {
+        return Kind::Other("Windows PDB symbols are not read");
+    }
     let bytes = file.bytes;
     if settings::is_vault(bytes) {
         return Kind::Settings(settings::Format::Vault);
@@ -2138,7 +2212,7 @@ fn kind(file: &File) -> Kind {
         return Kind::Beam;
     }
     if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
-        return Kind::Other("Elixir or Erlang source code is not read yet");
+        return Kind::BeamSource;
     }
     if matches!(extension, "app" | "rel")
         && beam::release_manifest(extension, bytes)
@@ -2157,6 +2231,9 @@ fn kind(file: &File) -> Kind {
     }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "sol" {
+        return Kind::SoliditySource;
     }
     if extension == "zig" {
         return Kind::ZigSource;

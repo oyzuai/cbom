@@ -360,12 +360,43 @@ pub(super) fn reconcile(claims: &mut std::collections::BTreeSet<super::Claim>) {
         }
         locked.insert(key)
     });
-    let resolved: std::collections::BTreeSet<_> = locked
-        .iter()
-        .map(|(kind, name, _)| (*kind, name.as_str()))
-        .collect();
+    // A single lock in this scope can supersede a compatible requirement.
+    // Keep conflicting metadata visible without attributing calls to the pin.
+    let mut pins = std::collections::BTreeMap::new();
+    for (kind, name, version) in &locked {
+        pins.entry((*kind, name.as_str()))
+            .and_modify(|version| *version = None)
+            .or_insert(Some(version.as_str()));
+    }
+    let mut unresolved = Vec::new();
     claims.retain(|claim| {
-        claim.origin != Origin::Declared
-            || !resolved.contains(&(claim.kind, claim.package.as_str()))
+        if claim.origin != Origin::Declared {
+            return true;
+        }
+        let Some(pin) = pins.get(&(claim.kind, claim.package.as_str())) else {
+            return true;
+        };
+        if !pin.is_some_and(|version| compatible(claim.kind, &claim.version, version)) {
+            unresolved.push(super::Claim {
+                origin: Origin::Unresolved,
+                ..claim.clone()
+            });
+        }
+        false
     });
+    claims.extend(unresolved);
+}
+
+fn compatible(kind: Kind, requirement: &str, pin: &str) -> bool {
+    if requirement.is_empty() || requirement == pin {
+        return true;
+    }
+    match kind {
+        Kind::Cargo => toml::matches_release(requirement, pin),
+        // Only the three-number forms share Cargo's caret and tilde bounds.
+        Kind::Npm if requirement.starts_with(['^', '~']) => {
+            concrete(&requirement[1..], Kind::Npm) && toml::matches_release(requirement, pin)
+        }
+        _ => false,
+    }
 }

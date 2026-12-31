@@ -67,6 +67,80 @@ hashlib.md5(usedforsecurity=False).digest()
     assert_eq!(marked, [3, 7, 8, 10, 14], "{answer}");
 }
 
+#[test]
+fn hashlib_accepts_direct_builtin_dict_keywords() {
+    let answer = scan(
+        "digest.py",
+        b"import hashlib
+hashlib.md5(**dict(usedforsecurity=False))
+hashlib.new(**dict(name='md5', usedforsecurity=False))
+hashlib.new('md5', **dict(usedforsecurity=True))
+hashlib.md5(**dict(usedforsecurity=flag))
+hashlib.md5(**dict())
+hashlib.new(**dict(name='md5'), **dict(usedforsecurity=False))
+",
+    );
+    let md5 = findings(&answer)
+        .iter()
+        .find(|f| f["name"] == "MD5")
+        .unwrap();
+    let calls = md5["occurrences"].as_array().unwrap();
+    let mut marked: Vec<_> = calls
+        .iter()
+        .filter(|p| p["usedforsecurity"] == false)
+        .map(|p| p["line"].as_u64().unwrap())
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, [2, 3, 7], "{answer}");
+    assert_eq!(calls.len(), 6, "{answer}");
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+}
+
+#[test]
+fn hashlib_preserves_known_dict_results_of_other_calls() {
+    let answer = scan(
+        "digest.py",
+        b"import hashlib
+def d(): return {'name': 'sha256'}
+def dict(**kwargs): return {}
+hashlib.new(**d())
+hashlib.md5(**dict(usedforsecurity=False))
+",
+    );
+    assert_eq!(
+        used(&answer),
+        BTreeSet::from(["MD5", "SHA-256"]),
+        "{answer}"
+    );
+    assert!(
+        !findings(&answer)
+            .iter()
+            .any(|f| f.to_string().contains("usedforsecurity")),
+        "{answer}"
+    );
+}
+
+#[test]
+fn hashlib_unknown_keyword_mappings_do_not_declare_intent() {
+    for source in [
+        "def dict(**kwargs): return runtime\nhashlib.md5(**dict(usedforsecurity=False))",
+        "hashlib.md5(**dict(runtime, usedforsecurity=False))",
+        "hashlib.md5(**options)",
+        "hashlib.md5(**dict(**options))",
+    ] {
+        let code = format!("import hashlib\n{source}");
+        let answer = scan("digest.py", code.as_bytes());
+        assert!(used(&answer).contains("MD5"), "{answer}");
+        assert!(
+            !findings(&answer)
+                .iter()
+                .any(|f| f.to_string().contains("usedforsecurity")),
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("hashlib keyword"), "{answer}");
+    }
+}
+
 /// Everything that is said to be used.
 fn used(answer: &Value) -> BTreeSet<&str> {
     let all = findings(answer).iter().filter(|finding| {
@@ -1303,4 +1377,21 @@ fn python_wrapper_arguments_cross_modules() {
         ("main.py", "from types_here import Box, Kind\nfrom helper import digest as choose\nchoose(Box(kind=Kind.A.value))\n"),
     ]);
     assert_eq!(used(&answer), BTreeSet::from(["SHA-256"]), "{answer}");
+}
+
+#[test]
+fn python_wrapper_string_enums_keep_string_operations() {
+    for base in ["enum.StrEnum", "str, enum.Enum"] {
+        for (value, expr) in [
+            ("SHA256", "kind.lower()"),
+            ("sha256", "kind.upper()"),
+            (" sha256 ", "kind.strip()"),
+            ("sha", "kind + '256'"),
+            ("SHA256", "kind.value.lower()"),
+        ] {
+            let program=format!("import enum\nimport hashlib\nclass Kind({base}):\n A = '{value}'\ndef digest(kind):\n return hashlib.new({expr})\ndigest(Kind.A)\n");
+            is(&program, &["SHA-256"]);
+        }
+    }
+    is_open("import enum\nimport hashlib\nclass Kind(enum.Enum):\n A = 'sha256'\nhashlib.new(Kind.A.lower())", "an algorithm is chosen when it runs");
 }

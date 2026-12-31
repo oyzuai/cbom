@@ -1196,6 +1196,12 @@ impl Reader<'_, '_> {
                     || one.of.kind.contains("CloudFront")
                     || one.of.kind == "aws_cloudfront_distribution")
             || low == "predefinedtlspolicyname"
+            || low == "ciphersuitesettype"
+                && one
+                    .of
+                    .kind
+                    .eq_ignore_ascii_case("Microsoft.Cdn/profiles/customDomains")
+                && one.of.shown == "properties.tlsSettings.cipherSuiteSetType"
         {
             self.policy(one);
         } else if one.is_version() {
@@ -1330,7 +1336,7 @@ impl Reader<'_, '_> {
         if is_open(one.value) {
             return self.missed(shown, line, CHOSEN);
         }
-        super::cloud::report(self, one.value, shown, line, one.low == "profile");
+        super::cloud::report(self, one.of, one.value, one.low);
     }
 
     fn versions(&mut self, one: &One) -> bool {

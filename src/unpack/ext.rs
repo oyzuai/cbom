@@ -81,6 +81,7 @@ struct Ext<'a> {
     descriptor: u64,
     form: u32,
     checksum_seed: u32,
+    metadata_csum: bool,
     /// The group from which on the descriptors are in the groups themselves.
     meta_groups: u64,
     blocks_per_group: u64,
@@ -134,6 +135,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             _ => u16_at(&head, 254).max(32).into(),
         },
         form,
+        metadata_csum: !old && u32_at(&head, 100) & 0x400 != 0,
         checksum_seed: if form & form::SUM_SEED != 0 {
             u32_at(&head, 0x270)
         } else {
@@ -212,11 +214,22 @@ impl Ext<'_> {
             // Places count from the first of them on.
             self.named(inside, 0, &mut all)?;
         }
-        let block = self.attribute_block(inode);
-        if block != 0 {
-            let block = bytes(self.disk, self.at(block)?, self.block, &self.meter)?;
-            if u32_at(&block, 0) != ATTRIBUTES {
+        let number = self.attribute_block(inode);
+        if number != 0 {
+            let mut block = bytes(self.disk, self.at(number)?, self.block, &self.meter)?;
+            if u32_at(&block, 0) != ATTRIBUTES || u32_at(&block, 8) != 1 {
                 return Err(damaged());
+            }
+            if self.metadata_csum {
+                // Linux ext4_xattr_block_csum includes the physical block
+                // number, then the entire block with h_checksum zeroed.
+                self.meter.pay(8 * block.len())?;
+                let expected = u32_at(&block, 16);
+                block[16..20].fill(0);
+                let seed = crc32c(self.checksum_seed, &number.to_le_bytes());
+                if crc32c(seed, &block) != expected {
+                    return Err(damaged());
+                }
             }
             self.named(&block, 32, &mut all)?;
         }

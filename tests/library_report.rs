@@ -160,7 +160,15 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
 
 #[test]
 fn upstream_pq_needs_a_reviewed_project_version() {
-    for version in ["1.79", "1.79-SNAPSHOT", "1.79.9999", "1.78"] {
+    for version in [
+        "1.79",
+        "1.80",
+        "1.87",
+        "1.87-SNAPSHOT",
+        "1.88",
+        "1.79.9999",
+        "1.78",
+    ] {
         let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{version}</version></dependency></dependencies></project>");
         let output = report(&[("pom.xml", manifest.as_bytes())], true);
         let library = libraries(&output).next().unwrap();
@@ -169,10 +177,17 @@ fn upstream_pq_needs_a_reviewed_project_version() {
             .unwrap()
             .iter()
             .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
-        if version == "1.79" {
+        if matches!(version, "1.79" | "1.80" | "1.87") {
             let detail: Value =
                 serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
             assert_eq!(detail["first"]["ML-KEM"], "1.79");
+            if version != "1.79" {
+                assert_eq!(detail["sources"].as_array().unwrap().len(), 2);
+                assert!(detail["sources"][1]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("BouncyCastleProvider.java"));
+            }
             assert!(detail["defaults"].as_object().unwrap().is_empty());
             assert!(detail["sources"][0].as_str().unwrap().contains("bcgit"));
         } else {
@@ -477,14 +492,15 @@ fn locked_library_locations_are_evidence_without_algorithm_use() {
         ("pom.xml", "<project><dependencies><dependency><groupId>org.other</groupId><artifactId>other</artifactId><version>2</version></dependency>\n<dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78</version></dependency></dependencies></project>", "maven/org.bouncycastle/bcprov-jdk18on@1.78",2),
         ("mix.lock", "%{\n  \"jose\": {:hex, :jose, \"1.11.10\", \"abcd\", [:mix], [], \"hexpm\", \"xyz\"},\n  \"plug\": {:hex, :plug, \"1.1.1\", \"abc\"}\n}", "hex/jose@1.11.10",2),
     ] {
-        let answer=report(&[(file,text.as_bytes())],true);
-        let libs:Vec<_>=libraries(&answer).collect();
-        assert_eq!(libs.len(),1,"{file} {answer}");
-        let library=libs[0];
-        assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
-        assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
-        assert!(library.to_string().contains("named-only"),"{answer}");
-        assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+        for answer in [report(&[(file,text.as_bytes())],true),scan(text.as_bytes(),file,true)] {
+            let libs:Vec<_>=libraries(&answer).collect();
+            assert_eq!(libs.len(),1,"{file} {answer}");
+            let library=libs[0];
+            assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
+            assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
+            assert!(library.to_string().contains("named-only"),"{answer}");
+            assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+        }
     }
     let go=report(&[("go.mod",b"module example.com/app\nrequire golang.org/x/crypto v0.31.0\n"),("go.sum",b"other v1.2.3 h1:a\ngolang.org/x/crypto v0.31.0 h1:b\ngolang.org/x/crypto v0.1.0 h1:c\n")],true);
     let libs: Vec<_> = libraries(&go).collect();
@@ -538,6 +554,12 @@ fn a_locked_version_changes_without_an_algorithm_and_a_call_has_both_locations()
 fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
     for (filename, project, version, expected) in [
         ("libcrypto.so.3", "OpenSSL", "3.5.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.1", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.10", true),
+        ("libcrypto.so.3", "OpenSSL", "3.6.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.6.5", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.11", false),
+        ("libcrypto.so.3", "OpenSSL", "3.6.5-custom", false),
         ("libcrypto.so", "AWS-LC", "1.35.0", true),
         ("libcrypto.so.3", "OpenSSL", "3.5.0-custom", false),
         ("libcrypto.so", "AWS-LC", "1.35.1", false),
@@ -575,11 +597,220 @@ fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
         assert!(annotated.next().is_none());
         if let Some(lib) = library {
             assert_eq!(lib["name"], project);
+            if project == "OpenSSL" && version != "3.5.0" {
+                let property = lib["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["name"] == "oyzu-cbom:upstream-pq")
+                    .unwrap();
+                let detail: Value =
+                    serde_json::from_str(property["value"].as_str().unwrap()).unwrap();
+                assert_eq!(detail["defaults"]["X25519MLKEM768"], "3.5.0");
+                assert_eq!(detail["sources"].as_array().unwrap().len(), 4);
+                for file in ["defltprov.c", "capabilities.c", "t1_lib.c"] {
+                    assert!(detail["sources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s.as_str().unwrap().ends_with(file)));
+                }
+            }
             assert_eq!(lib["version"], version);
             assert!(
                 dependency(&doc, &lib["bom-ref"])["provides"].is_null(),
                 "{doc}"
             );
         }
+    }
+}
+
+#[test]
+fn inventory_tables_stale_pins_do_not_replace_the_manifest_or_identify_a_call() {
+    for (required, pin, valid) in [
+        ("4.2.0", "3.1.9", false),
+        ("^4.2.0", "4.1.1", false),
+        ("4.2.0", "4.2.0", true),
+        ("^4.1.0", "4.2.0", true),
+    ] {
+        let manifest = format!(r#"{{"dependencies":{{"crypto-js":"{required}"}}}}"#);
+        let lock = format!(r#"{{"packages":{{"node_modules/crypto-js":{{"version":"{pin}"}}}}}}"#);
+        let bill = report(
+            &[
+                ("package.json", manifest.as_bytes()),
+                ("package-lock.json", lock.as_bytes()),
+                (
+                    "index.js",
+                    br#"const crypto=require('crypto-js'); crypto.SHA256("a");"#,
+                ),
+            ],
+            true,
+        );
+        let locked = libraries(&bill)
+            .find(|lib| lib["purl"] == format!("pkg:npm/crypto-js@{pin}"))
+            .unwrap();
+        assert_eq!(
+            locked["evidence"].to_string().contains("index.js"),
+            valid,
+            "{required} and {pin}: {locked}"
+        );
+        if valid {
+            assert_eq!(libraries(&bill).count(), 1);
+        } else {
+            assert!(locked["properties"].to_string().contains("named-only"));
+            assert!(
+                libraries(&bill).any(|lib| lib["properties"].to_string().contains(required)),
+                "{bill}"
+            );
+        }
+    }
+}
+
+#[test]
+fn direct_pip_pins_accept_spacing_and_hash_options() {
+    for requirement in [
+        "cryptography == 44.0.0",
+        "cryptography[extra] == 44.0.0 ; python_version >= '3.11'",
+        "cryptography==44.0.0 --hash=sha256:abc",
+        "cryptography==44.0.0 \\\n    --hash=sha256:abc",
+    ] {
+        let input = format!("# example\n{requirement}\n");
+        for answer in [
+            scan(input.as_bytes(), "requirements.txt", true),
+            report(&[("requirements.txt", input.as_bytes())], true),
+        ] {
+            let libs: Vec<_> = libraries(&answer).collect();
+            assert_eq!(libs.len(), 1, "{answer}");
+            assert_eq!(libs[0]["purl"], "pkg:pypi/cryptography@44.0.0", "{answer}");
+            assert_eq!(libs[0]["evidence"]["occurrences"][0]["line"], 2);
+            assert!(!libs[0].to_string().contains("sha256:abc"));
+        }
+    }
+    for input in [
+        "cryptography>=44",
+        "cryptography==44.*",
+        "cryptography==44.0.0 ,!=44.0.0",
+        "cryptography==44.0.0 \\\n  ,!=44.0.0",
+        "cryptography @ https://example.org/release",
+    ] {
+        let answer = scan(input.as_bytes(), "requirements.txt", true);
+        assert!(libraries(&answer).next().is_none(), "{answer}");
+    }
+    for (file, code) in [
+        (
+            "package-lock.json",
+            r#"{"packages":{"node_modules/crypto-js":{"version":"4.2.0"}}}"#,
+        ),
+        ("requirements.txt", "cryptography == 44.0.0"),
+    ] {
+        assert!(libraries(&scan(code.as_bytes(), file, false))
+            .next()
+            .is_none());
+    }
+}
+
+#[test]
+fn upstream_pq_rustls_uses_the_lock_and_scopes_provider_defaults() {
+    let manifest =
+        b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nrustls = '0.23.22'\n";
+    let bare = report(&[("Cargo.toml", manifest)], true);
+    assert!(!bare.to_string().contains("oyzu-cbom:upstream-pq"));
+    for version in ["0.23.26", "0.23.27", "0.23.49", "0.23.50", "0.23.49-custom"] {
+        let lock = format!("version = 4\n[[package]]\nname = \"rustls\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
+        let output = report(
+            &[("Cargo.toml", manifest), ("Cargo.lock", lock.as_bytes())],
+            true,
+        );
+        let library = libraries(&output)
+            .find(|item| item["name"] == "rustls" && item["version"] == version)
+            .unwrap();
+        let property = library["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
+        if matches!(version, "0.23.50" | "0.23.49-custom") {
+            assert!(property.is_none());
+            continue;
+        }
+        let detail: Value =
+            serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
+        assert_eq!(detail["defaults"]["X25519MLKEM768"], "0.23.22");
+        let scope = detail["scope"].as_str().unwrap();
+        assert!(scope.contains("aws-lc-rs provider with upstream Cargo defaults only"));
+        assert!(scope.contains("last in 0.23.22–0.23.26 and first in 0.23.27–0.23.49"));
+        let sources = detail["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 3);
+        assert!(sources[1].as_str().unwrap().ends_with("/aws_lc_rs/mod.rs"));
+        assert!(sources[2].as_str().unwrap().ends_with("/Cargo.toml"));
+    }
+}
+
+#[test]
+fn lock_evidence_tracks_resolved_constructors_and_beam_calls() {
+    for (file, lock, source, code, asset) in [
+        ("composer.lock", r#"{"packages":[{"name":"phpseclib/phpseclib","version":"3.0.1"}]}"#,
+        "app.php", "<?php\nuse phpseclib3\\Crypt\\AES;\n$c = new AES('cbc');", "AES-CBC"),
+        ("packages.lock.json", r#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#,
+        "App.cs", "using Org.BouncyCastle.Crypto.Digests;\nclass App { object F(){ return new Sha256Digest(); } }", "SHA-256"),
+        ("mix.lock", r#"%{
+  "bcrypt_elixir": {:hex, :bcrypt_elixir, "3.2.1", "abcd", [:mix], [], "hexpm", "xyz"},
+}"#,
+        "app.ex", "defmodule App do\n def f(input) do\n Bcrypt.hash_pwd_salt(input)\n end\nend", "bcrypt"),
+        ("mix.lock", r#"%{
+  "bcrypt": {:hex, :bcrypt, "1.2.0", "abcd", [:rebar3], [], "hexpm", "xyz"},
+}"#,
+        "app.erl", "-module(app).\nf() -> bcrypt:gen_salt().\n", "bcrypt"),
+        ("packages.lock.json", r#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#,
+        "App.vb", "Imports Org.BouncyCastle.Crypto.Digests\nModule App\nFunction F() As Object\nReturn New Sha256Digest()\nEnd Function\nEnd Module", "SHA-256"),
+    ] {
+        let only = report(&[(file, lock.as_bytes())], true);
+        let named = libraries(&only).next().unwrap();
+        assert!(named.to_string().contains("named-only"), "{only}");
+        assert!(dependency(&only, &named["bom-ref"])["provides"].is_null());
+
+        let bill = report(&[(file, lock.as_bytes()), (source, code.as_bytes())], true);
+        let libs: Vec<_> = libraries(&bill).collect();
+        assert_eq!(libs.len(), 1, "{bill}");
+        let lib = libs[0];
+        let algorithm = bill["components"].as_array().unwrap().iter()
+            .find(|item| item["type"]=="cryptographic-asset" && item["name"]==asset).unwrap();
+        assert_eq!(lib["purl"],named["purl"]);
+        assert!(lib.to_string().contains("named-and-used"), "{bill}");
+        assert_eq!(dependency(&bill,&lib["bom-ref"])["provides"],serde_json::json!([algorithm["bom-ref"]]));
+        let places=lib["evidence"]["occurrences"].as_array().unwrap();
+        assert_eq!(places.len(),2);
+        assert_eq!(places[0],named["evidence"]["occurrences"][0]);
+        assert_eq!(places[1]["location"],format!("example/{source}"));
+        assert!(places[1]["line"].is_number());
+    }
+}
+
+#[test]
+fn lock_evidence_keeps_unrelated_packages_separate() {
+    let bill=report(&[
+        ("mix.lock", br#"%{
+ "bcrypt": {:hex, :bcrypt, "1.2.0", "abcd", [:rebar3], [], "hexpm", "xyz"},
+}"#),
+        ("app.ex", b"defmodule App do\n def f(input) do\n Bcrypt.hash_pwd_salt(input)\n end\nend"),
+        ("packages.lock.json", br#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}}}}"#),
+        ("App.cs",b"using System.Security.Cryptography; class App { object F(){ return SHA256.Create(); } }"),
+    ],true);
+    assert_eq!(libraries(&bill).count(), 2);
+    for library in libraries(&bill) {
+        assert!(library.to_string().contains("named-only"), "{bill}");
+        assert!(dependency(&bill, &library["bom-ref"])["provides"].is_null());
+    }
+}
+
+#[test]
+fn multiple_locked_versions_cannot_choose_a_call_owner() {
+    let lock = br#"{"dependencies":{"net8.0":{"BouncyCastle.Cryptography":{"resolved":"2.5.1"}},"net9.0":{"BouncyCastle.Cryptography":{"resolved":"2.6.0"}}}}"#;
+    let code = b"using Org.BouncyCastle.Crypto.Digests; class App { object F(){ return new Sha256Digest(); } }";
+    let bill = report(&[("packages.lock.json", lock), ("App.cs", code)], true);
+    assert_eq!(libraries(&bill).count(), 2, "{bill}");
+    for library in libraries(&bill) {
+        assert!(library.to_string().contains("named-only"), "{bill}");
+        assert!(dependency(&bill, &library["bom-ref"])["provides"].is_null());
     }
 }

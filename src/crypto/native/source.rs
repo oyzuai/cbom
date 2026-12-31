@@ -437,6 +437,7 @@ fn number(text: &[u8]) -> Option<u64> {
     let text = text.trim_end_matches(['u', 'l']);
     match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None if text.starts_with('0') => u64::from_str_radix(text, 8).ok(),
         None => text.parse().ok(),
     }
 }
@@ -579,6 +580,7 @@ fn read_as(
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         clients: clients::Headers::default(),
+        client_macros: HashMap::new(),
         client_receivers: Vec::new(),
         openssl: false,
         oqs: false,
@@ -806,6 +808,7 @@ struct Reader<'a, 'b> {
     local: HashSet<&'a str>,
     changed: HashSet<&'a str>,
     clients: clients::Headers,
+    client_macros: HashMap<&'a str, clients::Alias<'a>>,
     client_receivers: Vec<(usize, &'a str, &'a str)>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
@@ -831,6 +834,8 @@ impl<'a> Reader<'a, '_> {
         let mut sides: Vec<Sides> = Vec::new();
         let mut matches = true;
         let mut outside_return = false;
+        let mut hidden_body = false;
+        let mut ambiguous_body = false;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -856,6 +861,16 @@ impl<'a> Reader<'a, '_> {
                                     .and_then(|end| headers::angle_path(&tokens[1..end])),
                                 _ => None,
                             };
+                            if let [Token {
+                                kind: Word(name), ..
+                            }, Token { kind: End, .. }, ..] = tokens
+                            {
+                                if let Some(clients::Alias::Header(path)) =
+                                    self.client_macros.get(name)
+                                {
+                                    self.clients.include(path);
+                                }
+                            }
                             if let Some(path) = header {
                                 self.clients.include(&path);
                                 self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
@@ -905,7 +920,10 @@ impl<'a> Reader<'a, '_> {
                         .map_or(self.all.len(), |end| start + end);
                     // What a macro does is done where it is used, which can be
                     // in any file.
-                    if is_macro {
+                    let forwarded = matches!(*word, "define" | "undef")
+                        && self
+                            .client_macro(&self.all[start..end], is_macro && sides.is_empty())?;
+                    if is_macro && !forwarded {
                         // One that has only one side of the braces changes where
                         // everything behind it is.
                         let count = |sign| {
@@ -996,6 +1014,29 @@ impl<'a> Reader<'a, '_> {
                         b'(' => brackets += 1,
                         _ => brackets = brackets.saturating_sub(1),
                     }
+                    // A no-return function can start with an initialized local
+                    // after an opening macro: f(int n) BEGIN int x = n;
+                    // Require a type and name before the parameter list, so
+                    // ALIGN(16) API int global = 0; stays an ordinary declaration.
+                    if around.is_none()
+                        && brackets == 0
+                        && !is_value
+                        && at > head
+                        && matches!(
+                            &self.all[head..at],
+                            [Token { kind: Word(_), .. }, Token { kind: Word(_), .. }, ..]
+                        )
+                    {
+                        if let [Token {
+                            kind: Word(marker), ..
+                        }, Token { kind: Word(ty), .. }, Token { kind: Word(_), .. }, Token {
+                            kind: Sign(b'='), ..
+                        }, ..] = &self.all[at + 1..]
+                        {
+                            hidden_body =
+                                marker.len() <= 64 && is_in_capitals(marker) && is_type(ty);
+                        }
+                    }
                     is_code &= brackets > 0;
                 }
                 Sign(b';') => {
@@ -1025,8 +1066,24 @@ impl<'a> Reader<'a, '_> {
                         || is_value
                         || is_code
                         || !self.is_declaration(head, at, innermost);
+                    if hidden_body
+                        && at == head
+                        && word.len() <= 64
+                        && is_in_capitals(word)
+                        && !matches!(
+                            self.all.get(at + 1).map(|t| &t.kind),
+                            Some(Sign(b'*' | b'('))
+                        )
+                    {
+                        hidden_body = false;
+                    }
                     if !runs {
-                        self.is_unclear |= function(word).is_some() || is_macro_of_openssl(word);
+                        let unclear = function(word).is_some() || is_macro_of_openssl(word);
+                        ambiguous_body |= hidden_body
+                            && unclear
+                            && around.is_none()
+                            && self.all.get(at + 1).is_some_and(|t| t.kind == Sign(b'('));
+                        self.is_unclear |= unclear;
                     }
                     self.word(at, caller.as_deref(), runs)?;
                 }
@@ -1039,6 +1096,8 @@ impl<'a> Reader<'a, '_> {
             self.reasons.insert(BRACES);
         } else if self.is_unclear && outside_return {
             self.reasons.insert(BODY);
+        } else if ambiguous_body {
+            self.reasons.insert("has a possible local initializer outside visible braces, so a declaration may be a call");
         }
         Some(())
     }
@@ -1381,11 +1440,17 @@ impl<'a> Reader<'a, '_> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
-        if self.clients.receiver(word) && caller.is_some() {
-            self.client_receiver(at, self.cpp_depth);
-        }
         let next = self.all.get(at + 1).map(|token| &token.kind);
         let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
+        // Braced member initializers can leave a constructor body unnamed.
+        // An explicit allocation still binds the socket within these braces.
+        let allocated_socket = runs
+            && self.cpp_depth != 0
+            && word == "QSslSocket"
+            && previous(1) == Some(&Word("new"));
+        if self.clients.receiver(word) && (caller.is_some() || allocated_socket) {
+            self.client_receiver(at, self.cpp_depth);
+        }
         let qualified = next == Some(&Sign(b':'))
             && self
                 .all
@@ -1483,6 +1548,30 @@ impl<'a> Reader<'a, '_> {
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        if plain && is_call {
+            if let Some(&clients::Alias::Forward(operation)) = self.client_macros.get(word) {
+                let first = self.written(at + 1, 0)?;
+                if first.is_empty()
+                    || self.all.get(at + 2 + first.len()).map(|t| &t.kind) != Some(&Sign(b')'))
+                {
+                    self.reasons.insert(ADDRESS);
+                    return Some(());
+                }
+                let symbol = if operation.starts_with("mg_") {
+                    operation.to_owned()
+                } else {
+                    format!("cpr::{operation}")
+                };
+                let occurrence = place(
+                    self.file,
+                    Evidence::Source,
+                    self.all[at].line,
+                    &symbol,
+                    caller,
+                );
+                return self.cpp_address(at, 0, occurrence);
+            }
+        }
         let open = if is_call {
             Some(at + 1)
         } else if member
@@ -1705,7 +1794,11 @@ impl<'a> Reader<'a, '_> {
         let known = if word.starts_with("OQS_") {
             (direct && self.oqs).then(|| function(word)).flatten()
         } else if direct && self.wolf && word.starts_with("wc_") {
-            super::names::parameters::wolf_call(word).or_else(|| function(word))
+            if word == "wc_LmsKey_SetParameters" {
+                Some(self.lms_parameters(at + 1)?)
+            } else {
+                super::names::parameters::wolf_call(word).or_else(|| function(word))
+            }
         } else if direct
             && self.openssl
             && matches!(word, "SSL_CTX_set1_groups_list" | "SSL_set1_groups_list")
@@ -2176,6 +2269,19 @@ impl<'a> Reader<'a, '_> {
         let mut rest = self.all[at + 1..].iter().map(|token| &token.kind);
         let name = match rest.next() {
             Some(Sign(b'*' | b'&')) => rest.next(),
+            Some(Sign(b'(' | b'{')) if self.all[at].kind == Word("QSslSocket") => {
+                // A direct allocation can bind a local or an unqualified member.
+                // Do not carry a member name from an unrelated receiver.
+                let mut before = self.all[..at].iter().rev().map(|token| &token.kind);
+                match (before.next(), before.next(), before.next(), before.next()) {
+                    (Some(Word("new")), Some(Sign(b'=')), name, qualifier)
+                        if !matches!(qualifier, Some(Sign(b'.' | b'>' | b':'))) =>
+                    {
+                        name
+                    }
+                    _ => None,
+                }
+            }
             name => name,
         };
         if let Some(Word(name)) = name {
@@ -2399,6 +2505,36 @@ impl<'a> Reader<'a, '_> {
     /// all that this file gives for it. `!1`, `1 - 1` and `(long)x` aren't.
     fn is_one(&self, open: usize, wanted: usize) -> Option<bool> {
         self.is_single(self.written(open, wanted)?, 0)
+    }
+
+    /// The LMS header names the same sets through an enum and a
+    /// three-integer selector. Only literal triples from the existing catalog
+    /// are identified. Dynamic choices keep the ordinary runtime notice.
+    fn lms_parameters(&self, open: usize) -> Option<Meaning> {
+        let key = self.written(open, 0)?;
+        self.file.budget.spend(128)?;
+        let start = open + 1 + key.len();
+        if key.is_empty() || self.all.get(start + 6).map(|t| &t.kind) != Some(&Sign(b')')) {
+            return Some(Meaning::Later);
+        }
+        let mut values = [0; 3];
+        for (value, pair) in values
+            .iter_mut()
+            .zip(self.all[start..start + 6].as_chunks::<2>().0)
+        {
+            let (Sign(b','), Number(n)) = (&pair[0].kind, &pair[1].kind) else {
+                return Some(Meaning::Later);
+            };
+            *value = *n;
+        }
+        let [levels, height, width] = values;
+        let name = format!("WC_LMS_PARM_L{levels}_H{height}_W{width}");
+        let all = super::names::parameters::chosen("LMS", &name, None);
+        Some(if all.is_empty() {
+            Meaning::Later
+        } else {
+            Meaning::Uses(all)
+        })
     }
 
     /// An argument as it is written, or nothing if a statement ends in it.
