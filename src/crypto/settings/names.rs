@@ -516,6 +516,11 @@ pub(super) fn ssh_any(name: &str) -> Option<Algorithms> {
 /// A cipher suite of TLS by any of its names: the one name it is reported by,
 /// and what it is made of.
 pub(in crate::crypto) fn suite(name: &str) -> Option<(&'static str, Algorithms)> {
+    // Every suite spelling starts with an ASCII letter. Lists of numbers
+    // need neither a capitalized copy nor a search through all the suites.
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
     let upper = name.to_ascii_uppercase();
     // Java still calls some by the name they had in SSL.
     let upper = match upper.strip_prefix("SSL_") {
@@ -847,8 +852,23 @@ mod tests {
         ] {
             assert_eq!(told(suite(name).map(|suite| suite.1)), expected, "{name}");
         }
-        for (iana, _) in SUITES {
+        for &(iana, openssl) in SUITES {
             assert!(parts(iana).is_some_and(|parts| !parts.is_empty()), "{iana}");
+            for spelling in [iana, openssl] {
+                assert_eq!(suite(spelling).map(|s| s.0), Some(iana), "{spelling}");
+                let lower = spelling.to_ascii_lowercase();
+                assert_eq!(suite(&lower).map(|s| s.0), Some(iana), "{lower}");
+            }
+        }
+        for other in [
+            "",
+            "0",
+            "123",
+            "３DES",
+            "KES128-SHA",
+            "ＴLS_AES_256_GCM_SHA384",
+        ] {
+            assert!(suite(other).is_none(), "{other}");
         }
         assert!(suite("ECDHE-RSA-AES128").is_none());
     }
