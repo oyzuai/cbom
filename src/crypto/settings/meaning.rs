@@ -777,7 +777,8 @@ impl Reader<'_, '_> {
                 && self.file.budget.spend(16 * value.len()).is_some()
             {
                 let shown = path.shown(name);
-                if super::signature_names::lookup(value.trim(), &shown).is_some()
+                if super::signature_names::lookup_compact(value.trim(), &shown).is_some()
+                    || super::signature_names::lookup(value.trim(), &shown).is_some()
                     || scheme_words(value)
                         .any(|word| super::signature_names::lookup(word, &shown).is_some())
                 {
@@ -1038,7 +1039,19 @@ impl Reader<'_, '_> {
         }
         let one = One { value, ..one };
         let signature_excluded = signature_excluded || excluded_signature_group(setting.name);
+        // A compact name must fill the scalar, before options or words are split out.
+        let compact =
+            |shown| super::signature_names::lookup_compact(setting.value.trim(), shown).map(Ok);
         if signature_list(setting.name) || signature_list(setting.shown) {
+            if let Some(found) = compact(setting.shown).or_else(|| compact(setting.name)) {
+                return self.new_signature(
+                    found,
+                    setting.shown,
+                    setting.line,
+                    setting.value,
+                    signature_excluded,
+                );
+            }
             return self.schemes(&one, signature_excluded);
         }
         if (one.is_cipher_list() || one.is_group_list() || one.is_version())
@@ -1049,7 +1062,7 @@ impl Reader<'_, '_> {
         let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
         if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
             let lookup = |word| super::signature_names::lookup(word, setting.shown);
-            let found = lookup(value);
+            let found = compact(setting.shown).or_else(|| lookup(value));
             if !matches!(found, Some(Ok(_))) {
                 let mut words = scheme_words(value).peekable();
                 let first_is_newer = words.next().is_some_and(|word| lookup(word).is_some());

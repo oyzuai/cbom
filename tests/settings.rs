@@ -76,6 +76,125 @@ fn nested_property_groups_qualify_signature_choices() {
 }
 
 #[test]
+fn compact_falcon_matches_canonical_signature_settings() {
+    for (file, input, field, line) in [
+        (
+            "tinyattest.conf",
+            "# archive\narchive_signature = VALUE\n",
+            "archive_signature",
+            2,
+        ),
+        ("signer.conf", "key_type = VALUE\n", "key_type", 1),
+        (
+            "signer.yaml",
+            "signature:\n  algorithm: VALUE\n",
+            "signature.algorithm",
+            2,
+        ),
+        (
+            "signer.json",
+            "{\n  \"key\": {\"type\": \"VALUE\"}\n}",
+            "key.type",
+            2,
+        ),
+        (
+            "signer.properties",
+            "# signer\ncom.example.signing.signature.algorithm=VALUE\n",
+            "com.example.signing.signature.algorithm",
+            2,
+        ),
+    ] {
+        for (compact, canonical, parameter) in [
+            ("fAlCoN512", "Falcon-512", "512"),
+            ("FALCON1024", "Falcon-1024", "1024"),
+        ] {
+            let answer = scan(file, &input.replace("VALUE", compact));
+            let baseline = scan(file, &input.replace("VALUE", canonical));
+            assert_eq!(names(&answer), [canonical], "{file}: {answer}");
+            let finding = &answer["findings"]["cryptography"][0];
+            assert_eq!(finding, &baseline["findings"]["cryptography"][0]);
+            assert_eq!(finding["family"], "Falcon");
+            assert_eq!(finding["parameter"], parameter);
+            assert_eq!(finding["occurrences"][0]["evidence"], "config");
+            assert_eq!(places(&answer, canonical), [(field.into(), line)]);
+        }
+    }
+}
+
+#[test]
+fn compact_falcon_requires_an_explicit_signature_or_key_type() {
+    for (file, text) in [
+        ("signer.yaml", "product: Falcon512\nmodel: Falcon1024\n"),
+        (
+            "signer.yaml",
+            "crypto:\n  algorithm: Falcon512\n  suite: Falcon1024\n",
+        ),
+        (
+            "signer.yaml",
+            "reportsigalgs: Falcon512\nimpliedsignaturealgorithms: Falcon1024\n",
+        ),
+        ("signer.yaml", "signatureTitle: Falcon512\n"),
+        ("signer.yaml", "signatureAlgorithm: Falcon512.zip\n"),
+        ("signer.yaml", "signatureAlgorithm: Falcon10240\n"),
+        ("signer.yaml", "signatureAlgorithm: preFalcon512\n"),
+        ("signer.yaml", "examples:\n  signature: Falcon512\n"),
+        ("signer.yaml", "disabled_signatures: [Falcon512]\n"),
+        (
+            "signer.yaml",
+            "tls:\n  enabled: false\n  signatureAlgorithm: Falcon512\n",
+        ),
+        (
+            "signer.properties",
+            "examples.signing.signature.algorithm=Falcon512\n",
+        ),
+        ("signer.conf", "# archive_signature = Falcon512\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+    let reports = written(
+        "signer.yaml",
+        "signatureAlgorithm: Falcon512UnexpectedValue\n",
+    );
+    assert!(!reports.contains("Falcon512UnexpectedValue"));
+}
+
+#[test]
+fn compact_falcon_keeps_signature_lists_and_bare_names() {
+    for field in ["signatureAlgorithms", "sig_algs"] {
+        let list = |first| {
+            scan(
+                "signer.yaml",
+                &format!("{field}: [Ed25519, {first}, Falcon-1024]\n"),
+            )
+        };
+        let compact = list("Falcon512");
+        let canonical = list("Falcon-512");
+        assert!(names(&compact).contains(&"Falcon-512"), "{compact}");
+        assert_eq!(compact["findings"], canonical["findings"]);
+    }
+    let bare = scan("signer.yaml", "signatureAlgorithm: Falcon\n");
+    assert_eq!(names(&bare), ["Falcon"], "{bare}");
+}
+
+#[test]
+fn compact_falcon_only_reads_whole_scalar_values() {
+    for text in [
+        "signatureAlgorithm: \"use Falcon512 as the example name\"\n",
+        "key_type: \"Falcon512 is a placeholder\"\n",
+        "signatureAlgorithm: \"Falcon512 -Dexample.mode=manual\"\n",
+    ] {
+        let answer = scan("signer.yaml", text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+    let list = scan(
+        "signer.yaml",
+        "signatureAlgorithms: [\"vendor Falcon512 documentation\", Ed25519]\n",
+    );
+    assert_eq!(names(&list), ["Ed25519"], "{list}");
+}
+
+#[test]
 fn vault_header_selects_the_reader() {
     for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
         let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");
