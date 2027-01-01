@@ -149,6 +149,13 @@ fn explicit_algorithm_fields_only_read_direct_single_cipher_suites() {
             "tls.suite",
             4,
         ),
+        (
+            "relay.yaml",
+            "base: &base {suite: AES-128-GCM}\ncrypto:\n  <<: *base\n  suite: AES-256-GCM\n",
+            "AES-GCM-256",
+            "crypto.suite",
+            4,
+        ),
     ] {
         let answer = scan(file, text);
         assert_eq!(names(&answer), [name], "{text}: {answer}");
@@ -186,6 +193,49 @@ fn explicit_algorithm_fields_only_read_direct_single_cipher_suites() {
         ("tests.yaml", "tls:\n  suite: SHA-256\n"),
         ("tests.yaml", "tls:\n  suite: TLS_AES_128_GCM_SHA256\n"),
         ("tests.yaml", "crypto:\n  suite: Falcon512\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn explicit_algorithm_fields_require_unique_literal_mappings() {
+    for (file, text) in [
+        (
+            "relay.tf",
+            "crypto = merge({ suite = \"AES-128-GCM\" }, { suite = \"AES-256-GCM\" })\n",
+        ),
+        (
+            "relay.tf",
+            "crypto = merge({ suite = \"AES-128-GCM\" }, var.crypto)\n",
+        ),
+        ("relay.tfvars", "crypto = { suite = \"AES-128-GCM\" }\n"),
+        (
+            "relay.yaml",
+            "crypto:\n  suite: AES-128-GCM\n  suite: AES-256-GCM\n",
+        ),
+        (
+            "relay.yaml",
+            "crypto: {suite: AES-128-GCM}\ncrypto: {suite: AES-256-GCM}\n",
+        ),
+        ("relay.yaml", "crypto: {suite: AES-128-GCM}\ncrypto: null\n"),
+        (
+            "relay.json",
+            "{\"crypto\": {\"suite\": \"AES-128-GCM\", \"suite\": [\"AES-256-GCM\"]}}",
+        ),
+        (
+            "relay.json",
+            "{\"tls\": {\"suite\": \"AES-128-GCM\"}, \"tls\": {\"suite\": \"AES-256-GCM\"}}",
+        ),
+        (
+            "relay.yaml",
+            "base: &base {suite: AES-128-GCM}\ncrypto:\n  <<: *base\ntls:\n  <<: {suite: AES-256-GCM}\n",
+        ),
+        (
+            "relay.yaml",
+            "base: &base {crypto: {suite: AES-128-GCM}}\n<<: *base\n",
+        ),
     ] {
         let answer = scan(file, text);
         assert!(names(&answer).is_empty(), "{text}: {answer}");

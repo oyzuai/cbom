@@ -114,10 +114,11 @@ algorithms in them are findings of their own at the same place. Such a finding h
 evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
 is the script's `own-call`.
 
-A scalar `suite` directly in a top-level `crypto`, `cryptography` or `tls` mapping
-can select a single cipher, such as `AES-256-GCM`. A named TLS cipher suite in this
-field gives an unread reason. A command flag such as `--tls-min-version=VersionTLS12`
-keeps its own setting name and source line.
+In YAML and JSON, a single scalar `suite` in a uniquely named top-level `crypto`,
+`cryptography` or `tls` mapping can select a cipher, such as `AES-256-GCM`.
+The setting must appear directly in the mapping. A named TLS cipher suite in
+this field gives an unread reason. A command flag such as
+`--tls-min-version=VersionTLS12` keeps its own setting name and source line.
 
 ## Signature names and Android pins
 
