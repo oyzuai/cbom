@@ -199,6 +199,66 @@ fn php_openssl_key_alias_can_change_before_it_is_used() {
     }
 }
 
+fn php_openssl_unresolved_options(text: &str) {
+    let answer = scan("a.php", text.as_bytes());
+    assert!(names(&answer).is_empty(), "{text}: {answer}");
+    assert_eq!(state(&answer), "partial", "{text}: {answer}");
+    assert!(unread(&answer).contains(CHOSEN), "{text}: {answer}");
+}
+
+#[test]
+fn php_openssl_review_rejects_a_preexisting_selector_reference() {
+    php_openssl_unresolved_options(
+        "<?php
+        function make_key(int $choice) {
+            $alias =& $type;
+            $type = OPENSSL_KEYTYPE_RSA;
+            $alias = $choice;
+            return openssl_pkey_new(['private_key_type' => $type]);
+        }",
+    );
+}
+
+#[test]
+fn php_openssl_review_rejects_a_preexisting_options_reference() {
+    php_openssl_unresolved_options(
+        "<?php
+        function make_key(int $choice) {
+            $alias =& $options;
+            $options = [];
+            $alias['private_key_type'] = $choice;
+            return openssl_pkey_new($options);
+        }",
+    );
+}
+
+#[test]
+fn php_openssl_review_requires_an_array_options_expression() {
+    php_openssl_unresolved_options("<?php openssl_pkey_new($condition && []);");
+    php_openssl_unresolved_options(
+        "<?php $options = $condition && []; openssl_pkey_new($options);",
+    );
+}
+
+#[test]
+fn php_openssl_review_retains_repeated_key_type_reads() {
+    let text = "<?php
+    $type = OPENSSL_KEYTYPE_EC;
+    openssl_pkey_new(['private_key_type' => $type, 'curve_name' => 'prime256v1']);
+    openssl_pkey_new(['private_key_type' => $type, 'curve_name' => 'prime256v1']);";
+    let answer = scan("a.php", text.as_bytes());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(names(&answer), ["EC-P-256"], "{answer}");
+    let occurrences = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap();
+    let lines: Vec<_> = occurrences
+        .iter()
+        .map(|place| place["line"].as_u64())
+        .collect();
+    assert_eq!(lines, [Some(3), Some(4)], "{answer}");
+}
+
 #[test]
 fn ruby_is_read_as_ruby_reads_it() {
     let has = |text: &str, expected: &[&str]| has("a.rb", text, expected);

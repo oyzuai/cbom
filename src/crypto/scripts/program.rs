@@ -1410,10 +1410,8 @@ impl<'a> Program<'a> {
         }
 
         let name = self.text(from);
-        let [Source::Value(start, end)] = self
-            .names
-            .get(&(Of::Function(self.scope(from)), name))?
-            .as_slice()
+        let scope = self.scope(from);
+        let [Source::Value(start, end)] = self.names.get(&(Of::Function(scope), name))?.as_slice()
         else {
             return None;
         };
@@ -1425,12 +1423,69 @@ impl<'a> Program<'a> {
         {
             return None;
         }
-        // An earlier use of the alias can change it without a plain assignment.
-        self.budget.spend((from - start) as usize)?;
-        if (*start..from).any(|at| self.kind(at) == Some(Kind::Variable) && self.text(at) == name) {
-            return None;
+        // A PHP reference can bind before the assignment and survive it.
+        let scope_start = self.function(scope).map_or(0, |function| function.start);
+        self.budget.spend((from - scope_start) as usize)?;
+        for at in scope_start..from {
+            if at != assignment
+                && self.kind(at) == Some(Kind::Variable)
+                && self.text(at) == name
+                && (at < *end || !self.php_key_selector_read(at, from))
+            {
+                return None;
+            }
         }
         unparenthesized(*start, *end)
+    }
+
+    /// Where a whole short or long PHP array literal keeps its entries.
+    pub fn php_key_array(&self, from: u32, to: u32) -> Option<(u32, u32)> {
+        let (open, bracket) = if self.text(from).eq_ignore_ascii_case(b"array") {
+            (from + 1, &b"("[..])
+        } else {
+            (from, &b"["[..])
+        };
+        if !self.is_open(open, bracket) || self.next(open) != to {
+            return None;
+        }
+        Some((open + 1, to - 1))
+    }
+
+    /// A plain field value in a literal passed to an earlier keygen call is read by value.
+    fn php_key_selector_read(&self, token: u32, limit: u32) -> bool {
+        if self.before(token) != b"=>" || !matches!(self.text(token + 1), b"," | b"]" | b")") {
+            return false;
+        }
+        let mut close = token + 1;
+        while close < limit && self.kind(close) != Some(Kind::Close) {
+            if self.budget.spend(1).is_none() {
+                return false;
+            }
+            close = self.next(close);
+        }
+        if close >= limit {
+            return false;
+        }
+        let open = self.pair(close);
+        let Some(array) = open.checked_sub(u32::from(self.is_open(open, b"("))) else {
+            return false;
+        };
+        let Some(call) = array.checked_sub(1) else {
+            return false;
+        };
+        let Some(name) = call.checked_sub(1) else {
+            return false;
+        };
+        self.is_open(call, b"(")
+            && self.pair(call) == close + 1
+            && self.kind(name) == Some(Kind::Name)
+            && self.budget.spend(self.text(name).len()).is_some()
+            && self
+                .whole(name, true)
+                .eq_ignore_ascii_case("openssl_pkey_new")
+            && self.php_key_array(array, close + 1) == Some((open + 1, close))
+            && self.php_key_option(open + 1, close, "private_key_type")
+                == Ok(Some((token, token + 1)))
     }
 
     /// A PHP key-generation option, if all keys that could set it were read.

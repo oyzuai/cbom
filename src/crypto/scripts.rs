@@ -2190,7 +2190,8 @@ impl Reader<'_, '_> {
             || values.known.len() != 1
             || range
                 .and_then(|(from, to)| program.php_key_input(from, to))
-                .is_none()
+                .and_then(|(from, to)| program.php_key_array(from, to))
+                != Some((from, to))
         {
             self.into.missed(self.path, CHOSEN);
             return;
