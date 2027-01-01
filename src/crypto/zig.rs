@@ -225,13 +225,16 @@ fn namespaces<'a>(
     let at = |i| word(all, i);
     let mut bindings = HashMap::new();
     for &i in entries {
-        if at(i) != "const" || at(i + 2) != "=" || at(i + 1) == "_" {
+        let start = value(all, i);
+        if at(i) != "const" || at(start - 1) != "=" || at(i + 1) == "_" {
             continue;
         }
-        let direct = [at(i + 3), at(i + 4), at(i + 5), at(i + 6), at(i + 7)]
-            == ["@import", "(", "\"std\"", ")", ";"];
-        let sign = [at(i + 4), at(i + 5), at(i + 6), at(i + 7), at(i + 8)]
-            == [".", "crypto", ".", "sign", ";"];
+        let direct = (start..start + 5)
+            .map(at)
+            .eq(["@import", "(", "\"std\"", ")", ";"]);
+        let sign = (start + 1..start + 6)
+            .map(at)
+            .eq([".", "crypto", ".", "sign", ";"]);
         if direct || sign {
             file.budget.spend(192).ok_or(LIMIT)?;
             bindings.insert(at(i + 1), i);
@@ -261,10 +264,13 @@ fn namespaces<'a>(
         }
     }
     for (&name, &i) in &bindings {
-        let base = at(i + 3);
+        let base = at(value(all, i));
         if base == "@import" {
             roots.insert(name, "std".to_owned());
-        } else if bindings.get(base).is_some_and(|&j| at(j + 3) == "@import") {
+        } else if bindings
+            .get(base)
+            .is_some_and(|&j| at(value(all, j)) == "@import")
+        {
             roots.insert(name, "std.crypto.sign".to_owned());
             if ambiguous.contains(base) {
                 ambiguous.insert(name);

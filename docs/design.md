@@ -918,7 +918,8 @@ available.
 types and `KeyPair.generate` or `KeyPair.generateDeterministic` on named
 ML-DSA and ECDSA types. These calls need the full type and method, starting
 from a file-level `const` import of `std` or a direct alias of its
-`crypto.sign` namespace. The spelling and resolved path must agree. A
+`crypto.sign` namespace. Both file-level constants may use the explicit
+`: type` annotation. The spelling and resolved path must agree. A
 conflicting binding, a bare reference to the root, or an escaped identifier
 anywhere in the file can leave the choice open. Type and method aliases for
 these operations are outside this rule. No Zig code is run.

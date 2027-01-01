@@ -17275,6 +17275,62 @@ const lib = @import("std");"#
 }
 
 #[test]
+fn zig_qualified_namespaces_allow_only_an_exact_type_annotation() {
+    for (root, alias) in [(": type", ""), ("", ": type"), (": type", ": type")] {
+        let text = format!(
+            r#"const lib{root} = @import("std");
+const sig{alias} = lib.crypto.sign;
+fn f(seed: [32]u8) void {{
+    _ = lib.crypto.auth.hmac.sha2.HmacSha256.init("key");
+    _ = sig.mldsa.MLDSA65.KeyPair.generateDeterministic(seed);
+}}"#
+        );
+        let answer = scan("typed.zig", text.as_bytes(), Limits::default());
+        for (name, line) in [("HMAC-SHA-256", 4), ("ML-DSA-65", 5)] {
+            assert!(
+                answer["findings"]["cryptography"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|found| {
+                        found["name"] == name && found["occurrences"][0]["line"] == line
+                    }),
+                "{text}: {answer}"
+            );
+        }
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+    for (root, alias) in [
+        (
+            "const lib: Other = @import(\"std\");",
+            "const sig: type = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const sig: Other = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"foreign\");",
+            "const sig: type = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const s = lib.crypto.sign; const sig: type = s;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const sig: type = lib.crypto.sign; fn g(comptime sig: type) void {}",
+        ),
+    ] {
+        let text = format!(
+            "{root}\n{alias}\nfn f() void {{ _ = sig.mldsa.MLDSA65.KeyPair.generate(io); }}"
+        );
+        let answer = scan("other.zig", text.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "ML-DSA"), "{text}: {answer}");
+    }
+}
+
+#[test]
 fn zig_qualified_calls_need_unique_file_bindings() {
     for other in [
         "fn g(comptime sig: type) void {}",
