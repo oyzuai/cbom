@@ -198,26 +198,29 @@ The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.
 
 ## How it compares
 
+See the [0.3.0 scorecard](docs/comparison-0.3.0.md) for the results on ten finished
+products and 17 source projects, including missed uses, run times and memory.
+
+The chart below is from a separate test of seven Java and Python projects, last updated
+December 27, 2026. It shows oyzu-cbom at [`cb05b07`](https://github.com/oyzuai/cbom/commit/cb05b0716c6247eeb56355b42ab93ff301dd27a5).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scoreboard-dark.svg">
   <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 16">
 </picture>
 
 We picked seven projects that oyzu-cbom had never been tried on, listed their cryptography
-by reading the source, and ran the tools. These are our first results, before we fixed anything
-we had missed; cdxgen was run again with its current version. We made that list ourselves, so [SCOREBOARD.md](SCOREBOARD.md) shows
-every miss, how to run it again, and where each algorithm is in the source.
+by reading the source, and ran the tools. The chart keeps our first results, before we fixed
+anything we had missed. We ran cdxgen again with 13.12.0. [SCOREBOARD.md](SCOREBOARD.md)
+shows every miss, how to run it again, and where each algorithm is in the source.
 
 CBOMkit and cdxgen are good at things that oyzu-cbom doesn't do.
 [CBOMkit](https://github.com/cbomkit/cbomkit) checks a CBOM against your policies and finds
 passwords and API tokens. [cdxgen](https://github.com/cdxgen/cdxgen) lists all of your
 dependencies in an SBOM, and works best on a full checkout that it can build.
 
-Two newer tests cover more tools and more languages. In ten finished products, from an Android
-app to a container image, oyzu-cbom found the most of 21 tools. In the source code of 17 test
-programs that somebody else made, OQS Scanner with its helpers found more than we did. [How
-oyzu-cbom compares](docs/comparison.md) has the numbers, what we miss, and when another tool
-is the better choice.
+The [first comparison with 20 other tools](docs/comparison.md) keeps the results for
+oyzu-cbom 0.1.0. It also describes when another tool may be a better fit.
 
 ## Documentation
 

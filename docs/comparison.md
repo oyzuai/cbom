@@ -1,5 +1,8 @@
 # How oyzu-cbom compares
 
+For the rerun on the same inputs, see the [0.3.0 scorecard](comparison-0.3.0.md).
+This page preserves the first results for **oyzu-cbom 0.1.0**.
+
 There are many good tools that list the cryptography in software. This page says what we
 measured, what we only read about, and where another tool is the better choice.
 
