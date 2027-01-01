@@ -94,6 +94,112 @@ fn php_is_read_as_php_reads_it() {
 }
 
 #[test]
+fn php_openssl_key_type_must_be_known_or_omitted() {
+    for options in [
+        "['private_key_type' => OPENSSL_KEYTYPE_X25519]",
+        "['private_key_type' => APP_RSA]",
+        "['private_key_type' => ThirdParty\\OPENSSL_KEYTYPE_RSA]",
+        "['private_key_type' => 7]",
+        "['private_key_type' => $choice, 'private_key_bits' => 2048]",
+        "['private_key_type' => $flag ? OPENSSL_KEYTYPE_RSA : OPENSSL_KEYTYPE_EC]",
+        "['private_key_type' => $flag && OPENSSL_KEYTYPE_RSA]",
+        "['private_key_type' => $choice, 'curve_name' => 'prime256v1']",
+        "[$key => OPENSSL_KEYTYPE_EC]",
+        "['private_key_type' . $suffix => OPENSSL_KEYTYPE_RSA]",
+        "['private_key_type' => OPENSSL_KEYTYPE_RSA, $key => OPENSSL_KEYTYPE_EC]",
+        "['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_type' => OPENSSL_KEYTYPE_EC]",
+        "[...$options]",
+        "$flag ? [] : ['private_key_type' => OPENSSL_KEYTYPE_EC]",
+        "$flag ? [] : $options",
+    ] {
+        let text = format!("<?php openssl_pkey_new({options});");
+        let answer = scan("a.php", text.as_bytes());
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+        assert_eq!(state(&answer), "partial", "{text}: {answer}");
+        assert!(unread(&answer).contains(CHOSEN), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn php_openssl_known_key_types_and_options_still_work() {
+    let has = |text: &str, expected: &[&str]| has("a.php", &format!("<?php {text}"), expected);
+    has("openssl_pkey_new([]);", &["RSA"]);
+    has(
+        "openssl_pkey_new(array('private_key_bits' => 3072));",
+        &["RSA-3072"],
+    );
+    has(
+        "$type = OPENSSL_KEYTYPE_RSA; openssl_pkey_new(['private_key_type' => $type]);",
+        &["RSA"],
+    );
+    has(
+        "namespace Example; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC]);",
+        &["EC"],
+    );
+    has(
+        "namespace Example; openssl_pkey_new(['private_key_type' => \\OPENSSL_KEYTYPE_DH]);",
+        &["DH"],
+    );
+    has(
+        "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);",
+        &["EC-P-256"],
+    );
+    has(
+        "openssl_pkey_new(['curve_name' => 'prime256v1']);",
+        &["EC-P-256"],
+    );
+    has(
+        "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048]);",
+        &["DSA-2048"],
+    );
+    has(
+        "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_DH]);",
+        &["DH"],
+    );
+    for text in ["openssl_pkey_new();", "openssl_pkey_new($options);"] {
+        says(
+            "a.php",
+            &format!("<?php {text}"),
+            "uses cryptography that its settings choose",
+        );
+    }
+}
+
+#[test]
+fn php_openssl_key_type_follows_the_existing_function_alias() {
+    let text = "<?php
+use function openssl_pkey_new as make_key;
+make_key(['private_key_type' => OPENSSL_KEYTYPE_RSA]);
+make_key(['private_key_type' => OPENSSL_KEYTYPE_X25519]);";
+    let answer = scan("a.php", text.as_bytes());
+    assert_eq!(names(&answer), ["RSA"], "{answer}");
+    let occurrences = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap();
+    assert_eq!(occurrences.len(), 1, "{answer}");
+    assert_eq!(occurrences[0]["line"], 3, "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains(CHOSEN), "{answer}");
+}
+
+#[test]
+fn php_openssl_key_alias_can_change_before_it_is_used() {
+    for text in [
+        "$type = OPENSSL_KEYTYPE_RSA; $type++; openssl_pkey_new(['private_key_type' => $type]);",
+        "$type = OPENSSL_KEYTYPE_RSA; unset($type); openssl_pkey_new(['private_key_type' => $type]);",
+        "$type = OPENSSL_KEYTYPE_RSA; openssl_pkey_new(['other' => unknown($type), 'private_key_type' => $type]);",
+        "$type = OPENSSL_KEYTYPE_RSA; openssl_pkey_new(['other' => ($type = OPENSSL_KEYTYPE_X25519), 'private_key_type' => $type]);",
+        "$opts = []; $opts['private_key_type'] = OPENSSL_KEYTYPE_X25519; openssl_pkey_new($opts);",
+    ] {
+        let text = format!("<?php {text}");
+        let answer = scan("a.php", text.as_bytes());
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+        assert_eq!(state(&answer), "partial", "{text}: {answer}");
+        assert!(unread(&answer).contains(CHOSEN), "{text}: {answer}");
+    }
+}
+
+#[test]
 fn ruby_is_read_as_ruby_reads_it() {
     let has = |text: &str, expected: &[&str]| has("a.rb", text, expected);
     has("Digest::MD5.hexdigest(a)", &["MD5"]);

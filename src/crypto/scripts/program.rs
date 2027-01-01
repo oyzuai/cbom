@@ -1394,6 +1394,73 @@ impl<'a> Program<'a> {
         (found, others)
     }
 
+    /// The source of a PHP key option, including a simple local alias.
+    pub fn php_key_input(&self, from: u32, to: u32) -> Option<(u32, u32)> {
+        let unparenthesized = |mut from, mut to| {
+            while self.is_open(from, b"(") && self.next(from) == to {
+                self.budget.spend(1)?;
+                from += 1;
+                to -= 1;
+            }
+            Some((from, to))
+        };
+        let (from, to) = unparenthesized(from, to)?;
+        if from + 1 != to || self.kind(from) != Some(Kind::Variable) {
+            return Some((from, to));
+        }
+
+        let name = self.text(from);
+        let [Source::Value(start, end)] = self
+            .names
+            .get(&(Of::Function(self.scope(from)), name))?
+            .as_slice()
+        else {
+            return None;
+        };
+        let assignment = start.checked_sub(2)?;
+        if start >= end
+            || *end > from
+            || self.text(assignment) != name
+            || self.text(assignment + 1) != b"="
+        {
+            return None;
+        }
+        // An earlier use of the alias can change it without a plain assignment.
+        self.budget.spend((from - start) as usize)?;
+        if (*start..from).any(|at| self.kind(at) == Some(Kind::Variable) && self.text(at) == name) {
+            return None;
+        }
+        unparenthesized(*start, *end)
+    }
+
+    /// A PHP key-generation option, if all keys that could set it were read.
+    pub fn php_key_option(&self, from: u32, to: u32, name: &str) -> Result<Option<(u32, u32)>, ()> {
+        let mut found = None;
+        for (from, to) in self.parts(from, to) {
+            if from == to || self.text(from) == b"..." {
+                return Err(());
+            }
+            let Some(sign) = self.pair_sign(from, to) else {
+                // An unkeyed element of a PHP array has a numeric key.
+                continue;
+            };
+            if self.next(from) != sign || sign + 1 >= to {
+                return Err(());
+            }
+            match self.fixed(from) {
+                Some(key) if key == name && found.is_some() => return Err(()),
+                Some(key) if key == name => found = Some((sign + 1, to)),
+                Some(_) => {}
+                None if self.kind(from) == Some(Kind::Number) => {}
+                None => return Err(()),
+            }
+        }
+        if self.budget.is_spent() {
+            return Err(());
+        }
+        Ok(found)
+    }
+
     /// A Ruby option given by a symbol key.
     pub fn ruby_symbol_option(&self, from: u32, to: u32, name: &str) -> (Option<(u32, u32)>, bool) {
         let (mut found, mut open) = (None, false);
