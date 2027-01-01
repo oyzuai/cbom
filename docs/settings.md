@@ -115,9 +115,14 @@ evidence `config`. A command that a script runs, such as `openssl enc -aes-256-c
 is the script's `own-call`.
 
 A setting whose final word is `tls`, such as `upload_tls`, can select an
-explicit version such as `TLSv1.3`. A scalar `suite` directly inside a
+explicit version such as `TLSv1.3`, `TLS 1.3` or `VersionTLS13`. A bare number
+does not qualify on the strength of this suffix alone.
+
+A scalar `suite` directly inside a
 top-level `crypto`, `cryptography` or `tls` mapping can name a single cipher.
-This rule excludes suite titles at the root and in nested sections.
+This rule excludes suite titles at the root and in nested sections. An explicit
+flag such as `--tls-min-version=VersionTLS12` keeps its own name and meaning
+even in a `suite` field.
 
 ## Signature names and Android pins
 

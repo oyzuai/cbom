@@ -741,6 +741,20 @@ impl Tree {
         }
         let signature_excluded =
             level.signature_excluded || meaning::qualified_signature_group(setting.name);
+        // `--tls-min-version=VersionTLS12`, wherever arguments are written.
+        if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
+            return reader.scoped_setting(
+                &Setting {
+                    name,
+                    shown: name,
+                    value,
+                    named: false,
+                    tls: false,
+                    ..*setting
+                },
+                signature_excluded || meaning::qualified_signature_group(name),
+            );
+        }
         // A suite may also be a label. Require a scalar field directly in
         // a top-level crypto section, allowing YAML's unnamed document root.
         let parent = &self.levels[level.up];
@@ -762,20 +776,6 @@ impl Tree {
                 }
             }
             return reader.missed(setting.shown, line, UNKNOWN);
-        }
-        // `--tls-min-version=VersionTLS12`, wherever arguments are written.
-        if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
-            return reader.scoped_setting(
-                &Setting {
-                    name,
-                    shown: name,
-                    value,
-                    named: false,
-                    tls: false,
-                    ..*setting
-                },
-                signature_excluded || meaning::qualified_signature_group(name),
-            );
         }
         reader.scoped_setting(setting, signature_excluded);
     }

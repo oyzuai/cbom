@@ -72,6 +72,47 @@ fn explicit_versions_and_algorithm_choices_keep_their_context() {
 }
 
 #[test]
+fn suite_flags_keep_their_original_setting_and_line() {
+    let answer = scan(
+        "app.yaml",
+        "tls:\n  suite: --tls-min-version=VersionTLS12\n",
+    );
+    assert_eq!(names(&answer), ["TLS"], "{answer}");
+    let item = &answer["findings"]["cryptography"][0];
+    assert_eq!(item["versions"], serde_json::json!(["1.2"]), "{answer}");
+    let site = &item["occurrences"][0];
+    assert_eq!(site["line"], 2, "{answer}");
+    assert_eq!(site["evidence"], "config", "{answer}");
+    assert_eq!(site["symbol"], "--tls-min-version", "{answer}");
+}
+
+#[test]
+fn explicit_tls_fields_use_the_existing_named_version_spellings() {
+    for value in ["TLS 1.3", "TLS1.3", "VersionTLS13", "TLSv1.3"] {
+        let answer = scan("app.conf", &format!("upload_tls = {value}\n"));
+        assert_eq!(names(&answer), ["TLS"], "{value}: {answer}");
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["versions"],
+            serde_json::json!(["1.3"]),
+            "{answer}"
+        );
+    }
+    // A true switch enables TLS without selecting a version.
+    let enabled = scan("app.conf", "upload_tls = 1\n");
+    assert_eq!(names(&enabled), ["TLS"], "{enabled}");
+    assert!(
+        enabled["findings"]["cryptography"][0]
+            .get("versions")
+            .is_none(),
+        "{enabled}"
+    );
+    for value in ["false", "TLSv1.23", "1.3", "TLS 1.3 optional"] {
+        let answer = scan("app.conf", &format!("upload_tls = {value}\n"));
+        assert!(names(&answer).is_empty(), "{value}: {answer}");
+    }
+}
+
+#[test]
 fn suite_must_be_a_direct_cipher_setting() {
     let text = "tls:\n  suite: AES-128-GCM\n  tests:\n    suite: AES-192-GCM\nother:\n  suite: AES-256-GCM\n";
     let answer = scan("app.yaml", text);
