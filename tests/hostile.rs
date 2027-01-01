@@ -7171,6 +7171,97 @@ fn keys_in_androids_store_are_told_in_source() {
 }
 
 #[test]
+fn android_mldsa65_source_reports_resolved_generator_selections() {
+    let answer = kotlin_source(
+        r#"import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProperties as AndroidKeys
+import android.security.keystore.KeyProperties.KEY_ALGORITHM_ML_DSA_65
+import java.security.KeyPairGenerator
+import java.security.KeyPairGenerator as PairGenerator
+
+fun ec() = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+fun direct() = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_65, "AndroidKeyStore")
+fun aliased() = PairGenerator.getInstance(AndroidKeys.KEY_ALGORITHM_ML_DSA_65)
+fun imported() = KeyPairGenerator.getInstance(KEY_ALGORITHM_ML_DSA_65)
+fun dynamic(name: String) = KeyPairGenerator.getInstance(name)"#,
+    );
+    assert_eq!(used(&answer), ["EC", "ML-DSA-65"], "{answer}");
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings[0]["occurrences"][0]["line"], 7);
+    let occurrences = findings[1]["occurrences"].as_array().unwrap();
+    let mut lines = Vec::new();
+    for place in occurrences {
+        assert_eq!(place["evidence"], "source");
+        assert_eq!(place["location"], "A.kt");
+        lines.push(place["line"].as_u64().unwrap());
+    }
+    lines.sort_unstable();
+    assert_eq!(lines, [8, 9, 10], "{answer}");
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("an algorithm is chosen when it runs"));
+}
+
+#[test]
+fn android_mldsa65_source_withholds_unresolved_selections() {
+    let answer = kotlin_source(
+        r#"import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProperties.*
+import android.security.keystore.KeyProperties.KEY_ALGORITHM_EC as KEY_ALGORITHM_ML_DSA_65
+import java.security.KeyPairGenerator
+import other.KeyProperties as OtherKeys
+import other.KeyPairGenerator as OtherGenerator
+
+fun alias() = KeyPairGenerator.getInstance(KEY_ALGORITHM_ML_DSA_65)
+fun otherOwner() = KeyPairGenerator.getInstance(OtherKeys.KEY_ALGORITHM_ML_DSA_65)
+fun otherGenerator() = OtherGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_65)
+fun shadowedOwner(KeyProperties: LocalKeys) = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_65)
+fun shadowedGenerator(KeyPairGenerator: LocalGenerator) = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_65)
+fun invented() = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_999)
+fun strings() = listOf("ML-DSA-65", "KEY_ALGORITHM_ML_DSA_65")
+class LocalKeys(val KEY_ALGORITHM_ML_DSA_65: String)
+class LocalGenerator { fun getInstance(algorithm: String) = algorithm }"#,
+    );
+    assert!(used(&answer).is_empty(), "{answer}");
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "ML-DSA-65");
+    assert_eq!(findings[0]["occurrences"][0]["evidence"], "library-name");
+    assert_eq!(findings[0]["occurrences"][0]["line"], 14);
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("an algorithm is chosen when it runs"));
+}
+
+#[test]
+fn android_member_imports_allow_repeated_equivalent_bindings() {
+    let text = r#"import static android.security.keystore.KeyProperties.KEY_ALGORITHM_EC;
+import static android.security.keystore.KeyProperties.KEY_ALGORITHM_EC;
+
+import java.security.KeyPairGenerator;
+
+class DuplicateMember {
+    static KeyPairGenerator generator() throws Exception {
+        return KeyPairGenerator.getInstance(KEY_ALGORITHM_EC, "AndroidKeyStore");
+    }
+}"#;
+    let repeated = java_source(text);
+    assert_eq!(used(&repeated), ["EC"], "{repeated}");
+    assert_eq!(state(&repeated), "covered");
+    let place = &repeated["findings"]["cryptography"][0]["occurrences"][0];
+    assert_eq!(place["evidence"], "source");
+    assert_eq!(place["line"], 8);
+
+    let conflicting = text.replacen(
+        "\n\nimport java.security.KeyPairGenerator;",
+        "\nimport static other.KeyProperties.KEY_ALGORITHM_EC;\n\nimport java.security.KeyPairGenerator;",
+        1,
+    );
+    let ambiguous = java_source(&conflicting);
+    assert!(used(&ambiguous).is_empty(), "{ambiguous}");
+    assert_eq!(state(&ambiguous), "partial");
+    assert!(unread(&ambiguous).contains("an algorithm is chosen when it runs"));
+}
+
+#[test]
 fn broken_kotlin_source_is_not_said_to_be_read() {
     for text in [
         "class A { /*",

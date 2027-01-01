@@ -560,6 +560,7 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("KEY_ALGORITHM_HMAC_SHA256", "HmacSHA256"),
     ("KEY_ALGORITHM_HMAC_SHA384", "HmacSHA384"),
     ("KEY_ALGORITHM_HMAC_SHA512", "HmacSHA512"),
+    ("KEY_ALGORITHM_ML_DSA_65", "ML-DSA-65"),
     ("KEY_ALGORITHM_RSA", "RSA"),
     ("KEY_ALGORITHM_XDH", "XDH"),
     ("SIGNATURE_PADDING_RSA_PKCS1", "PKCS1"),
@@ -1687,9 +1688,24 @@ impl<'a> Follower<'a> {
                 _ => false,
             },
             _ => {
-                let classes = self.imported(program, at.0, name);
-                let mut classes = classes.into_iter();
-                classes.any(|(class, _)| program.name(class) == KEY_PROPERTIES)
+                let imports = self.imports(program, at.0);
+                let named = imports.named.get(&name).map_or(&[][..], Vec::as_slice);
+                self.budget
+                    .spend(4 + 8 * (named.len() + imports.whole.len()))?;
+                let mut members = named.iter().filter(|(_, is_member)| *is_member);
+                if let Some((member, _)) = members.next() {
+                    // An explicit import can hide a field of the same name in a wildcard.
+                    program.name(member.class) == KEY_PROPERTIES
+                        && member.own == Some(name)
+                        && members.all(|(other, _)| {
+                            other.class == member.class && other.own == member.own
+                        })
+                } else {
+                    imports
+                        .whole
+                        .iter()
+                        .any(|import| program.name(import.class) == KEY_PROPERTIES)
+                }
             }
         };
         is_there.then(|| program.number(text))
