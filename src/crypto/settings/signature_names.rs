@@ -186,6 +186,15 @@ fn compact_falcon(value: &str) -> Option<&str> {
     (family.eq_ignore_ascii_case("Falcon") && matches!(size, "512" | "1024")).then_some(size)
 }
 
+/// A compact spelling can be a model name. Require a whole signature or key value.
+pub(super) fn lookup_compact(value: &str, shown: &str) -> Option<Algorithm> {
+    let size = compact_falcon(value)?;
+    if !explicit_signature_context(shown) {
+        return None;
+    }
+    named_parameter("Falcon", size)
+}
+
 /// A scalar with an unambiguous algorithm prefix needs interpretation even
 /// when its setting does not describe its purpose.
 pub(super) fn mentions(value: &str, context: impl FnOnce() -> String) -> bool {
@@ -193,17 +202,12 @@ pub(super) fn mentions(value: &str, context: impl FnOnce() -> String) -> bool {
         return !ambiguous(name) || is_parameter(name, rest) || in_signature_context(&context());
     }
     if compact_falcon(value).is_some() {
-        return explicit_signature_context(&context());
+        return lookup_compact(value, &context()).is_some();
     }
     bare_parameter(value) && lookup(value, &context()).is_some()
 }
 
 pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> {
-    // A compact spelling can be a model name. Require a signature or key field.
-    if let Some(size) = compact_falcon(value) {
-        return explicit_signature_context(shown)
-            .then(|| named_parameter("Falcon", size).ok_or(()));
-    }
     let (name, rest) = prefixed(value).or_else(|| {
         // Bouncy Castle also spells these parameters without the family name.
         if !bare_parameter(value) {

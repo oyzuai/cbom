@@ -178,6 +178,23 @@ fn compact_falcon_keeps_signature_lists_and_bare_names() {
 }
 
 #[test]
+fn compact_falcon_only_reads_whole_scalar_values() {
+    for text in [
+        "signatureAlgorithm: \"use Falcon512 as the example name\"\n",
+        "key_type: \"Falcon512 is a placeholder\"\n",
+        "signatureAlgorithm: \"Falcon512 -Dexample.mode=manual\"\n",
+    ] {
+        let answer = scan("signer.yaml", text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+    let list = scan(
+        "signer.yaml",
+        "signatureAlgorithms: [\"vendor Falcon512 documentation\", Ed25519]\n",
+    );
+    assert_eq!(names(&list), ["Ed25519"], "{list}");
+}
+
+#[test]
 fn vault_header_selects_the_reader() {
     for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
         let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");
