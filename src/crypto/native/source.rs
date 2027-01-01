@@ -563,7 +563,8 @@ fn read_as(
         return Some((reasons, None));
     };
     let values = values(&all);
-    let Some((local, changed)) = system_bindings(&all, &values, into, file) else {
+    let mut selectors = clients::Selectors::default();
+    let Some((local, changed)) = system_bindings(&all, &values, into, file, &mut selectors) else {
         return Some((reasons, None));
     };
     let mut reader = Reader {
@@ -583,6 +584,7 @@ fn read_as(
         client_macros: HashMap::new(),
         client_receivers: Vec::new(),
         openssl: false,
+        selectors,
         oqs: false,
         wolf: false,
         version_line: None,
@@ -732,22 +734,35 @@ fn system_bindings<'a>(
     values: &Values<'a>,
     into: &mut Cryptography,
     file: &File,
+    selectors: &mut clients::Selectors<'a>,
 ) -> Option<(HashSet<&'a str>, HashSet<&'a str>)> {
     let mut local = HashSet::new();
     let mut changed = HashSet::new();
     let kind = |at: usize| all.get(at).map(|token| &token.kind);
+    let mut branches = clients::Branches::default();
+    let mut directive = false;
     for (at, token) in all.iter().enumerate() {
+        match token.kind {
+            Directive(name) => {
+                branches.directive(name, &all[at + 1..]);
+                directive = true;
+            }
+            End => directive = false,
+            _ => {}
+        }
         let Word(word) = token.kind else { continue };
         let before = |back| at.checked_sub(back).and_then(kind);
         // A local binding applies to the file. Macro changes instead take
         // effect at their directive, so a later definition cannot hide an
         // earlier call.
-        if clients::openssl_selector(word)
+        if !directive
+            && !branches.inactive()
+            && clients::openssl_selector(word)
             && (is_declared(all, at)
                 || kind(at + 1) == Some(&Sign(b'='))
                 || before(1) == Some(&Sign(b'*')) && kind(at + 1) == Some(&Sign(b')')))
         {
-            local.insert(word);
+            selectors.declared.insert(word);
         }
         if word.ends_with("_desc")
             && is_declared(all, at)
@@ -823,6 +838,7 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    selectors: clients::Selectors<'a>,
     oqs: bool,
     wolf: bool,
     version_line: Option<u32>,
@@ -858,10 +874,13 @@ impl<'a> Reader<'a, '_> {
             match &token.kind {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
+                    self.selectors.branches.directive(word, &self.all[at + 1..]);
                     match *word {
                         "include" => {
                             let tokens = &self.all[at + 1..];
-                            self.openssl |= openssl_header(tokens);
+                            let openssl = openssl_header(tokens);
+                            self.openssl |= openssl;
+                            self.selectors.header |= openssl && sides.is_empty();
                             let header = match tokens.first().map(|t| &t.kind) {
                                 Some(Text(path)) if path.len() <= 96 => Some(path.clone()),
                                 Some(Sign(b'<')) => tokens
@@ -897,7 +916,11 @@ impl<'a> Reader<'a, '_> {
                                 has_else: false,
                             });
                             if is_never {
-                                at = self.other_side(at);
+                                let next = self.other_side(at);
+                                if head == at {
+                                    head = next;
+                                }
+                                at = next;
                                 continue;
                             }
                         }
@@ -931,8 +954,7 @@ impl<'a> Reader<'a, '_> {
                     // What a macro does is done where it is used, which can be
                     // in any file.
                     let forwarded = matches!(*word, "define" | "undef")
-                        && self
-                            .client_macro(&self.all[start..end], is_macro && sides.is_empty())?;
+                        && self.client_macro(&self.all[start..end], is_macro, sides.is_empty())?;
                     if is_macro && !forwarded {
                         // One that has only one side of the braces changes where
                         // everything behind it is.

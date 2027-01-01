@@ -280,7 +280,6 @@ void call() { PICK("sha512"); }
         "#define EVP_get_digestbyname(n) custom(n)",
         "#define EVP_get_digestbyname custom",
         "#define EVP_get_digestbyname",
-        "#undef EVP_get_digestbyname",
         "static void (*EVP_get_digestbyname)(const char *);",
         "static int EVP_get_digestbyname(const char *n) { return 0; }",
     ] {
@@ -351,6 +350,83 @@ void call() { PICK(name); }"#,
     );
     assert!(source_calls(&runtime).is_empty(), "{runtime}");
     assert_ne!(runtime["detectors"][0]["state"], "covered", "{runtime}");
+}
+
+#[test]
+fn openssl_wrappers_only_follow_visible_bindings() {
+    let mut failures = Vec::new();
+    let mut check = |source: &str, want: &[u64]| {
+        let answer = scan("bindings.c", source);
+        let calls: Vec<_> = answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["occurrences"].as_array().into_iter().flatten())
+            .filter(|site| site["evidence"] == "source" && site["symbol"] == "EVP_get_digestbyname")
+            .map(|site| {
+                if site["caller"] != "run" {
+                    failures.push(format!("{source}: wrong caller in {site}"));
+                }
+                site["line"].as_u64().unwrap()
+            })
+            .collect();
+        if calls != want {
+            failures.push(format!("{source}: got {calls:?}, expected {want:?}"));
+        }
+    };
+    let header = "#include <openssl/evp.h>";
+    let wrapper = "#define PICK(n) EVP_get_digestbyname(n)";
+    let replace = "#define EVP_get_digestbyname(n) custom(n)";
+    let call = r#"void run(void) { PICK("sha384"); }"#;
+    let local = "static int EVP_get_digestbyname(const char *n) { return 0; }";
+    // Undefining a macro does not remove the function declaration.
+    check(
+        &format!("{header}\n{wrapper}\n#undef EVP_get_digestbyname\n{call}"),
+        &[4],
+    );
+    check(&format!("{header}\n{wrapper}\n#undef PICK\n{call}"), &[]);
+    for dead in [
+        format!("#if 0\n{local}\n#endif"),
+        format!("#if 0\n{replace}\n#endif"),
+        format!("#if 1\n#else\n{replace}\n#endif"),
+        "#if 1\n#else\n#undef PICK\n#endif".into(),
+        format!("#if 0\n#if 1\n{local}\n#else\n{replace}\n#endif\n#endif"),
+    ] {
+        let text = format!("{header}\n{wrapper}\n{dead}\n{call}");
+        check(&text, &[text.lines().count() as u64]);
+    }
+    check(
+        &format!("{header}\n{wrapper}\n{replace}\n#undef EVP_get_digestbyname\n{call}"),
+        &[5],
+    );
+    check(
+        &format!("{header}\n{wrapper}\n{local}\n{replace}\n#undef EVP_get_digestbyname\n{call}"),
+        &[],
+    );
+    let conditional = "#ifdef BUILD\n#undef EVP_get_digestbyname\n#endif";
+    check(
+        &format!("{header}\n{wrapper}\n{replace}\n{conditional}\n{call}"),
+        &[],
+    );
+    check(
+        &format!("{header}\n{wrapper}\n#ifdef BUILD\n{replace}\n#endif\n{call}"),
+        &[],
+    );
+    check(
+        &format!("{header}\n{wrapper}\n#if 1\n#else\n{call}\n#endif"),
+        &[],
+    );
+    for uncertain in [
+        format!("#if 1\n#else\n{header}\n#endif"),
+        format!("#ifdef BUILD\n{header}\n#endif"),
+        format!("#if 0\n{header}\n#endif"),
+    ] {
+        check(
+            &format!("#include \"project_api.h\"\n{uncertain}\n{wrapper}\n{call}"),
+            &[],
+        );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Direct client constructors, address arguments and explicit TLS settings.
 //! Match a library's header and receiver or namespace together.
-use super::{place, Checks, Evidence, Kind::*, Reader, Value, ADDRESS};
+use super::{place, Checks, Evidence, Kind::*, Reader, Token, Value, ADDRESS};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Headers {
@@ -71,6 +72,62 @@ pub(super) enum Alias<'a> {
     OpenSsl(&'a str),
 }
 
+// Track only provably inactive sides for OpenSSL wrappers. Unknown
+// conditions can hide a selector but cannot establish its header.
+#[derive(Default)]
+pub(super) struct Branches(Vec<Branch>);
+
+struct Branch {
+    inactive: bool,
+    taken: bool,
+}
+
+impl Branches {
+    pub(super) fn inactive(&self) -> bool {
+        self.0.last().is_some_and(|side| side.inactive)
+    }
+
+    pub(super) fn directive(&mut self, word: &str, rest: &[Token]) {
+        let test = match (word, rest) {
+            (
+                "if" | "elif",
+                [Token {
+                    kind: Number(value),
+                    ..
+                }, Token { kind: End, .. }, ..],
+            ) => Some(*value),
+            _ => None,
+        };
+        match word {
+            "if" | "ifdef" | "ifndef" => {
+                let parent = self.inactive();
+                self.0.push(Branch {
+                    inactive: parent || test == Some(0),
+                    taken: parent || test == Some(1),
+                });
+            }
+            "else" | "elif" | "elifdef" | "elifndef" => {
+                if let Some(side) = self.0.last_mut() {
+                    side.inactive = side.taken || test == Some(0);
+                    side.taken |= word == "else" || test == Some(1);
+                }
+            }
+            "endif" => {
+                self.0.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Selectors<'a> {
+    pub(super) header: bool,
+    pub(super) declared: HashSet<&'a str>,
+    replaced: HashSet<&'a str>,
+    pub(super) branches: Branches,
+}
+
 pub(super) fn openssl_selector(name: &str) -> bool {
     matches!(
         name,
@@ -84,6 +141,7 @@ impl<'a> Reader<'a, '_> {
     pub(super) fn client_macro(
         &mut self,
         definition: &'a [super::Token<'a>],
+        define: bool,
         unconditional: bool,
     ) -> Option<bool> {
         let Some((first, body)) = definition.split_first() else {
@@ -92,13 +150,23 @@ impl<'a> Reader<'a, '_> {
         let Word(name) = first.kind else {
             return Some(false);
         };
-        self.client_macros.remove(name);
-        // A later replacement changes every wrapper that uses this name,
-        // even when the preprocessor definition is empty.
-        if openssl_selector(name) {
-            self.local.insert(name);
+        if self.selectors.branches.inactive()
+            && (openssl_selector(name)
+                || matches!(self.client_macros.get(name), Some(Alias::OpenSsl(_))))
+        {
+            return Some(false);
         }
-        if !unconditional || body.len() > 20 || name.len() > 128 {
+        self.client_macros.remove(name);
+        // Only an unconditional undef can prove the replacement is gone.
+        // It cannot remove the function declaration itself.
+        if openssl_selector(name) {
+            if define {
+                self.selectors.replaced.insert(name);
+            } else if unconditional && body.is_empty() {
+                self.selectors.replaced.remove(name);
+            }
+        }
+        if !define || !unconditional || body.len() > 20 || name.len() > 128 {
             return Some(false);
         }
         self.file.budget.spend(body.len() * 8)?;
@@ -170,7 +238,10 @@ impl<'a> Reader<'a, '_> {
 
 impl Reader<'_, '_> {
     pub(super) fn openssl_target(&self, call: &str) -> bool {
-        self.openssl && !self.local.contains(call)
+        self.selectors.header
+            && !self.selectors.branches.inactive()
+            && !self.selectors.declared.contains(call)
+            && !self.selectors.replaced.contains(call)
     }
 
     pub(super) fn client(&mut self, at: usize, word: &str, caller: Option<&str>) -> Option<()> {
