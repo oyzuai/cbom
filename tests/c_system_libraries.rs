@@ -424,6 +424,41 @@ void dynamic(const char *name) {{ LOOKUP(name); }}"#
         let answer = scan("other.cpp", &text);
         assert!(sites(&answer).is_empty(), "{text}: {answer}");
     }
+    // A semicolon inside a control expression does not begin a statement.
+    for body in [
+        r#"for (; PICK("sha384");) { break; }"#,
+        r#"for (start(lookup[0]); PICK("sha384"); step()) {}"#,
+        r#"for (; sizeof(PICK("sha384")); ) {}"#,
+        r#"for (; cond && PICK("sha384"); ) {}"#,
+        r#"use(value; PICK("sha384"); );"#,
+        r#"items[index; PICK("sha384"); ];"#,
+    ] {
+        let text = format!("{header}\n{forward}\nvoid choose(void) {{ {body} }}");
+        let answer = scan("clause.c", &text);
+        assert!(sites(&answer).is_empty(), "{text}: {answer}");
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert!(has(&answer, "SHA-384"), "{answer}");
+        assert!(
+            answer["findings"]["cryptography"]
+                .to_string()
+                .contains("library-name"),
+            "{answer}"
+        );
+    }
+    let text = format!(
+        "{header}\n{forward}\nconst void *choose(void) {{ use(items[lookup()]);\n{call};\nreturn {call}; }}"
+    );
+    let answer = scan("statements.c", &text);
+    let calls = sites(&answer);
+    assert_eq!(calls.len(), 2, "{answer}");
+    for line in [4, 5] {
+        assert!(
+            calls.iter().any(|site| site["caller"] == "choose"
+                && site["line"] == line
+                && site["symbol"] == "EVP_get_digestbyname"),
+            "{answer}"
+        );
+    }
     let global = format!("{header}\n{forward}\nconst void *item = {call};");
     let answer = scan("global.cpp", &global);
     assert!(

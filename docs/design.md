@@ -945,11 +945,15 @@ A direct `<openssl/evp.h>` or `<openssl/ssl.h>` include can establish a
 single one-argument macro forwarding to `EVP_get_digestbyname` or
 `EVP_get_cipherbyname`, or between two `NULL` arguments to `EVP_MD_fetch`
 or `EVP_CIPHER_fetch`. Any other directive except includes or a second
-selector spelling rules out this extra evidence. The call must be a
-complete statement or return a single ordinary string selection in a named
-function. The reader checks up to 512 bytes of each spelling and looks
-back 128 tokens for the caller. Existing library-name evidence and
-unresolved-choice notes remain.
+selector spelling rules out this extra evidence. The call must stand
+alone or be returned directly in a named function, with one ordinary
+string literal. The reader checks up to 512 bytes of each spelling and
+looks back 128 tokens for the function and balanced delimiters. A
+semicolon inside a `for` clause does not start a statement. The function
+must be at file level, outside linkage blocks such as `extern "C" { ... }`.
+The nearest opening brace must start its body, so a call inside or after
+a nested block gets no extra attribution. Existing library-name evidence
+and unresolved-choice notes remain.
 
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key
