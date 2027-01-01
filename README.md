@@ -137,18 +137,34 @@ Check file and package names before sharing a report.
 
 ## What it reads
 
-| Kind | Formats |
-| --- | --- |
-| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java, Kotlin, Scala, Groovy and Clojure, .NET and .NET Framework, WebAssembly, Flutter, Erlang and Elixir |
-| **Scripts and bundles** | JavaScript and TypeScript, also minified, Electron, Bun and Deno; Python; PHP; Ruby; Perl; Lua; shell; PowerShell; SQL |
-| **Packages** | jar, war, NuGet, npm, wheel, gem, crate, Composer, deb, rpm, apk, Arch, AppImage, Snap, Flatpak, dmg, pkg, msi and other Windows installers |
-| **Apps and images** | Android (apk, aab, aar), iOS (ipa), Mac apps, Docker and OCI images, iso, qcow2, vmdk |
-| **Settings** | nginx, Apache, HAProxy, Envoy, OpenSSL, OpenSSH, Tomcat, IIS, Kubernetes and Helm, Terraform, CloudFormation, Bicep, Pulumi, Ansible, Puppet, Chef, Dockerfiles |
-| **Certificates and keys** | PEM, DER, PKCS#12, JKS, OpenSSH |
+Scan a build with `oyzu-cbom scan app.jar`. To see which source findings match
+the build, run `oyzu-cbom scan --source ./checkout app.jar`.
+[Source matching](docs/source.md) can also identify dependencies and report
+when it can't tell whether a call ships.
 
-How much it finds in each differs. [COVERAGE.md](COVERAGE.md) has the numbers, and they
-aren't typed in by hand: the tests plant known cryptography in a real artifact of each kind,
-scan it, and write down what was found and what was missed.
+| Input | Examples of what v0.3.0 reads |
+| --- | --- |
+| **Native programs** | Go, Rust, C, C++, Swift and Objective-C programs and libraries, Zig function names in Linux binaries, Linux kernel modules |
+| **Compiled applications** | JVM classes from Java, Kotlin, Scala, Groovy and Clojure, .NET and .NET Framework assemblies, WebAssembly, Erlang and Elixir BEAM modules. A matching [Portable PDB](docs/output.md#portable-pdb-source-locations) can add a file and line to a .NET call. |
+| **Source code** | Go, Rust, C, C++, Swift, Dart, the JVM languages above, C#, F#, Visual Basic, ASP.NET pages, Erlang and Elixir. The reader also recognizes selected Zig calls, Julia SHA functions and Solidity digest calls. |
+| **Scripts and bundles** | JavaScript and TypeScript including minified bundles, Electron, Bun, Deno, Python, PHP, Ruby, Perl, Lua, shell, PowerShell and SQL |
+| **Packages and installers** | JAR, WAR, NuGet, npm, wheel, gem, crate, Composer, deb, RPM, Alpine APK, Arch, AppImage, Snap, Flatpak, DMG, PKG, MSI and MSIX |
+| **Apps and images** | Android (APK, AAB, AAR), iOS (IPA), Flutter and Mac apps, browser and editor extensions, AWS Lambda ZIPs, Docker and OCI archives, ISO, qcow2, VMDK and UEFI firmware |
+| **[Server and network settings](docs/settings.md)** | nginx, Apache, HAProxy, Envoy, OpenSSL, OpenSSH, Tomcat, IIS, DNSSEC, Wi-Fi, OpenVPN, WireGuard and Kerberos |
+| **Infrastructure** | Named cloud TLS policies, Kubernetes, Helm, Terraform, CloudFormation, Bicep, Pulumi, Ansible, Puppet, Chef and Dockerfiles |
+| **Certificates, keys and signatures** | PEM, DER, PKCS#12, JKS, OpenSSH, PuTTY, OpenPGP public keys and signatures, Authenticode signers and timestamps. The scan lists signature metadata without verifying trust. |
+
+**Check partial scans.** Stripped binaries can lose function names. For .NET
+Native AOT and GraalVM Native Image, the reader can find evidence in the
+runtime but can't follow application calls. In C++ source it recognizes
+direct Qt calls such as `QSslSocket::connectToHostEncrypted` but can miss
+calls through wrappers. [COVERAGE.md](COVERAGE.md) shows what the tests
+found and missed in each sample, with [known limits](COVERAGE.md#known-limits).
+
+In CycloneDX and SPDX 2.x inventories written in JSON or YAML, a
+[recognized artifact checksum](docs/settings.md#files-of-other-programs)
+doesn't count as an application setting. The scanner still reads other
+settings in the same file.
 
 ## In CI
 
