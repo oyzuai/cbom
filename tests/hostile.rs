@@ -15646,6 +15646,51 @@ fn the_code_of_a_library_uses_the_types_of_the_platform() {
     }
 }
 
+#[test]
+fn a_windows_lookup_after_a_load_reads_the_actual_name() {
+    let mut bytes = include_bytes!("made/lookup-amd64.exe").to_vec();
+    // Load the module handle from memory before taking the address of Beep.
+    // The 8d 05 in the distance looks like the start of another lea.
+    bytes[0x411..0x428].copy_from_slice(&[
+        0x48, 0x8b, 0x0d, 0xa0, 0x8d, 0x05, 0x00, // mov rcx, [rip + distance]
+        0x48, 0x8d, 0x15, 0xea, 0x0f, 0x00, 0x00, // lea rdx, Beep
+        0xff, 0x15, 0x33, 0x10, 0x00, 0x00, // call GetProcAddress
+        0x90, 0x90, 0x90,
+    ]);
+    let read = |bytes: &[u8]| scan("a.exe", bytes, Limits::default());
+    let fallback = "only told by names in the file";
+    let answer = read(&bytes);
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{answer}"
+    );
+    assert!(!unread(&answer).contains(fallback), "{answer}");
+
+    bytes[0x41b] = 0xe1; // lea rdx, MD5_Init
+    let answer = read(&bytes);
+    let found = &answer["findings"]["cryptography"][0];
+    assert_eq!(found["name"], "MD5", "{answer}");
+    assert_eq!(found["occurrences"][0]["evidence"], "library-name");
+    assert!(!unread(&answer).contains(fallback), "{answer}");
+
+    // A load into rdx overwrites an earlier name. Even if the call cuts the
+    // instruction short, the name is no longer known.
+    bytes[0x411..0x418].copy_from_slice(&[0x48, 0x8d, 0x15, 0xf1, 0x0f, 0, 0]);
+    for at in [0x418, 0x41c] {
+        bytes[0x418..0x41f].fill(0x90);
+        bytes[at..at + 3].copy_from_slice(&[0x48, 0x8b, 0x15]);
+        let answer = read(&bytes);
+        assert!(unread(&answer).contains(fallback), "{answer}");
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["name"], "MD5",
+            "{answer}"
+        );
+    }
+}
+
 /// `clang --target=x86_64-pc-windows-msvc -O2`, or aarch64, and lld-link without a
 /// library. One asks `GetProcAddress` for `Beep` alone and has `MD5_Init` as a text. The
 /// others also keep the address of `GetProcAddress` in a register and ask it for that.

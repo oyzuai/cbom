@@ -445,6 +445,15 @@ impl<'a> Code<'a> {
                     registers[into] = registers[other];
                     first + 2
                 }
+                // mov register, [rip + distance]. The value loaded is unknown,
+                // but all four bytes of the distance belong to this instruction.
+                0x8b if form & 0xc7 == 0x05 => {
+                    registers[into] = None;
+                    if distance(code, first + 2).is_none() {
+                        break;
+                    }
+                    first + 6
+                }
                 // mov, lea, and arithmetic, which change the register.
                 0x89 | 0x01 | 0x29 | 0x31 | 0x09 | 0x21 if direct => {
                     registers[other] = None;
