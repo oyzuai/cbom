@@ -7427,6 +7427,179 @@ fn java_source_is_read_as_java_reads_it() {
     assert_eq!(program(keys), is("RSA-3072"));
 }
 
+#[test]
+fn java_explicit_static_field_import_shadows_wildcard_import() {
+    let named = "import static android.security.keystore.KeyProperties.KEY_ALGORITHM_EC;";
+    let wildcard = "import static local.Namesake.*;";
+    let root = folder("java-static-field-imports");
+    fs::write(
+        root.join("Namesake.java"),
+        r#"package local;
+            public class Namesake { public static final String KEY_ALGORITHM_EC = "RSA"; }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Other.java"),
+        r#"package local;
+            public class Other { public static final String KEY_ALGORITHM_EC = "DSA"; }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Methods.java"),
+        r#"package local;
+            public class Methods { public static String KEY_ALGORITHM_EC() { return "DSA"; } }"#,
+    )
+    .unwrap();
+    let source_field = "import static local.Other.KEY_ALGORITHM_EC;";
+    let source_method = "import static local.Methods.KEY_ALGORITHM_EC;";
+    let unknown = "import static other.KeyProperties.KEY_ALGORITHM_EC;";
+    let cases = [
+        (format!("{wildcard}\n{named}"), "", Some("EC")),
+        (format!("{named}\n{wildcard}"), "", Some("EC")),
+        (format!("{named}\n{wildcard}\n{named}"), "", Some("EC")),
+        (format!("{wildcard}\n{source_field}"), "", Some("DSA")),
+        (format!("{source_field}\n{wildcard}"), "", Some("DSA")),
+        (format!("{wildcard}\n{source_method}"), "", Some("RSA")),
+        (wildcard.to_owned(), "", Some("RSA")),
+        (format!("{wildcard}\n{unknown}"), "", None),
+        (format!("{wildcard}\n{named}\n{unknown}"), "", None),
+        (
+            format!("{wildcard}\n{named}"),
+            r#"static final String KEY_ALGORITHM_EC = "DSA";"#,
+            Some("DSA"),
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (imports, field, expected) in cases {
+        fs::write(
+            root.join("Selection.java"),
+            format!(
+                r#"{imports}
+                import java.security.KeyPairGenerator;
+                class Selection {{
+                    {field}
+                    static KeyPairGenerator generator() throws Exception {{
+                        return KeyPairGenerator.getInstance(KEY_ALGORITHM_EC, "AndroidKeyStore");
+                    }}
+                }}"#,
+            ),
+        )
+        .unwrap();
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+        let answer = walk::artifact(
+            &root,
+            "java-static-field-imports",
+            detectors,
+            Limits::default(),
+        );
+        answers.push((imports, field, expected, answer));
+    }
+    fs::remove_dir_all(root).unwrap();
+    for (imports, field, expected, answer) in answers {
+        let coverage = if expected.is_some() {
+            "covered"
+        } else {
+            "partial"
+        };
+        let expected: Vec<_> = expected.into_iter().collect();
+        assert_eq!(used(&answer), expected, "{imports}\n{field}: {answer}");
+        assert_eq!(state(&answer), coverage, "{imports}\n{field}: {answer}");
+    }
+}
+
+fn java_static_import_sources(name: &str, files: &[(&str, &str)]) -> Value {
+    let root = folder(name);
+    for (name, text) in files {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let answer = walk::artifact(&root, "java-static-imports", detectors, Limits::default());
+    fs::remove_dir_all(root).unwrap();
+    answer
+}
+
+#[test]
+fn java_static_import_of_an_external_method_or_type_leaves_the_wildcard_field() {
+    for (import, field) in [
+        ("java.security.Signature.getInstance", "getInstance"),
+        ("java.net.http.HttpRequest.Builder", "Builder"),
+    ] {
+        let answer = java_static_import_sources(
+            "java-static-external-member",
+            &[
+                (
+                    "Selection.java",
+                    &format!(
+                        r#"import static {import};
+import static example.Namesake.*;
+import java.security.MessageDigest;
+
+class Selection {{
+    static MessageDigest digest() throws Exception {{
+        return MessageDigest.getInstance({field});
+    }}
+}}"#
+                    ),
+                ),
+                (
+                    "Namesake.java",
+                    &format!(
+                        r#"package example;
+public class Namesake {{ public static final String {field} = "SHA-256"; }}"#
+                    ),
+                ),
+            ],
+        );
+        assert_eq!(used(&answer), ["SHA-256"], "{import}: {answer}");
+        assert_eq!(state(&answer), "covered", "{import}: {answer}");
+    }
+}
+
+#[test]
+fn java_static_import_of_an_inherited_field_needs_its_declaration() {
+    let files = [
+        (
+            "Child.java",
+            "package example; public class Child extends dependency.AlgorithmNames {}",
+        ),
+        (
+            "Namesake.java",
+            r#"package example;
+public class Namesake { public static final String DIGEST = "SHA-256"; }"#,
+        ),
+        (
+            "Selection.java",
+            r#"import static example.Child.DIGEST;
+import static example.Namesake.*;
+import java.security.MessageDigest;
+
+class Selection {
+    static MessageDigest digest() throws Exception {
+        return MessageDigest.getInstance(DIGEST);
+    }
+}"#,
+        ),
+        (
+            "AlgorithmNames.java",
+            r#"package dependency;
+public class AlgorithmNames { public static final String DIGEST = "SHA-512"; }"#,
+        ),
+    ];
+    let visible = java_static_import_sources("java-static-inherited-field", &files);
+    assert_eq!(used(&visible), ["SHA-512"], "{visible}");
+    assert_eq!(state(&visible), "covered", "{visible}");
+
+    let missing = java_static_import_sources("java-static-missing-field", &files[..3]);
+    assert!(used(&missing).is_empty(), "{missing}");
+    assert_eq!(state(&missing), "partial", "{missing}");
+    assert!(
+        unread(&missing).contains("chosen when it runs"),
+        "{missing}"
+    );
+}
+
 /// Nothing that asks for cryptography is taken for a file without any.
 #[test]
 fn imported_library_calls_keep_their_meaning_and_limits() {
