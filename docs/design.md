@@ -971,6 +971,18 @@ Repeated API names, any extra receiver use through the end of the call,
 nested blocks and directives other than includes fall outside this rule.
 The reader does not evaluate a key, a signature or the result of the call.
 
+In a `.c` file, `BCryptOpenAlgorithmProvider` can select ML-DSA or ML-KEM
+through [Windows CNG algorithm identifiers](https://learn.microsoft.com/en-us/windows/win32/seccng/cng-algorithm-identifiers).
+The reader recognizes `BCRYPT_MLDSA_ALGORITHM` and `BCRYPT_MLKEM_ALGORITHM`
+as the second argument, with the address of a local `BCRYPT_ALG_HANDLE`,
+the default provider (`NULL`) and zero flags. It looks back up to 256
+tokens for the named function and handle declaration. It accepts a
+standalone call, a returned call or a simple `if` test of the result.
+The reader skips this attribution if the file contains directives other
+than includes or a conflicting declaration of the function or identifiers.
+It does not check declarations in other files. The finding identifies the
+family only. Parameter sets chosen later remain unresolved.
+
 `native/system.rs` adds tables for the following system libraries:
 
 | Library | What is read | What is reported as unread |

@@ -160,6 +160,101 @@ fn has(answer: &Value, name: &str) -> bool {
         .any(|finding| finding["name"] == name)
 }
 
+const PROVIDER: &str = r#"#include <bcrypt.h>
+int choose(void) {
+    BCRYPT_ALG_HANDLE handle = NULL;
+    return BCryptOpenAlgorithmProvider(&handle, BCRYPT_MLDSA_ALGORITHM, NULL, 0);
+}"#;
+
+#[test]
+fn cng_providers_identify_the_family_at_the_call() {
+    let source = format!(
+        "{PROVIDER}\n\
+         int other(void) {{\n\
+             BCRYPT_ALG_HANDLE h = NULL;\n\
+             if (!ok(BCryptOpenAlgorithmProvider(&h, BCRYPT_MLKEM_ALGORITHM, NULL, 0))) return 1;\n\
+             return 0;\n\
+         }}"
+    );
+    let answer = scan("provider.c", &source);
+    let items = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{answer}");
+    for (name, line, caller) in [("ML-DSA", 4, "choose"), ("ML-KEM", 8, "other")] {
+        let item = items.iter().find(|item| item["name"] == name).unwrap();
+        let sites = item["occurrences"].as_array().unwrap();
+        assert_eq!(sites.len(), 1, "{answer}");
+        assert_eq!(sites[0]["symbol"], "BCryptOpenAlgorithmProvider");
+        assert_eq!(sites[0]["evidence"], "source");
+        assert_eq!(sites[0]["line"], line);
+        assert_eq!(sites[0]["caller"], caller);
+    }
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(answer["detectors"][0]["parts"]
+        .to_string()
+        .contains("chooses an algorithm when it runs"));
+}
+
+#[test]
+fn cng_provider_names_alone_do_not_identify_a_family() {
+    let absent = |path, text: &str| {
+        let answer = scan(path, text);
+        assert!(!has(&answer, "ML-DSA"), "{text}: {answer}");
+        assert!(!has(&answer, "ML-KEM"), "{text}: {answer}");
+    };
+    for prefix in [
+        "#define BCryptOpenAlgorithmProvider mock",
+        "#define BCRYPT_MLDSA_ALGORITHM other",
+        "int BCryptOpenAlgorithmProvider(void);",
+        "static int BCryptOpenAlgorithmProvider(void) { return 0; }",
+        "static int BCRYPT_MLDSA_ALGORITHM;",
+    ] {
+        absent("project.c", &format!("{prefix}\n{PROVIDER}"));
+    }
+    for (from, to) in [
+        ("choose(void)", "(choose)(void)"),
+        ("BCRYPT_ALG_HANDLE", "other_type"),
+        ("return BCrypt", "return api->BCrypt"),
+        ("return BCrypt", "return api.BCrypt"),
+        ("return BCrypt", "return sizeof(BCrypt"),
+        (
+            "return BCrypt",
+            "lookup other, BCryptOpenAlgorithmProvider; return BCrypt",
+        ),
+        (
+            "return BCrypt",
+            "lookup (BCryptOpenAlgorithmProvider) = mock; return BCrypt",
+        ),
+        ("BCRYPT_MLDSA_ALGORITHM", "runtime"),
+        ("BCRYPT_MLDSA_ALGORITHM", "BCRYPT_MLDSA_ALGORITHM_EXTRA"),
+        (
+            "BCRYPT_MLDSA_ALGORITHM",
+            "flag ? BCRYPT_MLDSA_ALGORITHM : runtime",
+        ),
+        (
+            "BCRYPT_MLDSA_ALGORITHM",
+            "BCRYPT_MLDSA_ALGORITHM == runtime",
+        ),
+        (
+            "BCRYPT_MLDSA_ALGORITHM, NULL",
+            "runtime, BCRYPT_MLDSA_ALGORITHM",
+        ),
+        ("NULL, 0)", "NULL, 0, extra)"),
+        ("&handle", "&other"),
+    ] {
+        let mut text = PROVIDER.replace(from, to);
+        if to.contains("sizeof") {
+            text = text.replace("0);", "0));");
+        }
+        absent("provider.c", &text);
+    }
+    absent("provider.c", &format!("#if 0\n{PROVIDER}\n#endif"));
+    absent("provider.cpp", PROVIDER);
+    absent(
+        "provider.c",
+        "const char *name = \"BCRYPT_MLDSA_ALGORITHM\";",
+    );
+}
+
 #[test]
 fn mbedtls_verification_needs_one_typed_public_receiver() {
     let source = r#"#include <mbedtls/lms.h>
