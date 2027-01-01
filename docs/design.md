@@ -947,6 +947,16 @@ argument directly constructs an RSA or EC key through a recognized OpenSSL
 factory. Keys passed through variables, opaque calls and other expressions leave
 the operation unresolved. This covers the HMAC form of DigestSign as well.
 
+For Mbed TLS in a `.c` file, the reader recognizes public LMS verification
+after a direct `<mbedtls/lms.h>` include. It requires one local
+`mbedtls_lms_public_t` and direct calls to initialize it, import the public
+key and verify with five arguments, in that order in one function body.
+The finding points to the verification call. It requires a simple function
+declarator with the caller name directly before the parameter list.
+Repeated API names, any extra receiver use through the end of the call,
+nested blocks and directives other than includes fall outside this rule.
+The reader does not evaluate a key, a signature or the result of the call.
+
 `native/system.rs` adds tables for the following system libraries:
 
 | Library | What is read | What is reported as unread |

@@ -836,6 +836,7 @@ impl<'a> Reader<'a, '_> {
         let mut outside_return = false;
         let mut hidden_body = false;
         let mut ambiguous_body = false;
+        let mut check_lms = self.file.path.ends_with(".c");
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -1084,6 +1085,20 @@ impl<'a> Reader<'a, '_> {
                             && around.is_none()
                             && self.all.get(at + 1).is_some_and(|t| t.kind == Sign(b'('));
                         self.is_unclear |= unclear;
+                    }
+                    if check_lms && *word == "mbedtls_lms_verify" {
+                        // A second spelling disqualifies the entire file. Check once.
+                        check_lms = false;
+                        if self.cpp_depth == 1 && self.lms_verification(at, caller.as_deref())? {
+                            let site = place(
+                                self.file,
+                                Evidence::Source,
+                                token.line,
+                                word,
+                                caller.as_deref(),
+                            );
+                            self.into.found(named("LMS")?, Some("verify"), site);
+                        }
                     }
                     self.word(at, caller.as_deref(), runs)?;
                 }
@@ -2535,6 +2550,147 @@ impl<'a> Reader<'a, '_> {
     /// all that this file gives for it. `!1`, `1 - 1` and `(long)x` aren't.
     fn is_one(&self, open: usize, wanted: usize) -> Option<bool> {
         self.is_single(self.written(open, wanted)?, 0)
+    }
+
+    /// One public receiver and one unambiguous sequence, all in the
+    /// same C function body. Reject every other use of the API names,
+    /// including prototypes, local functions and macro definitions.
+    fn lms_verification(&self, verify: usize, caller: Option<&str>) -> Option<bool> {
+        let Some(caller) = caller else {
+            return Some(false);
+        };
+        self.file.budget.spend(self.all.len() * 6)?;
+        let kind = |i: usize| self.all.get(i).map(|token| &token.kind);
+        let starts = |i: usize| i > 0 && matches!(kind(i - 1), Some(Sign(b';' | b'{')));
+        let mut sites = [None; 4];
+        for (i, token) in self.all.iter().enumerate() {
+            let slot = match token.kind {
+                Directive("include") => {
+                    let Some(&Word(name @ "mbedtls")) = kind(i + 2) else {
+                        continue;
+                    };
+                    let start = name.as_ptr().addr() - self.source.as_ptr().addr();
+                    if kind(i + 1) != Some(&Sign(b'<'))
+                        || kind(i + 8) != Some(&End)
+                        || start == 0
+                        || !self.source[start - 1..].starts_with("<mbedtls/lms.h>")
+                    {
+                        continue;
+                    }
+                    0
+                }
+                Directive(_) => return Some(false),
+                Word("mbedtls_lms_public_t") => 1,
+                Word("mbedtls_lms_public_init") => 2,
+                Word("mbedtls_lms_import_public_key") => 3,
+                Word("mbedtls_lms_verify") if i != verify => return Some(false),
+                _ => continue,
+            };
+            if sites[slot].replace(i).is_some() {
+                return Some(false);
+            }
+        }
+        let [Some(header), Some(declare), Some(init), Some(import)] = sites else {
+            return Some(false);
+        };
+        if !(header < declare && declare < init && init < import && import < verify)
+            || !starts(declare)
+            || kind(declare + 2) != Some(&Sign(b';'))
+            || self.all[declare..verify]
+                .iter()
+                .any(|t| matches!(t.kind, Sign(b'{' | b'}')))
+        {
+            return Some(false);
+        }
+        let Some(&Word(receiver)) = kind(declare + 1) else {
+            return Some(false);
+        };
+        // Require a simple function declarator. With parenthesized names
+        // the general caller heuristic can give the return type instead.
+        let Some(body) = self.all[..declare]
+            .iter()
+            .rposition(|t| t.kind == Sign(b'{'))
+        else {
+            return Some(false);
+        };
+        let head = self.all[..body]
+            .rsplit(|t| matches!(t.kind, Sign(b';' | b'}') | End))
+            .next()
+            .unwrap_or_default();
+        let Some((close, signature)) = head.split_last() else {
+            return Some(false);
+        };
+        let Some(open) = signature.iter().position(|t| t.kind == Sign(b'(')) else {
+            return Some(false);
+        };
+        if open < 2
+            || close.kind != Sign(b')')
+            || signature[open - 1].kind != Word(caller)
+            || !signature[..open - 1]
+                .iter()
+                .all(|t| matches!(t.kind, Word(_) | Sign(b'*')))
+            || !signature[open + 1..]
+                .iter()
+                .all(|t| matches!(t.kind, Word(_) | Sign(b'*' | b',')))
+        {
+            return Some(false);
+        }
+        for (call, count) in [(init, 1), (import, 3), (verify, 5)] {
+            if kind(call + 1) != Some(&Sign(b'('))
+                || kind(call + 2) != Some(&Sign(b'&'))
+                || kind(call + 3) != Some(&Word(receiver))
+            {
+                return Some(false);
+            }
+            let mut end = call + 4;
+            for index in 1..count {
+                if kind(end) != Some(&Sign(b',')) {
+                    return Some(false);
+                }
+                let argument = self.written(call + 1, index)?;
+                if argument.is_empty() {
+                    return Some(false);
+                }
+                end += 1 + argument.len();
+            }
+            if kind(end) != Some(&Sign(b')')) {
+                return Some(false);
+            }
+            // The declaration and three address arguments account for
+            // every use, including within the remaining verify arguments.
+            if call == verify
+                && self.all[..end]
+                    .iter()
+                    .filter(|t| t.kind == Word(receiver))
+                    .count()
+                    != 4
+            {
+                return Some(false);
+            }
+            // Only a complete statement, a returned result or a direct
+            // test of the result can establish use. Exclude sizeof etc.
+            let statement = starts(call)
+                || call == verify && starts(call - 1) && kind(call - 1) == Some(&Word("return"));
+            if statement && kind(end + 1) == Some(&Sign(b';')) {
+                continue;
+            }
+            if call == init
+                || !starts(call - 2)
+                || kind(call - 2) != Some(&Word("if"))
+                || kind(call - 1) != Some(&Sign(b'('))
+            {
+                return Some(false);
+            }
+            if kind(end + 1) != Some(&Sign(b')'))
+                && !(matches!(kind(end + 1), Some(Sign(b'!' | b'=')))
+                    && kind(end + 2) == Some(&Sign(b'='))
+                    && kind(end + 3) == Some(&Number(0))
+                    && kind(end + 4) == Some(&Sign(b')')))
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     /// The LMS header names the same sets through an enum and a
