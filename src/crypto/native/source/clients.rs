@@ -1,6 +1,7 @@
 //! Direct client constructors, address arguments and explicit TLS settings.
 //! Match a library's header and receiver or namespace together.
-use super::{place, Checks, Evidence, Kind::*, Reader, Value, ADDRESS};
+use super::{place, Checks, Evidence, Kind::*, Reader, Token, Value, ADDRESS};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Headers {
@@ -68,6 +69,70 @@ impl Headers {
 pub(super) enum Alias<'a> {
     Header(String),
     Forward(&'a str),
+    OpenSsl(&'a str),
+}
+
+// Track only provably inactive sides for OpenSSL wrappers. Unknown
+// conditions can hide a selector but cannot establish its header.
+#[derive(Default)]
+pub(super) struct Branches(Vec<Branch>);
+
+struct Branch {
+    inactive: bool,
+    taken: bool,
+}
+
+impl Branches {
+    pub(super) fn inactive(&self) -> bool {
+        self.0.last().is_some_and(|side| side.inactive)
+    }
+
+    pub(super) fn directive(&mut self, word: &str, rest: &[Token]) {
+        let test = match (word, rest) {
+            (
+                "if" | "elif",
+                [Token {
+                    kind: Number(value),
+                    ..
+                }, Token { kind: End, .. }, ..],
+            ) => Some(*value),
+            _ => None,
+        };
+        match word {
+            "if" | "ifdef" | "ifndef" => {
+                let parent = self.inactive();
+                self.0.push(Branch {
+                    inactive: parent || test == Some(0),
+                    taken: parent || test == Some(1),
+                });
+            }
+            "else" | "elif" | "elifdef" | "elifndef" => {
+                if let Some(side) = self.0.last_mut() {
+                    side.inactive = side.taken || test == Some(0);
+                    side.taken |= word == "else" || test == Some(1);
+                }
+            }
+            "endif" => {
+                self.0.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Selectors<'a> {
+    pub(super) header: bool,
+    pub(super) declared: HashSet<&'a str>,
+    replaced: HashSet<&'a str>,
+    pub(super) branches: Branches,
+}
+
+pub(super) fn openssl_selector(name: &str) -> bool {
+    matches!(
+        name,
+        "EVP_get_digestbyname" | "EVP_get_cipherbyname" | "EVP_MD_fetch" | "EVP_CIPHER_fetch"
+    )
 }
 
 impl<'a> Reader<'a, '_> {
@@ -76,6 +141,7 @@ impl<'a> Reader<'a, '_> {
     pub(super) fn client_macro(
         &mut self,
         definition: &'a [super::Token<'a>],
+        define: bool,
         unconditional: bool,
     ) -> Option<bool> {
         let Some((first, body)) = definition.split_first() else {
@@ -84,14 +150,39 @@ impl<'a> Reader<'a, '_> {
         let Word(name) = first.kind else {
             return Some(false);
         };
+        if self.selectors.branches.inactive()
+            && (openssl_selector(name)
+                || matches!(self.client_macros.get(name), Some(Alias::OpenSsl(_))))
+        {
+            return Some(false);
+        }
         self.client_macros.remove(name);
-        if !unconditional || body.len() > 20 || name.len() > 128 {
+        // Only an unconditional undef can prove the replacement is gone.
+        // It cannot remove the function declaration itself.
+        if openssl_selector(name) {
+            if define {
+                self.selectors.replaced.insert(name);
+            } else if unconditional && body.is_empty() {
+                self.selectors.replaced.remove(name);
+            }
+        }
+        if !define || !unconditional || body.len() > 20 || name.len() > 128 {
             return Some(false);
         }
         self.file.budget.spend(body.len() * 8)?;
         let parts: Vec<_> = body.iter().map(|t| &t.kind).collect();
         let alias = match parts.as_slice() {
             [Text(path)] if path.len() <= 96 => Alias::Header(path.clone()),
+            [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_get_digestbyname" | "EVP_get_cipherbyname")), Sign(b'('), Word(value), Sign(b')')]
+            | [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_MD_fetch" | "EVP_CIPHER_fetch")), Sign(b'('), Word("NULL"), Sign(b','), Word(value), Sign(b','), Word("NULL"), Sign(b')')]
+                if self.openssl_target(call)
+                    && value == arg
+                    && arg != call
+                    && *arg != "NULL"
+                    && name != *call =>
+            {
+                Alias::OpenSsl(call)
+            }
             [Sign(b'<'), .., Sign(b'>')] => {
                 let Some(path) = super::headers::angle_path(&body[1..body.len() - 1]) else {
                     return Some(false);
@@ -134,7 +225,7 @@ impl<'a> Reader<'a, '_> {
                 .insert("has more client macros than are followed");
             return Some(false);
         }
-        let forwarded = matches!(alias, Alias::Forward(_));
+        let forwarded = matches!(alias, Alias::Forward(_) | Alias::OpenSsl(_));
         // Only a parenthesis touching the name defines a function-like macro.
         let end = name.as_ptr().addr() - self.source.as_ptr().addr() + name.len();
         if forwarded && self.source.as_bytes().get(end) != Some(&b'(') {
@@ -146,6 +237,13 @@ impl<'a> Reader<'a, '_> {
 }
 
 impl Reader<'_, '_> {
+    pub(super) fn openssl_target(&self, call: &str) -> bool {
+        self.selectors.header
+            && !self.selectors.branches.inactive()
+            && !self.selectors.declared.contains(call)
+            && !self.selectors.replaced.contains(call)
+    }
+
     pub(super) fn client(&mut self, at: usize, word: &str, caller: Option<&str>) -> Option<()> {
         let h = &self.clients;
         let kind = |at: usize| self.all.get(at).map(|t| &t.kind);
