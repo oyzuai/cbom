@@ -25,8 +25,8 @@ in a fresh directory with the GitHub CLI already available:
 
 ```sh
 set -e
-name=oyzu-cbom-0.2.0-x86_64-linux
-gh release download v0.2.0 --repo oyzuai/cbom --pattern "$name.tar.gz"
+name=oyzu-cbom-0.3.0-x86_64-linux
+gh release download v0.3.0 --repo oyzuai/cbom --pattern "$name.tar.gz"
 gh attestation verify "$name.tar.gz" --repo oyzuai/cbom \
   --signer-workflow oyzuai/cbom/.github/workflows/release.yml --source-ref refs/heads/main
 tar -xzf "$name.tar.gz"
@@ -38,9 +38,9 @@ Stop on any verification failure. On Windows use the matching zip and
 verify it before extraction. A checksum alone cannot establish the publisher.
 Release 0.2.0 predates compact scan JSON. If help lacks `--json-offset`, use
 the CycloneDX scan commands below and read components and evidence locally.
-Release 0.2.0 also lacks `diff` and `check`. For those commands use an
-authorized build of this checkout or a verified release listing them in
-help. If unavailable, explain the limitation and do not claim a rule result.
+For `diff` and `check`, use the verified v0.3.0 program or another trusted
+build that lists these commands in help. If unavailable, explain the
+limitation and do not claim a rule result.
 
 ## Find and explain a result
 

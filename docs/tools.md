@@ -12,7 +12,7 @@ permissions:
 steps:
   - uses: actions/checkout@v6
   - run: make dist
-  - uses: oyzuai/cbom@v0.2.0
+  - uses: oyzuai/cbom@v0.3.0
     with:
       artifact: dist/server
       source: .
@@ -31,16 +31,16 @@ the action.
 
 ### Check rules in GitHub Actions
 
-The v0.2.0 action predates the `rules` and `as-of` inputs. They require both
-the 0.3.0 action and a compatible CLI. If you use the action from this
-checkout while it still bundles v0.2.0, set `program` to the executable
-built from the same checkout.
+The v0.3.0 action and its CLI support `rules` and `as-of`. If you set
+`program`, choose a CLI that supports the options you request. A rules
+check stops with an error if the action falls back to v0.2.0.
 
 Set `rules: broken-today`, `rules: nist-ir-8547`, or give the action the path
 to [a rules file](rules.md). Keep custom rules outside the pull request
 checkout so the change under test can't rewrite its checks.
 
-Set `as-of` to an ISO date or `today` (UTC) to select the evaluation date.
+When using `rules`, set `as-of` to an ISO date or `today` (UTC) to select
+the evaluation date.
 Without `as-of`, the built-in `nist-ir-8547` uses its fixed baseline and the
 rows for 2036 never fail the build. The action uploads the CBOM and SARIF as
 workflow artifacts, uploads SARIF to code scanning when requested, then
