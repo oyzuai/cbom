@@ -49,6 +49,8 @@ pub(super) struct Shape<'a> {
     pub imports: HashMap<Vec<u8>, String>,
     /// The same for functions, which can have the names of classes.
     pub functions_imported: HashMap<Vec<u8>, String>,
+    /// Names from grouped imports that can hide an OpenSSL built-in, by namespace block.
+    pub openssl_imports: HashMap<Option<u32>, HashSet<Vec<u8>>>,
     /// Where each namespace of PHP begins.
     pub namespaces: Vec<(u32, String)>,
     /// The names of all classes, as they are compared.
@@ -257,6 +259,7 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
         let name = short(&format!("{before}{}", text(program.text(at))));
         // `A\` before a bracket ends with a sign of its own.
         if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") {
+            openssl_imports(program, start, at + 2, shape);
             before = format!("{name}\\");
             at += 3;
             is_function = all_functions || program.text(at) == b"function";
@@ -284,6 +287,46 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
         at += u32::from(is_function && !all_functions);
     }
     Some(())
+}
+
+/// Read the aliases relevant to OpenSSL even when a group mixes import kinds.
+fn openssl_imports(program: &Program, start: u32, open: u32, shape: &mut Shape) {
+    let group_kind = program.text(start);
+    let namespace = shape.namespaces.last().map(|(token, _)| *token);
+    for (from, to) in program.parts(open + 1, program.pair(open)) {
+        let word = program.text(from);
+        let has_kind =
+            word.eq_ignore_ascii_case(b"const") || word.eq_ignore_ascii_case(b"function");
+        let (kind, name) = if has_kind {
+            (word, from + 1)
+        } else {
+            (group_kind, from)
+        };
+        let alias = match to - name {
+            1 => program.text(name).rsplit(|&byte| byte == b'\\').next(),
+            3 if program.text(name + 1).eq_ignore_ascii_case(b"as") => Some(program.text(name + 2)),
+            _ => None,
+        };
+        let Some(alias) = alias else { continue };
+        if kind.eq_ignore_ascii_case(b"const")
+            && alias.starts_with(b"OPENSSL_KEYTYPE_")
+            && alias.len() <= b"OPENSSL_KEYTYPE_X25519".len()
+        {
+            shape
+                .openssl_imports
+                .entry(namespace)
+                .or_default()
+                .insert(alias.to_vec());
+        } else if kind.eq_ignore_ascii_case(b"function")
+            && alias.eq_ignore_ascii_case(b"openssl_pkey_new")
+        {
+            shape
+                .openssl_imports
+                .entry(namespace)
+                .or_default()
+                .insert(alias.to_ascii_lowercase());
+        }
+    }
 }
 
 fn perl<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {

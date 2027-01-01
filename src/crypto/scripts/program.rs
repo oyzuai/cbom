@@ -162,6 +162,7 @@ enum Of {
     Function(u32),
     Object,
     Constant,
+    PhpOpenSslConstant,
 }
 
 type Name<'a> = (Of, &'a [u8]);
@@ -989,14 +990,23 @@ impl<'a> Program<'a> {
                         );
                     }
                 } else if !is_member
-                    && name.eq_ignore_ascii_case(b"define")
+                    && (name.eq_ignore_ascii_case(b"define")
+                        || name.eq_ignore_ascii_case(b"\\define"))
                     && self.is_open(index + 1, b"(")
                 {
                     let parts = self.parts(index + 2, self.pair(index + 1));
                     if let ([_, (start, end), ..], Some(name)) = (&*parts, self.fixed(index + 2)) {
                         // Its value, however it is written.
                         let name = name.trim_ascii().as_bytes();
-                        self.declare(Of::Constant, name, Source::Value(*start, *end));
+                        if !self.text(index).starts_with(b"\\") {
+                            self.declare(Of::Constant, name, Source::Value(*start, *end));
+                        } else if name
+                            .rsplit(|&byte| byte == b'\\')
+                            .next()
+                            .is_some_and(|name| name.starts_with(b"OPENSSL_KEYTYPE_"))
+                        {
+                            self.declare(Of::PhpOpenSslConstant, name, Source::Value(*start, *end));
+                        }
                     }
                 } else if let (true, Some(source)) = (self.is_own(index), source) {
                     self.declare(Of::Object, name, source);
@@ -1844,6 +1854,138 @@ impl<'a> Program<'a> {
             Some(rest) => format!("{base}\\{rest}"),
             None => base,
         }
+    }
+
+    fn php_namespace_block(&self, at: u32) -> Option<&(u32, String)> {
+        let spaces = &self.shape.namespaces;
+        let namespace = spaces[..spaces.partition_point(|(start, _)| *start <= at)].last()?;
+        let (start, name) = namespace;
+        let after = start + 1 + u32::from(!name.is_empty());
+        (!self.is_open(after, b"{") || at <= self.pair(after)).then_some(namespace)
+    }
+
+    fn php_namespace(&self, at: u32) -> &str {
+        self.php_namespace_block(at).map_or("", |(_, name)| name)
+    }
+
+    fn php_openssl_group_import(&self, at: u32, name: &[u8]) -> bool {
+        let namespace = self.php_namespace_block(at).map(|(start, _)| *start);
+        self.shape
+            .openssl_imports
+            .get(&namespace)
+            .is_some_and(|names| names.contains(name))
+    }
+
+    /// PHP function names are case-insensitive, including local replacements.
+    pub fn php_openssl_keygen_shadowed(&self, at: u32) -> bool {
+        let written = self.text(at);
+        if written.eq_ignore_ascii_case(b"openssl_pkey_new")
+            && self.php_openssl_group_import(at, b"openssl_pkey_new")
+        {
+            return true;
+        }
+        let namespace = if written.eq_ignore_ascii_case(b"openssl_pkey_new")
+            && !self
+                .shape
+                .functions_imported
+                .contains_key(b"openssl_pkey_new".as_slice())
+        {
+            self.php_namespace(at)
+        } else {
+            ""
+        };
+        self.shape.functions.iter().any(|function| {
+            self.budget.spend(1).is_none()
+                || (function.name.eq_ignore_ascii_case(b"openssl_pkey_new")
+                    && !function.full.contains("::")
+                    && (self.php_namespace(function.start).is_empty()
+                        || self
+                            .php_namespace(function.start)
+                            .eq_ignore_ascii_case(namespace)))
+        })
+    }
+
+    /// A direct local assignment in the preceding statement. Other statements
+    /// can mutate an array or pass it by reference without reassigning its name.
+    pub fn php_key_option_source(&self, range: (u32, u32), call: u32) -> Option<(u32, u32)> {
+        let (from, to) = range;
+        if from + 1 != to || self.kind(from) != Some(Kind::Variable) {
+            return Some(range);
+        }
+        let name = self.text(from);
+        let sources = self.names.get(&(Of::Function(self.scope(from)), name))?;
+        let [Source::Value(start, end)] = sources.as_slice() else {
+            return None;
+        };
+        let (start, end) = (*start, *end);
+        let target = start.checked_sub(2)?;
+        let next = end + 1;
+        let next_is_call = next == call
+            || (next + 1 == call && self.text(next).eq_ignore_ascii_case(b"return"))
+            || (next + 2 == call
+                && self.kind(next) == Some(Kind::Variable)
+                && self.is_sign(next + 1, b"="));
+        (self.text(target) == name
+            && matches!(self.before(target), b"" | b";" | b"{" | b"}")
+            && self.is_sign(start - 1, b"=")
+            && self.is_sign(end, b";")
+            && next_is_call)
+            .then_some((start, end))
+    }
+
+    /// The built-in constants used directly as PHP OpenSSL key selectors.
+    pub fn php_openssl_key_type(&self, at: u32) -> Option<&'static str> {
+        if self.kind(at) != Some(Kind::Name) {
+            return None;
+        }
+        let written = self.text(at);
+        let name = written.strip_prefix(b"\\").unwrap_or(written);
+        let kind = match name {
+            b"OPENSSL_KEYTYPE_RSA" => "RSA",
+            b"OPENSSL_KEYTYPE_DSA" => "DSA",
+            b"OPENSSL_KEYTYPE_DH" => "DH",
+            b"OPENSSL_KEYTYPE_EC" => "EC",
+            b"OPENSSL_KEYTYPE_X25519" => "X25519",
+            _ => return None,
+        };
+        let namespace = if written == name {
+            if self.shape.imports.contains_key(&name.to_ascii_lowercase())
+                || self.php_openssl_group_import(at, name)
+            {
+                return None;
+            }
+            self.php_namespace(at)
+        } else {
+            ""
+        };
+        let defined = |name: &[u8]| {
+            self.names.contains_key(&(Of::PhpOpenSslConstant, name))
+                || self
+                    .names
+                    .get(&(Of::Constant, name))
+                    .is_some_and(|sources| {
+                        sources.iter().any(|source| {
+                            let Source::Value(from, _) = *source else {
+                                return false;
+                            };
+                            let scope = self.php_namespace(from);
+                            self.budget.spend(1).is_none()
+                                || self.before(from) != b"="
+                                || (self.class(from).is_none()
+                                    && (scope.is_empty() || scope.eq_ignore_ascii_case(namespace)))
+                        })
+                    })
+        };
+        let local = (!namespace.is_empty())
+            .then(|| format!("{namespace}\\{}", String::from_utf8_lossy(name)));
+        if defined(name)
+            || local
+                .as_ref()
+                .is_some_and(|local| defined(local.as_bytes()))
+        {
+            return None;
+        }
+        Some(kind)
     }
 
     /// The arguments that are given without brackets, and where they end.
