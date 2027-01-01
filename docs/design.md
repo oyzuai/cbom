@@ -914,12 +914,33 @@ Cipher-suite lists use a separate limit. Suites read from package lists can appe
 coverage note when other files may affect the choice. Open settings include a source line when
 available.
 
+*Zig source* (`crypto/zig.rs`) follows direct aliases of the standard library.
+It recognizes `create` and `init` on named HMAC types, and reads the parameter
+set or curve from named ML-DSA and ECDSA types at supported calls such as
+`KeyPair.generate`. A type alias alone does not establish a call. The reader
+does not run comptime code.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
+
+With an OpenSSL EVP or SSL header in view, a one-argument macro can forward
+a literal name to `EVP_get_digestbyname` or `EVP_get_cipherbyname`, or to
+`EVP_MD_fetch` or `EVP_CIPHER_fetch` between two `NULL` arguments. The source
+location is the macro call. Only unconditional definitions in the same file
+are followed, within the shared limit of 32 client macros. A computed name
+leaves the selection open.
+
+The same name tables identify Mbed TLS LMS operations and Botan Ed25519
+and XMSS key classes in source and native imports. The source reader skips
+visible local definitions of the LMS functions and their calls. For Botan
+ML-DSA and ML-KEM private keys it reads the set from a matching constructor
+with a named generator and an explicit mode as the second argument. An
+enum value in a comparison or an imported Kyber or Dilithium class alone
+cannot establish which mode was selected.
 
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key

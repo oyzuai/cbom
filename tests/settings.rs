@@ -43,6 +43,41 @@ fn names(answer: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn explicit_versions_and_algorithm_choices_keep_their_context() {
+    let answer = scan("app.conf", "upload_tls = TLSv1.2\n");
+    assert_eq!(names(&answer), ["TLS"], "{answer}");
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["versions"],
+        serde_json::json!(["1.2"]),
+        "{answer}"
+    );
+    let answer = scan("app.yaml", "crypto:\n  suite: AES-128-GCM\n");
+    assert_eq!(names(&answer), ["AES-GCM-128"], "{answer}");
+    let answer = scan("app.conf", "signing_algorithm = falcon1024\n");
+    assert_eq!(names(&answer), ["Falcon-1024"], "{answer}");
+    let other = scan("app.conf", "upload_tls = false\nmodel = falcon512\n");
+    assert!(names(&other).is_empty(), "{other}");
+    let chart = scan("tests.yaml", "suite: AES-128-GCM\n");
+    assert!(names(&chart).is_empty(), "{chart}");
+}
+
+#[test]
+fn suite_must_be_a_direct_cipher_setting() {
+    let text = "tls:\n  suite: AES-128-GCM\n  tests:\n    suite: AES-192-GCM\nother:\n  suite: AES-256-GCM\n";
+    let answer = scan("app.yaml", text);
+    assert_eq!(names(&answer), ["AES-GCM-128"], "{answer}");
+    for text in [
+        "crypto:\n  suite: SHA-256\n",
+        "tls:\n  suite: test suite AES-192-GCM\n",
+        "crypto:\n  tests:\n    suite: AES-256-GCM\n",
+        "tests:\n  tls:\n    suite: AES-128-GCM\n",
+    ] {
+        let answer = scan("app.yaml", text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+}
+
+#[test]
 fn openssl_groups_name_the_tls_groups() {
     let answer = scan("openssl.cnf", "[server]\nGroups = X25519:P-256\n");
     let tls = answer["findings"]["cryptography"]

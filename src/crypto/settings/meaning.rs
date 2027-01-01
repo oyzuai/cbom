@@ -1839,6 +1839,9 @@ impl One<'_, '_> {
             "maxprotocol",
         ];
         exact.contains(&self.low)
+            || self.low.ends_with("tls")
+                && self.value.len() <= MAX_VALUE
+                && ssl_protocol_version(self.value, false).is_some()
             || self.tls
                 && (limits || !self.low.ends_with("tls"))
                 && ends.iter().any(|end| self.low.ends_with(end))

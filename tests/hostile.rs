@@ -12586,6 +12586,36 @@ fn code_of_its_own_is_never_said_to_be_read_completely() {
 }
 
 #[test]
+fn native_signature_imports_are_distinct_from_unreferenced_text() {
+    let calls = ["mbedtls_lms_verify", "_ZN5Botan17Ed25519_PublicKeyD1Ev"];
+    let bytes = with_names(&calls, &[], b"text\0");
+    let answer = scan("app", &bytes, Limits::default());
+    for (name, symbol) in ["LMS", "Ed25519"].into_iter().zip(calls) {
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|item| {
+                let site = &item["occurrences"][0];
+                item["name"] == name && site["symbol"] == symbol && site["evidence"] == "own-call"
+            }),
+            "{answer}"
+        );
+    }
+    let bytes = with_names(
+        &[
+            "mbedtls_lms_verify_local",
+            "_ZN5Other17Ed25519_PublicKeyD1Ev",
+        ],
+        &[],
+        b"mbedtls_lms_verify\0_ZN5Botan17Ed25519_PublicKeyD1Ev\0",
+    );
+    let answer = scan("app", &bytes, Limits::default());
+    assert!(
+        !finds(&answer, "LMS") && !finds(&answer, "Ed25519"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn functions_that_are_handed_an_algorithm_say_that_it_is_not_told() {
     for name in ["BCryptCreateHash", "CRYPTO_gcm128_encrypt"] {
         let bytes = with_names(&[name], &[], b"text\0");
@@ -17184,6 +17214,58 @@ fn f() void {
         },
     );
     assert_ne!(state(&a), "covered", "{a}");
+}
+
+#[test]
+fn zig_hmac_requires_a_known_type_and_operation() {
+    let source = br#"
+const hmac = @import("std").crypto.auth.hmac;
+const Mac = hmac.sha2.HmacSha256;
+fn tag() void {
+    Mac.create(&out, msg, key);
+    _ = hmac.sha2.HmacSha512.init(key);
+}
+"#;
+    let answer = scan("tag.zig", source, Limits::default());
+    for name in ["HMAC-SHA-256", "HMAC-SHA-512"] {
+        assert!(finds(&answer, name), "{answer}");
+    }
+    assert_eq!(state(&answer), "covered", "{answer}");
+
+    let other = br#"
+const hmac = @import("std").crypto.auth.hmac;
+const Unused = hmac.HmacSha1;
+fn tag() void {
+    const Mac = @import("local").HmacSha256;
+    Mac.create(&out, msg, key);
+    hmac.sha2.HmacSha384.unknown();
+    hmac.sha2.HmacSha224.KeyPair.init(key);
+}
+"#;
+    let answer = scan("other.zig", other, Limits::default());
+    assert!(!finds(&answer, "HMAC"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn zig_signature_aliases_keep_the_selected_parameters() {
+    let source = br#"
+const sign = @import("std").crypto.sign;
+const Archive = sign.mldsa.MLDSA87.KeyPair;
+fn generate() void {
+    _ = Archive.generate(io);
+    _ = sign.ecdsa.EcdsaP384Sha384.KeyPair.generate(io);
+}
+"#;
+    let answer = scan("sign.zig", source, Limits::default());
+    assert!(finds(&answer, "ML-DSA-87"), "{answer}");
+    assert!(finds(&answer, "ECDSA-P-384"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let unknown = br#"const sig = @import("std").crypto.sign;
+        fn f() void { _ = sig.mldsa.MLDSA44.PublicKey.generate(io); }"#;
+    let answer = scan("other.zig", unknown, Limits::default());
+    assert!(!finds(&answer, "ML-DSA"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
 }
 
 #[test]

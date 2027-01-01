@@ -68,6 +68,7 @@ impl Headers {
 pub(super) enum Alias<'a> {
     Header(String),
     Forward(&'a str),
+    OpenSsl(&'a str),
 }
 
 impl<'a> Reader<'a, '_> {
@@ -92,6 +93,18 @@ impl<'a> Reader<'a, '_> {
         let parts: Vec<_> = body.iter().map(|t| &t.kind).collect();
         let alias = match parts.as_slice() {
             [Text(path)] if path.len() <= 96 => Alias::Header(path.clone()),
+            [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_get_digestbyname" | "EVP_get_cipherbyname")), Sign(b'('), Word(value), Sign(b')')]
+            | [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_MD_fetch" | "EVP_CIPHER_fetch")), Sign(b'('), Word("NULL"), Sign(b','), Word(value), Sign(b','), Word("NULL"), Sign(b')')]
+                if self.openssl
+                    && value == arg
+                    && arg != call
+                    && *arg != "NULL"
+                    && name != *call
+                    && !self.local.contains(call)
+                    && !self.values.contains_key(call) =>
+            {
+                Alias::OpenSsl(call)
+            }
             [Sign(b'<'), .., Sign(b'>')] => {
                 let Some(path) = super::headers::angle_path(&body[1..body.len() - 1]) else {
                     return Some(false);
@@ -134,7 +147,7 @@ impl<'a> Reader<'a, '_> {
                 .insert("has more client macros than are followed");
             return Some(false);
         }
-        let forwarded = matches!(alias, Alias::Forward(_));
+        let forwarded = matches!(alias, Alias::Forward(_) | Alias::OpenSsl(_));
         // Only a parenthesis touching the name defines a function-like macro.
         let end = name.as_ptr().addr() - self.source.as_ptr().addr() + name.len();
         if forwarded && self.source.as_bytes().get(end) != Some(&b'(') {

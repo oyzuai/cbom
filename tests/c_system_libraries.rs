@@ -210,6 +210,155 @@ fn cpp_library_types_and_selectors() {
 }
 
 #[test]
+fn native_wrappers_name_the_library_operations_they_use() {
+    for (source, algorithm) in [
+        (
+            "int check() { return mbedtls_lms_verify(k, m, n, s, len); }",
+            "LMS",
+        ),
+        ("void make() { Botan::XMSS_PublicKey key(bytes); }", "XMSS"),
+        (
+            "void make() { Botan::Ed25519_PrivateKey key(rng); }",
+            "Ed25519",
+        ),
+        (
+            "void make() { Botan::ML_DSA_PrivateKey key(rng, Botan::ML_DSA_Mode::ML_DSA_8x7); }",
+            "ML-DSA-87",
+        ),
+        (
+            "void make() { Botan::ML_KEM_PrivateKey key(rng, Botan::ML_KEM_Mode::ML_KEM_512); }",
+            "ML-KEM-512",
+        ),
+        (
+            r#"auto open() { return Botan::AEAD_Mode::create("ChaCha20Poly1305", dir); }"#,
+            "ChaCha20-Poly1305",
+        ),
+    ] {
+        let answer = scan("wrapper.cpp", source);
+        assert!(has(&answer, algorithm), "{source}: {answer}");
+    }
+    let other = scan(
+        "other.cpp",
+        "void make() { Other::Ed25519_PrivateKey key(rng); }",
+    );
+    assert!(!has(&other, "Ed25519"), "{other}");
+}
+
+#[test]
+fn lms_calls_need_a_library_function() {
+    for source in [
+        "static int mbedtls_lms_verify(int n) { return n; }\nint f(void) { return mbedtls_lms_verify(0); }",
+        "int f() { return mbedtls_lms_sign(0); }\nint mbedtls_lms_sign(int n) { return n; }",
+        "static int mbedtls_lms_generate_private_key(int n);",
+        "int f() { return obj.mbedtls_lms_verify(0); }",
+        "#define mbedtls_lms_verify(n) custom(n)\nint f() { return mbedtls_lms_verify(0); }",
+    ] {
+        let answer = scan("local.c", source);
+        assert!(!has(&answer, "LMS"), "{source}: {answer}");
+    }
+}
+
+#[test]
+fn botan_is_not_a_nested_namespace() {
+    for source in [
+        "namespace unrelated { namespace Botan { struct Ed25519_PublicKey {}; } }\nvoid f() { unrelated::Botan::Ed25519_PublicKey inert{}; }",
+        "void f() { ::unrelated::Botan::XMSS_PublicKey key(bytes); }",
+        "auto f() { return unrelated::Botan::AEAD_Mode::create(\"ChaCha20Poly1305\", dir); }",
+    ] {
+        let answer = scan("local.cpp", source);
+        assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]), "{source}: {answer}");
+    }
+    let answer = scan(
+        "real.cpp",
+        "void f() { ::Botan::Ed25519_PublicKey key(bytes); }",
+    );
+    assert!(has(&answer, "Ed25519"), "{answer}");
+}
+
+#[test]
+fn botan_modes_require_a_matching_key_constructor() {
+    for source in [
+        "auto f(Botan::ML_KEM_Mode m) { return m != Botan::ML_KEM_Mode::ML_KEM_512; }",
+        "void f() { auto label = Botan::ML_DSA_Mode::ML_DSA_4x4; }",
+        "void f() { local(rng, Botan::KyberMode::ML_KEM_512); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_KEM_Mode::ML_KEM_512); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_DSA_Mode::ML_DSA_4x4 == m); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_DSA_Mode::ML_DSA_4x4",
+    ] {
+        let answer = scan("mode.cpp", source);
+        assert!(
+            !has(&answer, "ML-KEM-512") && !has(&answer, "ML-DSA-44"),
+            "{source}: {answer}"
+        );
+        assert_ne!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+}
+
+#[test]
+fn openssl_macro_wrappers_use_only_the_forwarded_argument() {
+    let source_calls = |answer: &Value| {
+        answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["occurrences"].as_array().into_iter().flatten())
+            .filter(|place| place["evidence"] == "source")
+            .map(|place| place["line"].as_u64().unwrap())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let source = r#"#include <openssl/evp.h>
+#define DIGEST(n) EVP_get_digestbyname(n)
+#define CIPHER(n) EVP_CIPHER_fetch(NULL, n, NULL)
+void call(void) {
+    DIGEST("sha384");
+    CIPHER("aes-192-cbc");
+    DIGEST(dynamic_name);
+    DIGEST("md5", flags);
+    local.DIGEST("sha256");
+    CIPHER("md5");
+    DIGEST("aes-128-ctr");
+}
+#undef DIGEST
+#undef CIPHER
+#define CIPHER(n) other(n)
+void unrelated(void) { DIGEST("sha1"); CIPHER("aes-128-gcm"); }
+#if 0
+#define PICK(n) EVP_get_digestbyname(n)
+#endif
+void inactive(void) { PICK("sha224"); }
+"#;
+    let answer = scan("wrapper.c", source);
+    assert_eq!(source_calls(&answer), [5, 6].into(), "{answer}");
+    assert!(
+        has(&answer, "SHA-384") && has(&answer, "AES-CBC-192"),
+        "{answer}"
+    );
+    assert!(
+        !has(&answer, "SHA-1") && !has(&answer, "AES-GCM-128"),
+        "{answer}"
+    );
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+
+    let other = scan(
+        "local.c",
+        r#"#define PICK(n) EVP_get_digestbyname(n)
+void call(void) { PICK("sha512"); }
+"#,
+    );
+    assert!(source_calls(&other).is_empty(), "{other}");
+
+    let shadow = scan(
+        "shadow.cpp",
+        r#"#include <openssl/evp.h>
+#define EVP_get_digestbyname(n) custom(n)
+#define PICK(n) EVP_get_digestbyname(n)
+void call() { PICK("sha512"); }
+"#,
+    );
+    assert!(source_calls(&shadow).is_empty(), "{shadow}");
+}
+
+#[test]
 fn triple_des_retains_its_mode() {
     for source in [
         "void f() { CryptoPP::CBC_Mode<CryptoPP::DES_EDE3>::Encryption cipher; }",

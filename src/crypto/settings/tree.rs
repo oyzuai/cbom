@@ -50,6 +50,7 @@ struct Level {
     tls: bool,
     named: bool,
     signature_excluded: bool,
+    test_metadata: bool,
     /// What is in it only says what something is called.
     is_label: bool,
     group_inventory: bool,
@@ -100,6 +101,7 @@ impl Tree {
                 tls: false,
                 named: false,
                 signature_excluded: false,
+                test_metadata: false,
                 is_label: false,
                 group_inventory: false,
                 thing: 0,
@@ -203,6 +205,12 @@ impl Tree {
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             signature_excluded: above.signature_excluded
                 || name.is_some_and(meaning::signature_group_path),
+            test_metadata: above.test_metadata
+                || name.is_some_and(|name| {
+                    ["test", "tests", "testing", "fixtures"]
+                        .iter()
+                        .any(|group| name.eq_ignore_ascii_case(group))
+                }),
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             group_inventory: false,
             name: name.map_or_else(|| above.name.clone(), Into::into),
@@ -741,6 +749,26 @@ impl Tree {
         }
         let signature_excluded =
             level.signature_excluded || meaning::qualified_signature_group(setting.name);
+        // A chart's test suite is a title. Only a direct cipher choice
+        // under a crypto or TLS section gives this field another meaning.
+        if name.eq_ignore_ascii_case("suite")
+            && !level.test_metadata
+            && !signature_excluded
+            && ["crypto", "cryptography", "tls"]
+                .iter()
+                .any(|key| level.name.eq_ignore_ascii_case(key))
+        {
+            if !reader.value_fits(value) {
+                return reader.missed(setting.shown, line, meaning::TOO_MUCH);
+            }
+            if let Some(algorithms) = names::algorithms(meaning::setting_value(value)) {
+                if matches!(algorithms.as_slice(), [one] if matches!(one.primitive, Some("block-cipher" | "stream-cipher" | "ae")))
+                {
+                    return reader.set(&algorithms, setting.shown, line);
+                }
+            }
+            return reader.missed(setting.shown, line, UNKNOWN);
+        }
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
             return reader.scoped_setting(
