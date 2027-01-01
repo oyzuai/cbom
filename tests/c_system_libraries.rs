@@ -195,7 +195,26 @@ int inspect(void) {
         assert_eq!(sites[0]["caller"], "inspect", "{answer}");
         assert_eq!(sites[0]["symbol"], "mbedtls_lms_verify", "{answer}");
     }
+    for ordinary in ["static int inspect", "static inline unsigned int inspect"] {
+        let text = source.replace("int inspect", ordinary);
+        let answer = scan("qualified.c", &text);
+        let caller = &answer["findings"]["cryptography"][0]["occurrences"][0]["caller"];
+        assert_eq!(caller, "inspect", "{answer}");
+    }
     for (old, new) in [
+        ("int inspect(void)", "int (inspect)(void)"),
+        ("int inspect(void)", "static unsigned int (inspect)(void)"),
+        ("int inspect(void)", "result_t (inspect)(void)"),
+        ("int inspect(void)", "int (inspect(void))"),
+        ("int inspect(void)", "int (*inspect(void))(void)"),
+        ("&state, input,", "&state, reset_and_get_input(&state),"),
+        ("signature, size)", "signature, sizeof(state))"),
+        ("data, sizeof(data)", "data, sizeof(state)"),
+        (
+            "data, sizeof(data)",
+            "reset_and_get_input(&state), sizeof(data)",
+        ),
+        ("public_init(&state)", "public_init(&state, &state)"),
         ("#include <mbedtls/lms.h>", ""),
         ("<mbedtls/lms.h>", "<project/lms.h>"),
         ("<mbedtls/lms.h>", "<mbedtls /lms.h>"),
