@@ -809,6 +809,16 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
+For native imports the reader recognizes Mbed TLS LMS verification, signing
+and private-key generation by their exact entry points. It also recognizes
+the public and private Ed25519 and XMSS key classes from complete Itanium
+destructor names in the top-level Botan namespace. The Botan imports identify
+the key type only. A conflicting named provider rules out this evidence.
+If an ELF version requirement cannot be tied to its provider, the reader
+reports incomplete coverage and withholds this finding. An unversioned
+global import can still identify the algorithm. A symbol alone cannot
+establish the library version or confirm runtime use.
+
 Native programs use the same [cipher and hash marks](#cipher-and-hash-marks)
 as JavaScript. Repeated scalar 32-bit rotations in ARM64 can give the quarter
 round. Other instruction forms, including vector rounds, can leave it open.

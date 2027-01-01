@@ -15,6 +15,8 @@ const MAX_TEXT: usize = 4_096;
 #[derive(Default)]
 pub(super) struct Loaded {
     pub calls: Vec<String>,
+    /// These imports need a named provider before they can identify a signature.
+    pub versioned_signatures: std::collections::BTreeSet<String>,
     pub offers: Vec<String>,
     pub needs: Vec<String>,
     /// How it calls itself.
@@ -122,17 +124,17 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
     let one = |tag: elf::DynamicTag| all(tag).next();
     let strings = at(one(elf::DT_STRTAB)?)?;
     let mut room = super::MAX_NAMES;
-    let mut text = |start: u64| {
+    let text = |start: u64, room: &mut usize| {
         let rest = strings.get(usize::try_from(start).ok()?..)?;
         let rest = &rest[..rest.len().min(MAX_TEXT)];
         let end = rest.iter().position(|byte| *byte == 0)?;
         budget.spend(end + 32)?;
         let name = String::from_utf8_lossy(&rest[..end]);
-        super::keep(&mut room, &name).ok()?;
+        super::keep(room, &name).ok()?;
         Some(name.into_owned())
     };
     for name in all(elf::DT_NEEDED) {
-        let name = text(name)?;
+        let name = text(name, &mut room)?;
         // Nothing has no name.
         found.is_unclear |= name.is_empty();
         found
@@ -140,7 +142,7 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
             .extend(Some(name).filter(|name| !name.is_empty()));
     }
     if let Some(name) = one(elf::DT_SONAME) {
-        found.own = Some(text(name)?);
+        found.own = Some(text(name, &mut room)?);
     }
     if one(elf::DT_SYMTAB).is_none() {
         return Some(());
@@ -177,13 +179,30 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
     };
     budget.spend(count.checked_mul(size)?)?;
     let (symbols, _) = pod::slice_from_bytes::<Elf::Sym>(symbols, count).ok()?;
-    for symbol in symbols.iter().skip(1) {
-        let name = text(symbol.st_name(endian).into())?;
+    let versions = one(elf::DT_VERSYM);
+    let versioned =
+        versions.is_some() || one(elf::DT_VERNEED).is_some() || one(elf::DT_VERNEEDNUM).is_some();
+    let versions = versions.and_then(at);
+    for (index, symbol) in symbols.iter().enumerate().skip(1) {
+        let name = text(symbol.st_name(endian).into(), &mut room)?;
         if name.is_empty() {
             continue;
         }
         match symbol.is_undefined(endian) {
-            true => found.calls.push(name),
+            true => {
+                // Section headers may be missing even though the loader has
+                // version requirements. Only a global index is unversioned.
+                let key = super::plain(&name, false);
+                if versioned && super::signature_import(key).is_some() {
+                    budget.spend(2)?;
+                    let slot = versions
+                        .and_then(|table| table.read_at::<elf::Versym<_>>((index * 2) as u64).ok());
+                    if !slot.is_some_and(|v| v.0.get(endian).is_global()) {
+                        super::insert(&mut found.versioned_signatures, &mut room, key).ok()?;
+                    }
+                }
+                found.calls.push(name);
+            }
             false => found.offers.push(name),
         }
     }
