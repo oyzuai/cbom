@@ -74,8 +74,10 @@ rejects `Falcon` in `ledger-svc` and `vaultkeeper`. Both documents passed
 OQS Scanner with its helpers came closest on source. Its 313 and our 318
 overlap on 285 planted uses. We found 33 that OQS missed, OQS found 28 that
 we missed and both missed 47. OQS found more unused dependencies (11 of 20)
-than we did (3). On products qnsqy-cbom came closest, at 51 of 76. It used
-less time and memory than we did and had a higher share of source claims credited.
+than we did (3). On products qnsqy-cbom came closest, at 51 of 76. It had a
+higher share of source claims credited and used less time and lower peak RSS
+on the full 27-input pass. On the five repeated inputs, oyzu-cbom had the
+shorter median time (0.633 s versus 1.080 s).
 
 We ran the same 20 peers, including OQS both with and without helpers. The
 [tool list](comparison.md#the-tools) gives versions and intended uses. Rows are
