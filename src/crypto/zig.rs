@@ -57,6 +57,37 @@ fn choice(path: &str) -> Option<Algorithm> {
         return Some(tls());
     }
     let (ty, method) = family.rsplit_once('.')?;
+    if ty.starts_with("auth.hmac.") && matches!(method, "create" | "init") {
+        return named(match ty {
+            "auth.hmac.HmacMd5" => "HMAC-MD5",
+            "auth.hmac.HmacSha1" => "HMAC-SHA-1",
+            "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
+            "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
+            "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
+            "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
+            _ => return None,
+        });
+    }
+    if ty.starts_with("sign.mldsa.") || ty.starts_with("sign.ecdsa.") {
+        if !matches!(method, "generate" | "generateDeterministic") {
+            return None;
+        }
+        return match ty.strip_suffix(".KeyPair")? {
+            "sign.mldsa.MLDSA44" => named("ML-DSA-44"),
+            "sign.mldsa.MLDSA65" => named("ML-DSA-65"),
+            "sign.mldsa.MLDSA87" => named("ML-DSA-87"),
+            "sign.ecdsa.EcdsaP256Sha256" | "sign.ecdsa.EcdsaP256Sha3_256" => {
+                Some(named("ECDSA")?.with(Some("P-256")))
+            }
+            "sign.ecdsa.EcdsaP384Sha384" | "sign.ecdsa.EcdsaP384Sha3_384" => {
+                Some(named("ECDSA")?.with(Some("P-384")))
+            }
+            "sign.ecdsa.EcdsaSecp256k1Sha256" | "sign.ecdsa.EcdsaSecp256k1Sha256oSha256" => {
+                named("ECDSA-secp256k1")
+            }
+            _ => None,
+        };
+    }
     let supported = match family.split('.').next()? {
         "hash" => matches!(method, "hash" | "init" | "initKdf" | "initContext"),
         "aead" => matches!(method, "encrypt" | "decrypt"),
@@ -348,6 +379,38 @@ fn resolve<'a>(
     Ok(())
 }
 
+// A comptime parameter can hide a type alias in later parameter types,
+// in the return type and throughout the body. Collect only names that
+// would otherwise resolve to a standard-library alias.
+fn hidden_parameters<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    start: usize,
+    scopes: &Aliases<'a>,
+) -> Result<HashMap<&'a str, String>, &'static str> {
+    let mut hidden = HashMap::new();
+    let mut depth = 0;
+    for j in start..all.len() {
+        file.budget.spend(1).ok_or(LIMIT)?;
+        match word(all, j) {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" if depth == 0 => break,
+            ")" | "]" | "}" => depth -= 1,
+            name if depth == 0 && word(all, j + 1) == ":" => {
+                file.budget.spend(name.len() + 64).ok_or(LIMIT)?;
+                let alias = scopes.iter().rev().find_map(|scope| scope.get(name));
+                if alias.is_some_and(|a| {
+                    a == "std" || a.starts_with("std.crypto.") || a == "std.crypto"
+                }) {
+                    hidden.insert(name, String::new());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(hidden)
+}
+
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     file.budget.spend(file.bytes.len()).ok_or(LIMIT)?;
     let source = std::str::from_utf8(file.bytes).map_err(|_| DAMAGED)?;
@@ -359,12 +422,25 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let mut open = false;
     let mut declarations = declarations(file, &all)?;
     let mut containers = vec![true];
+    let mut parameters = Vec::new();
     resolve(file, &all, declarations.remove(&0), &mut scopes, &mut open)?;
     for (i, t) in all.iter().enumerate() {
         file.budget
             .spend(t.text.len() + scopes.len() + 32)
             .ok_or(LIMIT)?;
         match t.text {
+            "fn" if at(i + 2) == "(" => {
+                let hidden = hidden_parameters(file, &all, i + 3, &scopes)?;
+                if !hidden.is_empty() {
+                    if scopes.len() >= 64 {
+                        return Err(LIMIT);
+                    }
+                    open = true;
+                    scopes.push(hidden);
+                    containers.push(false);
+                    parameters.push(scopes.len());
+                }
+            }
             "{" => {
                 if scopes.len() >= 64 {
                     return Err(LIMIT);
@@ -402,6 +478,31 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
             }
             _ => {}
+        }
+        // Error sets and initializers in a signature have braces of their
+        // own. Keep the mask until the enclosing declaration ends.
+        if parameters.last() == Some(&scopes.len())
+            && (t.text == ";"
+                || t.text == "}"
+                    && matches!(
+                        at(i + 1),
+                        "" | "}"
+                            | "fn"
+                            | "pub"
+                            | "export"
+                            | "extern"
+                            | "inline"
+                            | "noinline"
+                            | "const"
+                            | "var"
+                            | "threadlocal"
+                            | "test"
+                            | "comptime"
+                    ))
+        {
+            parameters.pop();
+            scopes.pop();
+            containers.pop();
         }
         if i > 0 && at(i - 1) == "." {
             continue;

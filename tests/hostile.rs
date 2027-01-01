@@ -17187,6 +17187,156 @@ fn f() void {
 }
 
 #[test]
+fn zig_named_macs_require_a_standard_type_and_operation() {
+    for (ty, method, name) in [
+        ("HmacMd5", "create", "HMAC-MD5"),
+        ("HmacSha1", "init", "HMAC-SHA-1"),
+        ("sha2.HmacSha224", "init", "HMAC-SHA-224"),
+        ("sha2.HmacSha256", "create", "HMAC-SHA-256"),
+        ("sha2.HmacSha384", "create", "HMAC-SHA-384"),
+        ("sha2.HmacSha512", "init", "HMAC-SHA-512"),
+    ] {
+        let call = if method == "create" {
+            "Mac.create(&out, msg, key)"
+        } else {
+            "_ = Mac.init(key)"
+        };
+        let source = format!(
+            r#"const Mac = hmac.{ty};
+const hmac = @import("std").crypto.auth.hmac;
+fn tag() void {{ {call}; }}"#
+        );
+        let answer = scan("tag.zig", source.as_bytes(), Limits::default());
+        let finding = &answer["findings"]["cryptography"][0];
+        assert_eq!(finding["name"], name, "{answer}");
+        let site = &finding["occurrences"][0];
+        assert_eq!(
+            site["symbol"],
+            format!("std.crypto.auth.hmac.{ty}.{method}"),
+            "{answer}"
+        );
+        assert_eq!(site["evidence"], "source", "{answer}");
+        assert_eq!(site["line"], 3, "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn zig_signature_key_generation_retains_the_set_or_curve() {
+    for (scheme, name) in [
+        ("mldsa.MLDSA44", "ML-DSA-44"),
+        ("mldsa.MLDSA65", "ML-DSA-65"),
+        ("mldsa.MLDSA87", "ML-DSA-87"),
+        ("ecdsa.EcdsaP256Sha256", "ECDSA-P-256"),
+        ("ecdsa.EcdsaP256Sha3_256", "ECDSA-P-256"),
+        ("ecdsa.EcdsaP384Sha384", "ECDSA-P-384"),
+        ("ecdsa.EcdsaP384Sha3_384", "ECDSA-P-384"),
+        ("ecdsa.EcdsaSecp256k1Sha256", "ECDSA-secp256k1"),
+        ("ecdsa.EcdsaSecp256k1Sha256oSha256", "ECDSA-secp256k1"),
+    ] {
+        let source = format!(
+            r#"const Pair = @import("std").crypto.sign.{scheme}.KeyPair;
+fn f() void {{
+    _ = Pair.generate(io);
+    _ = try Pair.generateDeterministic(seed);
+}}"#
+        );
+        let answer = scan("pair.zig", source.as_bytes(), Limits::default());
+        let finding = &answer["findings"]["cryptography"][0];
+        assert_eq!(finding["name"], name, "{answer}");
+        for (line, method) in [(3, "generate"), (4, "generateDeterministic")] {
+            assert!(
+                finding["occurrences"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|site| {
+                        site["symbol"] == format!("std.crypto.sign.{scheme}.KeyPair.{method}")
+                            && site["line"] == line
+                            && site["evidence"] == "source"
+                    }),
+                "{answer}"
+            );
+        }
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn zig_shadowed_aliases_and_lookalikes_are_not_standard_calls() {
+    let source = br#"const c = @import("std").crypto;
+const Scheme = c.sign.ecdsa.EcdsaP256Sha256;
+const Mac = c.auth.hmac.sha2.HmacSha256;
+fn other(comptime Scheme: type) void {
+    _ = Scheme.KeyPair.generate(io);
+    const Mac = @import("other").HmacSha256;
+    Mac.create(&out, msg, key);
+}
+fn here() void { _ = Mac.init(key); }"#;
+    let answer = scan("shadow.zig", source, Limits::default());
+    assert!(!finds(&answer, "ECDSA"), "{answer}");
+    let finding = &answer["findings"]["cryptography"][0];
+    assert_eq!(finding["name"], "HMAC-SHA-256", "{answer}");
+    assert_eq!(
+        finding["occurrences"].as_array().unwrap().len(),
+        1,
+        "{answer}"
+    );
+    assert_eq!(finding["occurrences"][0]["line"], 9, "{answer}");
+
+    let other = br#"const c = @import("std").crypto;
+const Unused = c.auth.hmac.HmacSha1;
+fn f() void {
+    c.auth.hmac.sha2.HmacSha256.KeyPair.init(key);
+    c.auth.hmac.HmacSha512.create(&out, msg, key);
+    c.auth.hmac.sha2.HmacSha224.update(msg);
+    _ = c.sign.mldsa.MLDSA44.PublicKey.generate(io);
+    _ = c.sign.ecdsa.EcdsaP384Sha256.KeyPair.generate(io);
+    _ = c.sign.ecdsa.EcdsaP256Sha256.KeyPair.fromBytes(bytes);
+    _ = @import("local").crypto.sign.mldsa.MLDSA87.KeyPair.generate(io);
+}"#;
+    let answer = scan("other.zig", other, Limits::default());
+    assert_eq!(
+        answer["findings"]["cryptography"],
+        serde_json::json!([]),
+        "{answer}"
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn zig_parameters_hide_outer_aliases_throughout_the_signature_and_body() {
+    for result in [
+        "void",
+        "error{Synthetic}!void",
+        "@TypeOf(Mac.init(key))",
+        "@TypeOf(.{ .tag = Mac.init(key) })",
+    ] {
+        let source = format!(
+            r#"const Mac = @import("std").crypto.auth.hmac.sha2.HmacSha256;
+fn before() void {{ _ = Mac.init(key); }}
+fn other(comptime Mac: type, value: @TypeOf(Mac.init(key))) {result} {{
+    const Inner = Mac;
+    _ = Inner.init(key);
+    _ = Mac.init(key);
+}}
+fn after() void {{ _ = Mac.init(key); }}"#
+        );
+        let answer = scan("shadow.zig", source.as_bytes(), Limits::default());
+        let finding = &answer["findings"]["cryptography"][0];
+        assert_eq!(finding["name"], "HMAC-SHA-256", "{answer}");
+        let lines: Vec<_> = finding["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| site["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(lines, [2, 8], "{result}: {answer}");
+        assert_ne!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
 fn zig_container_aliases_do_not_depend_on_declaration_order() {
     let source = br#"
 fn f() void { H.hash(data, &out, .{}); }
