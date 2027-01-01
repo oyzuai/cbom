@@ -76,6 +76,136 @@ fn nested_property_groups_qualify_signature_choices() {
 }
 
 #[test]
+fn explicit_algorithm_fields_keep_compact_falcon_in_context() {
+    for (file, text, name, symbol, line) in [
+        (
+            "tinyattest.conf",
+            "# archive settings\narchive_signature = falcon512\n",
+            "Falcon-512",
+            "archive_signature",
+            2,
+        ),
+        (
+            "signer.yaml",
+            "signature:\n  algorithm: Falcon512\n",
+            "Falcon-512",
+            "signature.algorithm",
+            2,
+        ),
+        (
+            "signer.json",
+            "{\n  \"key\": {\"type\": \"FALCON1024\"}\n}",
+            "Falcon-1024",
+            "key.type",
+            2,
+        ),
+        (
+            "signer.properties",
+            "# signer\nsigning.signature.algorithm=Falcon1024\n",
+            "Falcon-1024",
+            "signing.signature.algorithm",
+            2,
+        ),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(names(&answer), [name], "{text}: {answer}");
+        assert_eq!(places(&answer, name), [(symbol.into(), line)], "{answer}");
+    }
+    for text in [
+        "product: Falcon512\nmodel: Falcon1024\n",
+        "crypto:\n  algorithm: Falcon512\n",
+        "signature:\n  title: Falcon512\n",
+        "signature:\n  algorithm: Falcon512experimental\n",
+        "examples:\n  signature: Falcon512\n",
+        "excluded:\n  algorithm: Falcon1024\n",
+        "signature:\n  disabled_algorithms: [Falcon1024]\n",
+    ] {
+        let answer = scan("signer.yaml", text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn explicit_algorithm_fields_only_read_direct_single_cipher_suites() {
+    for (file, text, name, symbol, line) in [
+        (
+            "relay.yaml",
+            "# relay settings\ncrypto:\n  suite: AES-256-GCM\n",
+            "AES-GCM-256",
+            "crypto.suite",
+            3,
+        ),
+        (
+            "relay.json",
+            "{\n  \"cryptography\": {\"suite\": \"ChaCha20-Poly1305\"}\n}",
+            "ChaCha20-Poly1305",
+            "cryptography.suite",
+            2,
+        ),
+        (
+            "relay.yaml",
+            "---\ncrypto: {}\n---\ntls: {suite: AES-192-GCM}\n",
+            "AES-GCM-192",
+            "tls.suite",
+            4,
+        ),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(names(&answer), [name], "{text}: {answer}");
+        assert_eq!(places(&answer, name), [(symbol.into(), line)], "{answer}");
+    }
+    for (file, text) in [
+        ("tests.yaml", "suite: AES-128-GCM\n"),
+        ("tests.yaml", "tests:\n  suite: AES-128-GCM\n"),
+        ("tests.yaml", "tls:\n  tests:\n    suite: AES-128-GCM\n"),
+        ("tests.yaml", "tls:\n  title: AES-128-GCM\n"),
+        (
+            "tests.yaml",
+            "tls:\n  enabled: false\n  suite: AES-128-GCM\n",
+        ),
+        ("tests.yaml", "fixture:\n  tls:\n    suite: AES-128-GCM\n"),
+        (
+            "tests.yaml",
+            "cryptography:\n  tls:\n    suite: AES-128-GCM\n",
+        ),
+        (
+            "tests.tf",
+            "resource \"example_service\" \"one\" {\n  crypto { suite = \"AES-128-GCM\" }\n}\n",
+        ),
+        ("tests.yaml", "- crypto:\n    suite: AES-128-GCM\n"),
+        ("tests.json", "[{\"crypto\":{\"suite\":\"AES-128-GCM\"}}]"),
+        ("tests.yaml", "'':\n  crypto:\n    suite: AES-128-GCM\n"),
+        (
+            "tests.json",
+            "{\"\":{\"crypto\":{\"suite\":\"AES-128-GCM\"}}}",
+        ),
+        ("tests.yaml", "tls:\n  suite: [AES-128-GCM]\n"),
+        ("tests.yaml", "tls:\n  suite:\n    - AES-128-GCM\n"),
+        ("tests.yaml", "tls:\n  suite: AES-128-GCM AES-256-GCM\n"),
+        ("tests.yaml", "tls:\n  suite: AES / 128 / GCM\n"),
+        ("tests.yaml", "tls:\n  suite: SHA-256\n"),
+        ("tests.yaml", "tls:\n  suite: TLS_AES_128_GCM_SHA256\n"),
+        ("tests.yaml", "crypto:\n  suite: Falcon512\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn explicit_algorithm_fields_preserve_flags_in_suite() {
+    let answer = scan(
+        "relay.yaml",
+        "tls:\n  suite: --tls-min-version=VersionTLS12\n",
+    );
+    let tls = &answer["findings"]["cryptography"][0];
+    assert_eq!(names(&answer), ["TLS"], "{answer}");
+    assert_eq!(tls["versions"], serde_json::json!(["1.2"]));
+    assert_eq!(places(&answer, "TLS"), [("--tls-min-version".into(), 2)]);
+    assert_eq!(tls["occurrences"][0]["evidence"], "config");
+}
+
+#[test]
 fn vault_header_selects_the_reader() {
     for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
         let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");

@@ -47,6 +47,8 @@ struct Level {
     deep: u16,
     name: Rc<str>,
     is_item: bool,
+    /// The root of the file or of one of its documents.
+    is_document: bool,
     tls: bool,
     named: bool,
     signature_excluded: bool,
@@ -97,6 +99,7 @@ impl Tree {
                 deep: 0,
                 name: "".into(),
                 is_item: false,
+                is_document: true,
                 tls: false,
                 named: false,
                 signature_excluded: false,
@@ -199,6 +202,7 @@ impl Tree {
             up,
             deep: above.deep + 1,
             is_item: name.is_none(),
+            is_document: false,
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             signature_excluded: above.signature_excluded
@@ -253,6 +257,7 @@ impl Tree {
         let ends = documents.iter().skip(1).map(|(_, start)| *start);
         let ends: Vec<_> = ends.chain([self.leaves.len()]).collect();
         for ((level, start), end) in documents.iter().zip(ends) {
+            self.levels[*level].is_document = true;
             let leaves = &self.leaves[*start..end];
             let find = |up: &str, name: &str| {
                 leaves.iter().find(|leaf| {
@@ -754,6 +759,38 @@ impl Tree {
                 },
                 signature_excluded || meaning::qualified_signature_group(name),
             );
+        }
+        // A suite can be a test label. Only a direct field in a top-level
+        // crypto mapping can select a cipher by this name.
+        let parent = &self.levels[level.up];
+        if leaf.name.eq_ignore_ascii_case("suite")
+            && !level.is_item
+            && parent.is_document
+            && !parent.is_item
+            && ["crypto", "cryptography", "tls"]
+                .iter()
+                .any(|group| level.name.eq_ignore_ascii_case(group))
+        {
+            if !reader.value_fits(value) {
+                return reader.missed(setting.shown, line, meaning::TOO_MUCH);
+            }
+            let value = value.trim();
+            if matches!(value, "" | "null" | "~") {
+                return;
+            }
+            if meaning::is_open(value) {
+                return reader.missed(setting.shown, line, meaning::CHOSEN);
+            }
+            let is_literal = value.split(['-', '_']).all(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+            let algorithms = is_literal.then(|| names::algorithms(value)).flatten();
+            if let Some(algorithms) = algorithms.filter(|items| {
+                matches!(items.as_slice(), [one] if matches!(one.primitive, Some("block-cipher" | "stream-cipher" | "ae")))
+            }) {
+                return reader.set(&algorithms, setting.shown, line);
+            }
+            return reader.missed(setting.shown, line, UNKNOWN);
         }
         reader.scoped_setting(setting, signature_excluded);
     }
