@@ -152,7 +152,7 @@ when it can't tell whether a call ships.
 | **Apps and images** | Android (APK, AAB, AAR), iOS (IPA), Flutter and Mac apps, browser and editor extensions, AWS Lambda ZIPs, Docker and OCI archives, ISO, qcow2, VMDK and UEFI firmware |
 | **[Server and network settings](docs/settings.md)** | nginx, Apache, HAProxy, Envoy, OpenSSL, OpenSSH, Tomcat, IIS, DNSSEC, Wi-Fi, OpenVPN, WireGuard and Kerberos |
 | **Infrastructure** | Named cloud TLS policies, Kubernetes, Helm, Terraform, CloudFormation, Bicep, Pulumi, Ansible, Puppet, Chef and Dockerfiles |
-| **Certificates, keys and signatures** | PEM, DER, PKCS#12, JKS, OpenSSH, PuTTY, OpenPGP public keys and signatures, Authenticode signers and timestamps. The scan lists signature metadata without verifying trust. |
+| **Certificates, keys and signatures** | PEM, DER, PKCS#12, JKS, OpenSSH, PuTTY, OpenPGP public keys and signatures. For Authenticode, the scanner lists signer algorithms and the algorithms used for RFC 3161 timestamp signatures and message imprints. It doesn't verify trust. |
 
 **Check partial scans.** Stripped binaries can lose function names. For .NET
 Native AOT and GraalVM Native Image, the reader can find evidence in the
