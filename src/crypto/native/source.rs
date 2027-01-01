@@ -749,6 +749,13 @@ fn system_bindings<'a>(
             && is_declared(all, at)
             && (word.starts_with("OQS_")
                 || word.starts_with("wc_")
+                || matches!(
+                    word,
+                    "EVP_get_digestbyname"
+                        | "EVP_get_cipherbyname"
+                        | "EVP_MD_fetch"
+                        | "EVP_CIPHER_fetch"
+                )
                 || matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
                 || [
                     system::Library::TomCrypt,
@@ -1549,6 +1556,42 @@ impl<'a> Reader<'a, '_> {
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
         if plain && is_call {
+            if let Some(&clients::Alias::OpenSsl(operation)) = self.client_macros.get(word) {
+                // Only one literal, not text inside another argument or expression.
+                let mut choices = match self.all.get(at + 2..at + 4) {
+                    Some(
+                        [Token {
+                            kind: Text(name), ..
+                        }, Token {
+                            kind: Sign(b')'), ..
+                        }],
+                    ) => spelled(name),
+                    _ => Vec::new(),
+                };
+                choices.retain(|(algorithm, _)| match operation {
+                    "EVP_MD_fetch" | "EVP_get_digestbyname" => {
+                        matches!(algorithm.primitive, Some("hash" | "xof"))
+                    }
+                    _ => matches!(
+                        algorithm.primitive,
+                        Some("block-cipher" | "stream-cipher" | "ae")
+                    ),
+                });
+                if choices.is_empty() {
+                    self.reasons.insert(LATER);
+                }
+                for (algorithm, action) in choices {
+                    let site = place(
+                        self.file,
+                        Evidence::Source,
+                        self.all[at].line,
+                        operation,
+                        caller,
+                    );
+                    self.into.found(algorithm, action, site);
+                }
+                return Some(());
+            }
             if let Some(&clients::Alias::Forward(operation)) = self.client_macros.get(word) {
                 let first = self.written(at + 1, 0)?;
                 if first.is_empty()

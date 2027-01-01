@@ -731,6 +731,9 @@ fn exact(name: &str) -> Option<Meaning> {
         }
         "RSA_generate_key" => Chooses(0, Bits("RSA")),
         "mbedtls_rsa_gen_key" => Chooses(3, Bits("RSA")),
+        "mbedtls_lms_verify" => Meaning::Uses(vec![(named("LMS")?, Some("verify"))]),
+        "mbedtls_lms_sign" => Meaning::Uses(vec![(named("LMS")?, Some("sign"))]),
+        "mbedtls_lms_generate_private_key" => Meaning::Uses(vec![(named("LMS")?, Some("keygen"))]),
         "gcry_md_open" | "gcry_md_enable" => Chooses(1, Number(GCRY_HASHES)),
         "gcry_md_hash_buffer" | "gcry_md_hash_buffers" => Chooses(0, Number(GCRY_HASHES)),
         "gcry_cipher_open" => Chooses(1, Number(GCRY_CIPHERS)),

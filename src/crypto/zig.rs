@@ -57,6 +57,42 @@ fn choice(path: &str) -> Option<Algorithm> {
         return Some(tls());
     }
     let (ty, method) = family.rsplit_once('.')?;
+    if matches!(method, "create" | "init") && ty.starts_with("auth.hmac.") {
+        return named(match ty {
+            "auth.hmac.HmacMd5" => "HMAC-MD5",
+            "auth.hmac.HmacSha1" => "HMAC-SHA-1",
+            "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
+            "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
+            "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
+            "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
+            _ => return None,
+        });
+    }
+    if ty.starts_with("sign.mldsa.") || ty.starts_with("sign.ecdsa.") {
+        let (scheme, part) = ty.rsplit_once('.')?;
+        match (part, method) {
+            ("KeyPair", "generate" | "generateDeterministic" | "sign")
+            | ("SecretKey", "fromBytes")
+            | ("Signature", "fromBytes" | "verify") => {}
+            ("PublicKey", "fromBytes") if scheme.starts_with("sign.mldsa.") => {}
+            _ => return None,
+        }
+        return match scheme {
+            "sign.mldsa.MLDSA44" => named("ML-DSA-44"),
+            "sign.mldsa.MLDSA65" => named("ML-DSA-65"),
+            "sign.mldsa.MLDSA87" => named("ML-DSA-87"),
+            "sign.ecdsa.EcdsaP256Sha256" | "sign.ecdsa.EcdsaP256Sha3_256" => {
+                Some(named("ECDSA")?.with(Some("P-256")))
+            }
+            "sign.ecdsa.EcdsaP384Sha384" | "sign.ecdsa.EcdsaP384Sha3_384" => {
+                Some(named("ECDSA")?.with(Some("P-384")))
+            }
+            "sign.ecdsa.EcdsaSecp256k1Sha256" | "sign.ecdsa.EcdsaSecp256k1Sha256oSha256" => {
+                named("ECDSA-secp256k1")
+            }
+            _ => None,
+        };
+    }
     let supported = match family.split('.').next()? {
         "hash" => matches!(method, "hash" | "init" | "initKdf" | "initContext"),
         "aead" => matches!(method, "encrypt" | "decrypt"),
