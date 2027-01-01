@@ -2225,6 +2225,7 @@ impl Reader<'_, '_> {
         // generic options. Only a complete literal list establishes absence.
         let mut keys = BTreeSet::new();
         let (mut kind, mut bits, mut curve) = (None, None, None);
+        let mut literal_siblings = true;
         for (from, to) in program.parts(open + 1, program.pair(open)) {
             let sign = program.next(from);
             let Some(key) = program
@@ -2235,7 +2236,15 @@ impl Reader<'_, '_> {
                 self.into.missed(self.path, CHOSEN);
                 return;
             };
-            let range = Some((sign + 1, to));
+            let value = sign + 1;
+            let range = Some((value, to));
+            if key != "private_key_type" {
+                let literal_text = (program.kind(value) == Some(Kind::Text)
+                    || program.text(value).starts_with(b"\""))
+                    && program.fixed(value).is_some();
+                literal_siblings &= program.next(value) == to
+                    && (literal_text || program.kind(value) == Some(Kind::Number));
+            }
             match key {
                 "private_key_type" => kind = range,
                 "private_key_bits" => bits = range,
@@ -2253,6 +2262,10 @@ impl Reader<'_, '_> {
         }
         let name = match kind {
             None => Some("RSA"),
+            // Another value can invoke code that changes the selector by reference.
+            Some((from, _)) if !literal_siblings && program.kind(from) == Some(Kind::Variable) => {
+                None
+            }
             Some(range) => program
                 .php_key_option_source(range, found.token)
                 .filter(|&(from, to)| from + 1 == to)

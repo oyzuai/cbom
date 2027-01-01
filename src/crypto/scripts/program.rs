@@ -1829,6 +1829,10 @@ impl<'a> Program<'a> {
         if let Some(whole) = name.strip_prefix('\\') {
             return whole.to_owned();
         }
+        // The OpenSSL reader checks this name against imports in its own block.
+        if is_function && name.eq_ignore_ascii_case("openssl_pkey_new") {
+            return name;
+        }
         let (first, rest) = match name.split_once('\\') {
             Some((first, rest)) => (first, Some(rest)),
             None => (&*name, None),
@@ -1868,7 +1872,7 @@ impl<'a> Program<'a> {
         self.php_namespace_block(at).map_or("", |(_, name)| name)
     }
 
-    fn php_openssl_group_import(&self, at: u32, name: &[u8]) -> bool {
+    fn php_openssl_import(&self, at: u32, name: &[u8]) -> bool {
         let namespace = self.php_namespace_block(at).map(|(start, _)| *start);
         self.shape
             .openssl_imports
@@ -1880,16 +1884,11 @@ impl<'a> Program<'a> {
     pub fn php_openssl_keygen_shadowed(&self, at: u32) -> bool {
         let written = self.text(at);
         if written.eq_ignore_ascii_case(b"openssl_pkey_new")
-            && self.php_openssl_group_import(at, b"openssl_pkey_new")
+            && self.php_openssl_import(at, b"openssl_pkey_new")
         {
             return true;
         }
-        let namespace = if written.eq_ignore_ascii_case(b"openssl_pkey_new")
-            && !self
-                .shape
-                .functions_imported
-                .contains_key(b"openssl_pkey_new".as_slice())
-        {
+        let namespace = if written.eq_ignore_ascii_case(b"openssl_pkey_new") {
             self.php_namespace(at)
         } else {
             ""
@@ -1949,9 +1948,7 @@ impl<'a> Program<'a> {
             _ => return None,
         };
         let namespace = if written == name {
-            if self.shape.imports.contains_key(&name.to_ascii_lowercase())
-                || self.php_openssl_group_import(at, name)
-            {
+            if self.php_openssl_import(at, name) {
                 return None;
             }
             self.php_namespace(at)

@@ -49,7 +49,7 @@ pub(super) struct Shape<'a> {
     pub imports: HashMap<Vec<u8>, String>,
     /// The same for functions, which can have the names of classes.
     pub functions_imported: HashMap<Vec<u8>, String>,
-    /// Names from grouped imports that can hide an OpenSSL built-in, by namespace block.
+    /// Imported names that can hide an OpenSSL built-in, by namespace block.
     pub openssl_imports: HashMap<Option<u32>, HashSet<Vec<u8>>>,
     /// Where each namespace of PHP begins.
     pub namespaces: Vec<(u32, String)>,
@@ -158,6 +158,7 @@ fn php<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {
                 shape.namespaces.push((index, space.clone()));
             }
             b"use" if class.is_none() && program.text(index.wrapping_sub(1)) != b")" => {
+                openssl_imports(program, index + 1, shape);
                 imports(program, index + 1, shape)?;
             }
             b"class" | b"interface" | b"trait" | b"enum" => {
@@ -259,7 +260,6 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
         let name = short(&format!("{before}{}", text(program.text(at))));
         // `A\` before a bracket ends with a sign of its own.
         if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") {
-            openssl_imports(program, start, at + 2, shape);
             before = format!("{name}\\");
             at += 3;
             is_function = all_functions || program.text(at) == b"function";
@@ -289,28 +289,41 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
     Some(())
 }
 
-/// Read the aliases relevant to OpenSSL even when a group mixes import kinds.
-fn openssl_imports(program: &Program, start: u32, open: u32, shape: &mut Shape) {
-    let group_kind = program.text(start);
+/// Only same-block function and constant imports can hide these OpenSSL names.
+fn openssl_imports(program: &Program, start: u32, shape: &mut Shape) {
+    let kind_at = |at| {
+        let word = program.text(at);
+        (word.eq_ignore_ascii_case(b"const") || word.eq_ignore_ascii_case(b"function"))
+            .then_some(word)
+    };
+    let outer = kind_at(start);
+    let first = start + u32::from(outer.is_some());
+    if program.kind(first) != Some(Kind::Name) {
+        return;
+    }
+    let open = first + 2;
+    let grouped = program.text(first + 1) == b"\\" && program.is_open(open, b"{");
     let namespace = shape.namespaces.last().map(|(token, _)| *token);
-    for (from, to) in program.parts(open + 1, program.pair(open)) {
-        let word = program.text(from);
-        let has_kind =
-            word.eq_ignore_ascii_case(b"const") || word.eq_ignore_ascii_case(b"function");
-        let (kind, name) = if has_kind {
-            (word, from + 1)
-        } else {
-            (group_kind, from)
+    let mut record = |from: u32, to: u32| {
+        let inner = kind_at(from);
+        let Some(kind) = inner.or(outer) else {
+            return;
         };
-        let alias = match to - name {
-            1 => program.text(name).rsplit(|&byte| byte == b'\\').next(),
-            3 if program.text(name + 1).eq_ignore_ascii_case(b"as") => Some(program.text(name + 2)),
+        let name = from + u32::from(inner.is_some());
+        let target = program.text(name);
+        let unqualified = target.strip_prefix(b"\\").unwrap_or(target);
+        let alias = match to.checked_sub(name) {
+            Some(1) => unqualified.rsplit(|&byte| byte == b'\\').next(),
+            Some(3) if program.text(name + 1).eq_ignore_ascii_case(b"as") => {
+                Some(program.text(name + 2))
+            }
             _ => None,
         };
-        let Some(alias) = alias else { continue };
+        let Some(alias) = alias else { return };
         if kind.eq_ignore_ascii_case(b"const")
             && alias.starts_with(b"OPENSSL_KEYTYPE_")
             && alias.len() <= b"OPENSSL_KEYTYPE_X25519".len()
+            && (grouped || alias != unqualified)
         {
             shape
                 .openssl_imports
@@ -319,12 +332,28 @@ fn openssl_imports(program: &Program, start: u32, open: u32, shape: &mut Shape) 
                 .insert(alias.to_vec());
         } else if kind.eq_ignore_ascii_case(b"function")
             && alias.eq_ignore_ascii_case(b"openssl_pkey_new")
+            && (grouped || !alias.eq_ignore_ascii_case(unqualified))
         {
             shape
                 .openssl_imports
                 .entry(namespace)
                 .or_default()
                 .insert(alias.to_ascii_lowercase());
+        }
+    };
+    if grouped {
+        for (from, to) in program.parts(open + 1, program.pair(open)) {
+            record(from, to);
+        }
+    } else if outer.is_some() {
+        let mut from = first;
+        while program.kind(from) == Some(Kind::Name) {
+            let to = program.value_end(from);
+            record(from, to);
+            if program.text(to) != b"," || program.budget.is_spent() {
+                break;
+            }
+            from = to + 1;
         }
     }
 }
