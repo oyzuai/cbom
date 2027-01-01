@@ -496,7 +496,10 @@ also use the existing unread reporting. The scanner does not read JCA provider
 registration as a use, or infer which TLS group will be negotiated.
 
 The AndroidKeyStore provider uses the same key factories and parameter builder as
-other Android code. Looking up the keystore alone has no key algorithm.
+other Android code. Looking up the keystore alone has no key algorithm. A
+resolved key pair generator using Android's `KeyProperties.KEY_ALGORITHM_ML_DSA_65`
+selects ML-DSA-65 in source. The constant was added in API level 37, and device
+support depends on the runtime.
 AndroidX Security Crypto 1.1.0 has one `EncryptedFile` scheme and one `MasterKey`
 key scheme. Their constants and corresponding builder calls give AES-GCM with
 a 256-bit key. Supplying a custom `KeyGenParameterSpec` leaves the master key
