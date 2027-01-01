@@ -6,6 +6,7 @@
 //! who builds it, so both are read, and macros are followed within one file.
 
 mod clients;
+mod evp;
 mod headers;
 pub(super) use headers::{finish, Later};
 
@@ -830,6 +831,12 @@ struct Reader<'a, 'b> {
 impl<'a> Reader<'a, '_> {
     /// Through the whole file once. `None` if it takes too much work.
     fn go(&mut self) -> Option<()> {
+        let evp = if self.source.contains("EVP_") && self.source.contains("define") {
+            self.file.budget.spend(self.all.len() + 512)?;
+            evp::forward(self)
+        } else {
+            None
+        };
         let mut around: Around = None;
         let mut sides: Vec<Sides> = Vec::new();
         let mut matches = true;
@@ -1056,6 +1063,9 @@ impl<'a> Reader<'a, '_> {
                         && matches!(*word, "return" | "co_return");
                     let innermost = around.as_deref();
                     let caller = innermost.and_then(|inside| inside.function.clone());
+                    if let (Some(forward), Some(caller)) = (&evp, caller.as_deref()) {
+                        forward.record(self, head, at, caller)?;
+                    }
                     // Outside of functions, what has a type in front of it is a
                     // declaration.
                     let in_list = innermost

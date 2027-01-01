@@ -463,6 +463,161 @@ fn tomcrypt_uses_the_registry_choice() {
 }
 
 #[test]
+fn evp_wrappers_add_source_only_for_direct_literal_statements() {
+    let header = "#include <openssl/evp.h>";
+    let forward = "#define PICK(n) EVP_get_digestbyname(n)";
+    let call = r#"PICK("sha384")"#;
+    let sites = |answer: &Value| {
+        answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["occurrences"].as_array().into_iter().flatten())
+            .filter(|site| site["evidence"] == "source")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for (selector, body, literal, name) in [
+        ("EVP_get_digestbyname", "(n)", "sha384", "SHA-384"),
+        ("EVP_get_cipherbyname", "(n)", "aes-128-cbc", "AES-CBC-128"),
+        ("EVP_MD_fetch", "(NULL, n, NULL)", "sha256", "SHA-256"),
+        (
+            "EVP_CIPHER_fetch",
+            "(NULL, n, NULL)",
+            "aes-192-cbc",
+            "AES-CBC-192",
+        ),
+    ] {
+        let source = format!(
+            r#"#include <openssl/ssl.h>
+#define LOOKUP(n) {selector}{body}
+void first(void) {{ LOOKUP("{literal}"); }}
+const void *second(void) {{ return LOOKUP( "{literal}" ); }}
+void dynamic(const char *name) {{ LOOKUP(name); }}"#
+        );
+        let answer = scan("choices.cpp", &source);
+        assert!(has(&answer, name), "{source}: {answer}");
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        let calls = sites(&answer);
+        assert_eq!(calls.len(), 2, "{source}: {answer}");
+        for (line, caller) in [(3, "first"), (4, "second")] {
+            assert!(
+                calls.iter().any(|site| site["caller"] == caller
+                    && site["line"] == line
+                    && site["symbol"] == selector),
+                "{source}: {answer}"
+            );
+        }
+        assert!(
+            answer["findings"]["cryptography"]
+                .to_string()
+                .contains("library-name"),
+            "{answer}"
+        );
+    }
+    let source = format!("{header}\n{forward}\nconst void *choose(void) {{ return {call}; }}");
+    let answer = scan("choose.c", &source);
+    assert_eq!(sites(&answer).len(), 1, "{answer}");
+    assert_eq!(sites(&answer)[0]["caller"], "choose");
+    let before = format!(
+        "{header}\nvoid before(void) {{ {call}; }}\n{forward}\nvoid after(void) {{ {call}; }}"
+    );
+    let answer = scan("order.c", &before);
+    let calls = sites(&answer);
+    assert_eq!(calls.len(), 1, "{answer}");
+    assert_eq!(calls[0]["caller"], "after", "{answer}");
+    for other in [
+        forward,
+        "#define PICK custom",
+        "#undef PICK",
+        "#define EVP_get_digestbyname custom\n#undef EVP_get_digestbyname",
+        "#undef EVP_get_digestbyname",
+        "#if 0\n#define EVP_get_digestbyname custom\n#endif",
+        "#define CAT(a,b) a ## b",
+        "int same(void) { return EVP_get_digestbyname == other; }",
+        "int same(void) { return other == EVP_get_digestbyname; }",
+        "static int EVP_get_digestbyname(const char *n) { return 0; }",
+        "void f(void) { lookup other, EVP_get_digestbyname; }",
+    ] {
+        let text = format!("{header}\n{forward}\n{other}\nvoid f(void) {{ {call}; }}");
+        let answer = scan("conflict.c", &text);
+        assert!(sites(&answer).is_empty(), "{text}: {answer}");
+    }
+    for (old, new) in [
+        (header, ""),
+        (header, "#include \"openssl/evp.h\""),
+        (header, "#include <openssl /evp.h>"),
+        (header, "#ifdef BUILD\n#include <openssl/evp.h>\n#endif"),
+        (header, "#if 1\n#else\n#include <openssl/evp.h>\n#endif"),
+        (forward, "#define PICK (n) EVP_get_digestbyname(n)"),
+        (forward, "#define PICK(n) EVP_get_digestbyname(other)"),
+        (forward, "#define PICK(n) EVP_MD_fetch(ctx, n, NULL)"),
+        (forward, "#define PICK(n) EVP_MD_fetch(N ULL, n, NULL)"),
+        (forward, "#define PICK(n) EVP_get_cipherbyname(n)"),
+        ("choose(void)", "(choose)(void)"),
+        ("choose(void)", "(choose(void))"),
+        ("return", "lookup (EVP_get_digestbyname) = custom; return"),
+        ("return", "return api."),
+        ("return", "return api->"),
+        (call, r#"sizeof(PICK("sha384"))"#),
+        (call, r#"PICK(L"sha384")"#),
+        (call, r#"PICK(u8"sha384")"#),
+        (call, r#"PICK(R"(sha384)")"#),
+        (call, r#"PICK("sha" "384")"#),
+        (call, r#"PICK("sha384", other)"#),
+        (call, r#"PICK(("sha384"))"#),
+        (call, r#"PICK("sha384") + 1"#),
+        (call, "PICK(name)"),
+    ] {
+        let text = source.replace(old, new);
+        assert_ne!(text, source);
+        let answer = scan("other.cpp", &text);
+        assert!(sites(&answer).is_empty(), "{text}: {answer}");
+    }
+    // A semicolon inside a control expression does not begin a statement.
+    for body in [
+        r#"for (; PICK("sha384");) { break; }"#,
+        r#"for (start(lookup[0]); PICK("sha384"); step()) {}"#,
+        r#"for (; sizeof(PICK("sha384")); ) {}"#,
+        r#"for (; cond && PICK("sha384"); ) {}"#,
+        r#"use(value; PICK("sha384"); );"#,
+        r#"items[index; PICK("sha384"); ];"#,
+    ] {
+        let text = format!("{header}\n{forward}\nvoid choose(void) {{ {body} }}");
+        let answer = scan("clause.c", &text);
+        assert!(sites(&answer).is_empty(), "{text}: {answer}");
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert!(has(&answer, "SHA-384"), "{answer}");
+        assert!(
+            answer["findings"]["cryptography"]
+                .to_string()
+                .contains("library-name"),
+            "{answer}"
+        );
+    }
+    let text = format!(
+        "{header}\n{forward}\nconst void *choose(void) {{ use(items[lookup()]);\n{call};\nreturn {call}; }}"
+    );
+    let answer = scan("statements.c", &text);
+    let calls = sites(&answer);
+    assert_eq!(calls.len(), 2, "{answer}");
+    for line in [4, 5] {
+        assert!(
+            calls.iter().any(|site| site["caller"] == "choose"
+                && site["line"] == line
+                && site["symbol"] == "EVP_get_digestbyname"),
+            "{answer}"
+        );
+    }
+    let global = format!("{header}\n{forward}\nconst void *item = {call};");
+    let answer = scan("global.cpp", &global);
+    assert!(
+        sites(&answer).is_empty() && has(&answer, "SHA-384"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn macros_of_a_hash_table_are_not_nss() {
     let table = "#include \"uthash.h\"\nvoid f(void) { HASH_ADD_INT(all, id, s); HASH_FIND_INT(all, &id, s); HASH_DEL(all, s); }";
     let answer = scan("table.c", table);
