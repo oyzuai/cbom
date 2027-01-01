@@ -1695,9 +1695,11 @@ impl<'a> Follower<'a> {
                 let mut members = named.iter().filter(|(_, is_member)| *is_member);
                 if let Some((member, _)) = members.next() {
                     // An explicit import can hide a field of the same name in a wildcard.
-                    members.next().is_none()
-                        && program.name(member.class) == KEY_PROPERTIES
+                    program.name(member.class) == KEY_PROPERTIES
                         && member.own == Some(name)
+                        && members.all(|(other, _)| {
+                            other.class == member.class && other.own == member.own
+                        })
                 } else {
                     imports
                         .whole

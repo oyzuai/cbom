@@ -7232,6 +7232,36 @@ class LocalGenerator { fun getInstance(algorithm: String) = algorithm }"#,
 }
 
 #[test]
+fn android_member_imports_allow_repeated_equivalent_bindings() {
+    let text = r#"import static android.security.keystore.KeyProperties.KEY_ALGORITHM_EC;
+import static android.security.keystore.KeyProperties.KEY_ALGORITHM_EC;
+
+import java.security.KeyPairGenerator;
+
+class DuplicateMember {
+    static KeyPairGenerator generator() throws Exception {
+        return KeyPairGenerator.getInstance(KEY_ALGORITHM_EC, "AndroidKeyStore");
+    }
+}"#;
+    let repeated = java_source(text);
+    assert_eq!(used(&repeated), ["EC"], "{repeated}");
+    assert_eq!(state(&repeated), "covered");
+    let place = &repeated["findings"]["cryptography"][0]["occurrences"][0];
+    assert_eq!(place["evidence"], "source");
+    assert_eq!(place["line"], 8);
+
+    let conflicting = text.replacen(
+        "\n\nimport java.security.KeyPairGenerator;",
+        "\nimport static other.KeyProperties.KEY_ALGORITHM_EC;\n\nimport java.security.KeyPairGenerator;",
+        1,
+    );
+    let ambiguous = java_source(&conflicting);
+    assert!(used(&ambiguous).is_empty(), "{ambiguous}");
+    assert_eq!(state(&ambiguous), "partial");
+    assert!(unread(&ambiguous).contains("an algorithm is chosen when it runs"));
+}
+
+#[test]
 fn broken_kotlin_source_is_not_said_to_be_read() {
     for text in [
         "class A { /*",
