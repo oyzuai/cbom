@@ -379,6 +379,38 @@ fn resolve<'a>(
     Ok(())
 }
 
+// A comptime parameter can hide a type alias in later parameter types,
+// in the return type and throughout the body. Collect only names that
+// would otherwise resolve to a standard-library alias.
+fn hidden_parameters<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    start: usize,
+    scopes: &Aliases<'a>,
+) -> Result<HashMap<&'a str, String>, &'static str> {
+    let mut hidden = HashMap::new();
+    let mut depth = 0;
+    for j in start..all.len() {
+        file.budget.spend(1).ok_or(LIMIT)?;
+        match word(all, j) {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" if depth == 0 => break,
+            ")" | "]" | "}" => depth -= 1,
+            name if depth == 0 && word(all, j + 1) == ":" => {
+                file.budget.spend(name.len() + 64).ok_or(LIMIT)?;
+                let alias = scopes.iter().rev().find_map(|scope| scope.get(name));
+                if alias.is_some_and(|a| {
+                    a == "std" || a.starts_with("std.crypto.") || a == "std.crypto"
+                }) {
+                    hidden.insert(name, String::new());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(hidden)
+}
+
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     file.budget.spend(file.bytes.len()).ok_or(LIMIT)?;
     let source = std::str::from_utf8(file.bytes).map_err(|_| DAMAGED)?;
@@ -390,44 +422,30 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let mut open = false;
     let mut declarations = declarations(file, &all)?;
     let mut containers = vec![true];
-    let mut function = None;
+    let mut parameters = Vec::new();
     resolve(file, &all, declarations.remove(&0), &mut scopes, &mut open)?;
     for (i, t) in all.iter().enumerate() {
         file.budget
             .spend(t.text.len() + scopes.len() + 32)
             .ok_or(LIMIT)?;
         match t.text {
-            "fn" if at(i + 2) == "(" => function = Some(i + 3),
-            ";" => function = None,
+            "fn" if at(i + 2) == "(" => {
+                let hidden = hidden_parameters(file, &all, i + 3, &scopes)?;
+                if !hidden.is_empty() {
+                    if scopes.len() >= 64 {
+                        return Err(LIMIT);
+                    }
+                    open = true;
+                    scopes.push(hidden);
+                    containers.push(false);
+                    parameters.push(scopes.len());
+                }
+            }
             "{" => {
                 if scopes.len() >= 64 {
                     return Err(LIMIT);
                 }
-                // A parameter is an unknown binding inside the function. In
-                // particular, a comptime type may hide an outer type alias.
-                let mut locals = HashMap::new();
-                if let Some(start) = function.take() {
-                    let mut depth = 0;
-                    for j in start..i {
-                        file.budget.spend(1).ok_or(LIMIT)?;
-                        match at(j) {
-                            "(" => depth += 1,
-                            ")" if depth == 0 => break,
-                            ")" => depth -= 1,
-                            name if depth == 0 && at(j + 1) == ":" => {
-                                file.budget.spend(name.len() + 64).ok_or(LIMIT)?;
-                                let alias = scopes.iter().rev().find_map(|scope| scope.get(name));
-                                if alias.is_some_and(|a| a == "std" || a.starts_with("std.crypto"))
-                                {
-                                    locals.insert(name, String::new());
-                                    open = true;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                scopes.push(locals);
+                scopes.push(HashMap::new());
                 let entries = declarations.remove(&(i + 1));
                 containers.push(entries.is_some());
                 resolve(file, &all, entries, &mut scopes, &mut open)?;
@@ -460,6 +478,31 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
             }
             _ => {}
+        }
+        // Error sets and initializers in a signature have braces of their
+        // own. Keep the mask until the enclosing declaration ends.
+        if parameters.last() == Some(&scopes.len())
+            && (t.text == ";"
+                || t.text == "}"
+                    && matches!(
+                        at(i + 1),
+                        "" | "}"
+                            | "fn"
+                            | "pub"
+                            | "export"
+                            | "extern"
+                            | "inline"
+                            | "noinline"
+                            | "const"
+                            | "var"
+                            | "threadlocal"
+                            | "test"
+                            | "comptime"
+                    ))
+        {
+            parameters.pop();
+            scopes.pop();
+            containers.pop();
         }
         if i > 0 && at(i - 1) == "." {
             continue;

@@ -917,9 +917,10 @@ available.
 *Zig source* (`crypto/zig.rs`) follows direct aliases of the standard library.
 It recognizes `create` and `init` on named HMAC types. For ML-DSA and ECDSA
 it reads the parameter set or curve from the named type at `KeyPair.generate`
-or `KeyPair.generateDeterministic`. A parameter can hide an outer alias. A
-type declaration alone supplies no call evidence. The reader does not run
-comptime code or track instances through assignments.
+or `KeyPair.generateDeterministic`. When a parameter of a named function
+hides a direct alias, the reader leaves the choice open in its signature
+and body. A type declaration alone supplies no call evidence. The reader
+does not check Zig syntax, run comptime code or follow instance assignments.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have

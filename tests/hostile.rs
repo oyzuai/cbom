@@ -17305,6 +17305,38 @@ fn f() void {
 }
 
 #[test]
+fn zig_parameters_hide_outer_aliases_throughout_the_signature_and_body() {
+    for result in [
+        "void",
+        "error{Synthetic}!void",
+        "@TypeOf(Mac.init(key))",
+        "@TypeOf(.{ .tag = Mac.init(key) })",
+    ] {
+        let source = format!(
+            r#"const Mac = @import("std").crypto.auth.hmac.sha2.HmacSha256;
+fn before() void {{ _ = Mac.init(key); }}
+fn other(comptime Mac: type, value: @TypeOf(Mac.init(key))) {result} {{
+    const Inner = Mac;
+    _ = Inner.init(key);
+    _ = Mac.init(key);
+}}
+fn after() void {{ _ = Mac.init(key); }}"#
+        );
+        let answer = scan("shadow.zig", source.as_bytes(), Limits::default());
+        let finding = &answer["findings"]["cryptography"][0];
+        assert_eq!(finding["name"], "HMAC-SHA-256", "{answer}");
+        let lines: Vec<_> = finding["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| site["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(lines, [2, 8], "{result}: {answer}");
+        assert_ne!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
 fn zig_container_aliases_do_not_depend_on_declaration_order() {
     let source = br#"
 fn f() void { H.hash(data, &out, .{}); }
