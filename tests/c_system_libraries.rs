@@ -161,6 +161,137 @@ fn has(answer: &Value, name: &str) -> bool {
 }
 
 #[test]
+fn mbedtls_verification_needs_one_typed_public_receiver() {
+    let source = r#"#include <mbedtls/lms.h>
+int inspect(void) {
+    mbedtls_lms_public_t state;
+    mbedtls_lms_public_init(&state);
+    if (mbedtls_lms_import_public_key(&state, data, sizeof(data)) != 0)
+        return 1;
+    if (mbedtls_lms_verify(&state, input, length, signature, size) != 0)
+        return 1;
+    return 0;
+}"#;
+    let verify = "mbedtls_lms_verify(&state, input, length, signature, size)";
+    let statement = format!("if ({verify} != 0)\n        return 1;");
+    for call in [
+        statement.as_str(),
+        &format!("if ({verify} == 0) return 0;"),
+        &format!("if ({verify}) return 1;"),
+        &format!("return {verify};"),
+        &format!("{verify};"),
+    ] {
+        let text = source.replace(&statement, call);
+        let answer = scan("inspect.c", &text);
+        let items = answer["findings"]["cryptography"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["name"] == "LMS")
+            .unwrap_or_else(|| panic!("{text}: {answer}"));
+        let sites = item["occurrences"].as_array().unwrap();
+        assert_eq!(sites.len(), 1, "{answer}");
+        assert_eq!(sites[0]["evidence"], "source", "{answer}");
+        assert_eq!(sites[0]["line"], 7, "{answer}");
+        assert_eq!(sites[0]["caller"], "inspect", "{answer}");
+        assert_eq!(sites[0]["symbol"], "mbedtls_lms_verify", "{answer}");
+    }
+    for (old, new) in [
+        ("#include <mbedtls/lms.h>", ""),
+        ("<mbedtls/lms.h>", "<project/lms.h>"),
+        ("<mbedtls/lms.h>", "<mbedtls /lms.h>"),
+        ("<mbedtls/lms.h>", "PROJECT_HEADER"),
+        ("mbedtls_lms_public_t", "struct unrelated"),
+        (
+            "mbedtls_lms_public_t state",
+            "int state; mbedtls_lms_public_t state",
+        ),
+        (
+            "mbedtls_lms_public_t state",
+            "mbedtls_lms_public_t first; mbedtls_lms_public_t state",
+        ),
+        (
+            "mbedtls_lms_public_t state;",
+            "mbedtls_lms_public_t *state;",
+        ),
+        ("mbedtls_lms_public_init(&state);", ""),
+        ("public_init(&state)", "public_init(&other)"),
+        ("public_init(&state)", "public_init(&state, other)"),
+        ("data, sizeof(data)", "data"),
+        ("data, sizeof(data)", "data, sizeof(data), other"),
+        (
+            "public_init(&state);",
+            "public_init(&state); mbedtls_lms_public_init(&state);",
+        ),
+        ("import_public_key(&state", "import_public_key(&other"),
+        ("import_public_key(&state", "load(&state"),
+        ("verify(&state", "verify(&other"),
+        ("verify(&state", "verify(state"),
+        ("length, signature, size", "length, signature"),
+        ("length, signature, size", "length, signature, size, extra"),
+        ("length, signature", "length, "),
+        ("if (mbedtls_lms_verify", "if (api.mbedtls_lms_verify"),
+        ("if (mbedtls_lms_verify", "if (api->mbedtls_lms_verify"),
+        ("mbedtls_lms_public_init", "api.mbedtls_lms_public_init"),
+        ("return 1;", "return 1; int state;"),
+        ("return 1;", "return 1; reset(&state);"),
+        ("return 1;", "return 1; { }"),
+        ("return 1;", "return 1; } int second(void) {"),
+        ("if (mbedtls_lms_verify", "if (false && mbedtls_lms_verify"),
+        (
+            "if (mbedtls_lms_import_public_key",
+            "if (api.mbedtls_lms_import_public_key",
+        ),
+        ("#include <mbedtls/lms.h>", "#include <mbedtls/lms.h> extra"),
+    ] {
+        let text = source.replacen(old, new, 1);
+        assert_ne!(text, source, "{old}");
+        let answer = scan("inspect.c", &text);
+        assert!(!has(&answer, "LMS"), "{text}: {answer}");
+    }
+    for expression in [
+        format!("sizeof({verify});"),
+        format!("_Generic(({verify}), int: 1);"),
+        format!("(void)sizeof({verify});"),
+        format!("_Static_assert(sizeof({verify}) > 0, \"type\");"),
+    ] {
+        let text = source.replace(&statement, &expression);
+        assert!(!has(&scan("inspect.c", &text), "LMS"), "{text}");
+    }
+    for other in [
+        "#define mbedtls_lms_verify project_verify",
+        "#undef mbedtls_lms_public_init",
+        "static int mbedtls_lms_verify(int n) { return n; }",
+        "static int mbedtls_lms_verify(int n);",
+        "int (mbedtls_lms_verify)(int);",
+        "typedef int mbedtls_lms_public_t;",
+        "void extra(void) { mbedtls_lms_verify(0); }",
+    ] {
+        for text in [format!("{other}\n{source}"), format!("{source}\n{other}")] {
+            assert!(!has(&scan("inspect.c", &text), "LMS"), "{text}");
+        }
+    }
+    let late = source.replace("#include <mbedtls/lms.h>", "");
+    assert!(!has(
+        &scan("late.c", &format!("{late}\n#include <mbedtls/lms.h>")),
+        "LMS"
+    ));
+    let unevaluated = source.replace("int inspect(void) {", "int inspect(void) { sizeof(({");
+    assert!(!has(
+        &scan("unevaluated.c", &format!("{unevaluated})); }}")),
+        "LMS"
+    ));
+    for condition in ["#if 0", "#ifdef BUILD"] {
+        let text = format!("{condition}\n{source}\n#endif");
+        assert!(!has(&scan("inspect.c", &text), "LMS"), "{text}");
+    }
+    for name in ["inspect.cpp", "inspect.C", "inspect.h"] {
+        assert!(!has(&scan(name, source), "LMS"), "{name}");
+    }
+    let local = "static int mbedtls_lms_verify(int n) { return n; }\nint f(void) { return mbedtls_lms_verify(0); }";
+    assert!(!has(&scan("local.c", local), "LMS"));
+}
+
+#[test]
 fn crypt_uses_the_setting_prefix() {
     for (setting, name) in [
         ("$6$salt$", "sha512crypt"),
