@@ -114,6 +114,12 @@ algorithms in them are findings of their own at the same place. Such a finding h
 evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
 is the script's `own-call`.
 
+In YAML and JSON, a single scalar `suite` in a uniquely named top-level `crypto`,
+`cryptography` or `tls` mapping can select a cipher, such as `AES-256-GCM`.
+The setting must appear directly in the mapping. A named TLS cipher suite in
+this field gives an unread reason. A command flag such as
+`--tls-min-version=VersionTLS12` keeps its own setting name and source line.
+
 ## Signature names and Android pins
 
 YAML, JSON and Java properties share the signature names in
@@ -122,6 +128,7 @@ with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
 Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type.
+The compact spellings `Falcon512` and `Falcon1024` also need one of these settings.
 Signature lists are read entry by entry. The report gives a reason for an
 unsupported choice or a newer signature name in a group of examples or excluded
 choices. It records the setting's location and omits its value.

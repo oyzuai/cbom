@@ -15,7 +15,7 @@ use super::{
     names, word, Format,
 };
 use crate::shortened;
-use std::{borrow::Cow, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc};
 
 /// More than any file has that people write.
 const MAX_SETTINGS: usize = 1 << 20;
@@ -47,6 +47,8 @@ struct Level {
     deep: u16,
     name: Rc<str>,
     is_item: bool,
+    /// A document's own mapping with a single scalar `suite`.
+    direct_suite: bool,
     tls: bool,
     named: bool,
     signature_excluded: bool,
@@ -97,6 +99,7 @@ impl Tree {
                 deep: 0,
                 name: "".into(),
                 is_item: false,
+                direct_suite: false,
                 tls: false,
                 named: false,
                 signature_excluded: false,
@@ -199,6 +202,7 @@ impl Tree {
             up,
             deep: above.deep + 1,
             is_item: name.is_none(),
+            direct_suite: false,
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             signature_excluded: above.signature_excluded
@@ -250,9 +254,13 @@ impl Tree {
     /// Kubernetes says in each document what it is. A document is its level and
     /// where its settings begin.
     pub(super) fn documents(&mut self, documents: &[(usize, usize)]) {
-        let ends = documents.iter().skip(1).map(|(_, start)| *start);
-        let ends: Vec<_> = ends.chain([self.leaves.len()]).collect();
-        for ((level, start), end) in documents.iter().zip(ends) {
+        let ends = documents
+            .iter()
+            .skip(1)
+            .copied()
+            .chain([(self.levels.len(), self.leaves.len())]);
+        for ((level, start), (next_level, end)) in documents.iter().zip(ends) {
+            self.mark_direct_suites(*level..next_level, *start..end);
             let leaves = &self.leaves[*start..end];
             let find = |up: &str, name: &str| {
                 leaves.iter().find(|leaf| {
@@ -290,6 +298,42 @@ impl Tree {
             };
             let thing = self.levels[*level].thing;
             self.things[thing] = made;
+        }
+    }
+
+    /// YAML and JSON retain their document mappings. Other readers may use a
+    /// tree level for the arguments to a function such as Terraform's `merge`.
+    fn mark_direct_suites(&mut self, levels: Range<usize>, leaves: Range<usize>) {
+        let document = levels.start;
+        if self.levels[document].is_item {
+            return;
+        }
+        for name in ["crypto", "cryptography", "tls"] {
+            let mut groups = levels.clone().skip(1).filter(|&at| {
+                let level = &self.levels[at];
+                level.up == document && level.name.eq_ignore_ascii_case(name)
+            });
+            let Some(group) = groups.next() else {
+                continue;
+            };
+            if self.levels[group].is_item || groups.next().is_some() {
+                continue;
+            }
+            let leaves = &self.leaves[leaves.clone()];
+            let mut suites = leaves
+                .iter()
+                .filter(|leaf| leaf.level == group && leaf.name.eq_ignore_ascii_case("suite"));
+            if suites.next().is_none() || suites.next().is_some() {
+                continue;
+            }
+            let other_group = leaves
+                .iter()
+                .any(|leaf| leaf.level == document && leaf.name.eq_ignore_ascii_case(name));
+            let other_suite = levels.clone().skip(1).any(|at| {
+                let level = &self.levels[at];
+                level.up == group && level.name.eq_ignore_ascii_case("suite")
+            });
+            self.levels[group].direct_suite = !other_group && !other_suite;
         }
     }
 
@@ -754,6 +798,28 @@ impl Tree {
                 },
                 signature_excluded || meaning::qualified_signature_group(name),
             );
+        }
+        if level.direct_suite && leaf.name.eq_ignore_ascii_case("suite") {
+            if !reader.value_fits(value) {
+                return reader.missed(setting.shown, line, meaning::TOO_MUCH);
+            }
+            let value = value.trim();
+            if matches!(value, "" | "null" | "~") {
+                return;
+            }
+            if meaning::is_open(value) {
+                return reader.missed(setting.shown, line, meaning::CHOSEN);
+            }
+            let is_literal = value.split(['-', '_']).all(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+            let algorithms = is_literal.then(|| names::algorithms(value)).flatten();
+            if let Some(algorithms) = algorithms.filter(|items| {
+                matches!(items.as_slice(), [one] if matches!(one.primitive, Some("block-cipher" | "stream-cipher" | "ae")))
+            }) {
+                return reader.set(&algorithms, setting.shown, line);
+            }
+            return reader.missed(setting.shown, line, UNKNOWN);
         }
         reader.scoped_setting(setting, signature_excluded);
     }
