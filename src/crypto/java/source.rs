@@ -2076,19 +2076,44 @@ impl<'a> Follower<'a> {
             if !is_member {
                 continue;
             }
-            let binding = if self.all.classes.contains_key(&import.class) {
-                let field = self.field(import.class, name);
-                if self.budget.is_spent() {
+            let class = import.class;
+            let binding = if let Some(&field) = self.all.fields.get(&(class, name)) {
+                FieldBinding::Source(field)
+            } else if self.all.classes.contains_key(&class) {
+                let line = self.line(class);
+                if self.budget.spend(2 * line.len()).is_none()
+                    || line.len() == MAX_LINE
+                    || line
+                        .iter()
+                        .any(|parent| !self.all.classes.contains_key(parent))
+                {
+                    // A field declared by an omitted ancestor could shadow a wildcard import.
                     return Some(FieldBinding::Unresolved);
                 }
+                let field = line
+                    .iter()
+                    .find_map(|parent| self.all.fields.get(&(*parent, name)));
                 let Some(field) = field else {
                     continue;
                 };
-                FieldBinding::Source(field)
+                FieldBinding::Source(*field)
             } else {
-                // The declaration is outside the checkout. A field use may refer
-                // to it even when the reader has no value for it.
-                FieldBinding::Outside(import.class)
+                let (owner, member) = (program.name(class), program.name(name));
+                if self.budget.spend(1 + owner.len() + member.len()).is_none() {
+                    return Some(FieldBinding::Unresolved);
+                }
+                let nested = format!("{owner}${member}");
+                if PLATFORM.contains(&nested.as_str())
+                    || is_other_owner(&nested)
+                    || libraries::is_accounted(&nested)
+                    || libraries::has_constants(&nested)
+                    || (platform_type(owner) || libraries::is_accounted(owner))
+                        && platform_method(owner, member, 1)
+                {
+                    continue;
+                }
+                // An unlisted member can still be a field whose value is unknown.
+                FieldBinding::Outside(class)
             };
             if found.is_some_and(|previous| previous != binding) {
                 return Some(FieldBinding::Unresolved);
