@@ -749,6 +749,7 @@ fn system_bindings<'a>(
             && is_declared(all, at)
             && (word.starts_with("OQS_")
                 || word.starts_with("wc_")
+                || word.starts_with("mbedtls_lms_")
                 || matches!(
                     word,
                     "EVP_get_digestbyname"
@@ -1432,6 +1433,10 @@ impl<'a> Reader<'a, '_> {
 
     /// A function of the project itself, by what its name says.
     fn defines(&mut self, own: &str, line: u32, whole: &str) {
+        // These names identify the library API, not project implementations.
+        if own.starts_with("mbedtls_lms_") {
+            return;
+        }
         let known = match function(own) {
             Some(Meaning::Uses(all)) => all.into_iter().map(|(one, _)| one).collect(),
             _ => Vec::from_iter(implementation(own)),
@@ -1477,6 +1482,21 @@ impl<'a> Reader<'a, '_> {
             _ => None,
         };
         if let Some(namespace) = namespace {
+            // A leading :: may name the global namespace. A preceding
+            // qualifier, as in vendor::Botan, names a different owner.
+            if namespace == "Botan"
+                && previous(1) == Some(&Sign(b':'))
+                && previous(2) == Some(&Sign(b':'))
+                && match previous(3) {
+                    Some(Word("const" | "return" | "new" | "using" | "typename" | "volatile")) => {
+                        false
+                    }
+                    Some(Word(_) | Sign(b'>' | b')' | b']')) => true,
+                    _ => false,
+                }
+            {
+                return Some(());
+            }
             let uses_namespace =
                 previous(1) == Some(&Word("namespace")) && previous(2) == Some(&Word("using"));
             let aliases_namespace =
@@ -1555,6 +1575,11 @@ impl<'a> Reader<'a, '_> {
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        if word.starts_with("mbedtls_lms_")
+            && (!plain || !is_call || self.local.contains(word) || self.values.contains_key(word))
+        {
+            return Some(());
+        }
         if plain && is_call {
             if let Some(&clients::Alias::OpenSsl(operation)) = self.client_macros.get(word) {
                 // Only one literal, not text inside another argument or expression.
@@ -2178,7 +2203,30 @@ impl<'a> Reader<'a, '_> {
         } else {
             None
         };
-        let meaning = system::cpp(namespace, class, method, inner);
+        let meaning = if namespace == "Botan"
+            && method.is_none()
+            && matches!(class, "ML_DSA_PrivateKey" | "ML_KEM_PrivateKey")
+        {
+            // Only a complete mode argument in a matching constructor
+            // selects a set. An enum in isolation may just be compared.
+            let start = open + usize::from(word(open).is_some());
+            let mode = start + 3;
+            let parameter = match (kind(start), kind(mode + 7)) {
+                (Some(Sign(b'(')), Some(Sign(b')'))) | (Some(Sign(b'{')), Some(Sign(b'}')))
+                    if word(start + 1).is_some()
+                        && kind(start + 2) == Some(&Sign(b','))
+                        && word(mode) == Some("Botan")
+                        && qualified(mode + 1)
+                        && qualified(mode + 4) =>
+                {
+                    system::botan_parameter(class, word(mode + 3), word(mode + 6))
+                }
+                _ => None,
+            };
+            Some(parameter.unwrap_or(Meaning::Unread(unread)))
+        } else {
+            system::cpp(namespace, class, method, inner)
+        };
         let place = || {
             place(
                 self.file,

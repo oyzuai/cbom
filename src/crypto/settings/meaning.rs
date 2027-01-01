@@ -953,7 +953,7 @@ impl Reader<'_, '_> {
         };
         let low = low(setting.name);
         if matches!(value, "" | "null" | "~" | "{}" | "[]")
-            || is_prose(&low) && !(low == "suite" && setting.named)
+            || is_prose(&low)
             || value.len() <= MAX_VALUE && is_hash(value)
         {
             return;

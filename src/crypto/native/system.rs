@@ -970,6 +970,19 @@ pub(super) fn selection_unread(by: By) -> &'static str {
     }
 }
 
+pub(super) fn botan_parameter(key: &str, mode: Option<&str>, set: Option<&str>) -> Option<Meaning> {
+    let algorithm = match (key, mode?, set?) {
+        ("ML_DSA_PrivateKey", "ML_DSA_Mode" | "DilithiumMode", "ML_DSA_4x4") => "ML-DSA-44",
+        ("ML_DSA_PrivateKey", "ML_DSA_Mode" | "DilithiumMode", "ML_DSA_6x5") => "ML-DSA-65",
+        ("ML_DSA_PrivateKey", "ML_DSA_Mode" | "DilithiumMode", "ML_DSA_8x7") => "ML-DSA-87",
+        ("ML_KEM_PrivateKey", "ML_KEM_Mode" | "KyberMode", "ML_KEM_512") => "ML-KEM-512",
+        ("ML_KEM_PrivateKey", "ML_KEM_Mode" | "KyberMode", "ML_KEM_768") => "ML-KEM-768",
+        ("ML_KEM_PrivateKey", "ML_KEM_Mode" | "KyberMode", "ML_KEM_1024") => "ML-KEM-1024",
+        _ => return None,
+    };
+    uses(algorithm, None)
+}
+
 pub(super) fn cpp(
     namespace: &str,
     class: &str,
@@ -1019,18 +1032,6 @@ pub(super) fn cpp(
         ("Botan", "DH_PrivateKey" | "DH_PublicKey") => "DH",
         ("Botan", "Ed25519_PrivateKey" | "Ed25519_PublicKey") => "Ed25519",
         ("Botan", "XMSS_PrivateKey" | "XMSS_PublicKey") => "XMSS",
-        ("Botan", "ML_DSA_Mode" | "DilithiumMode") => match method.unwrap_or_default() {
-            "ML_DSA_4x4" => "ML-DSA-44",
-            "ML_DSA_6x5" => "ML-DSA-65",
-            "ML_DSA_8x7" => "ML-DSA-87",
-            _ => return Some(Meaning::Unread(BOTAN)),
-        },
-        ("Botan", "ML_KEM_Mode" | "KyberMode") => match method.unwrap_or_default() {
-            "ML_KEM_512" => "ML-KEM-512",
-            "ML_KEM_768" => "ML-KEM-768",
-            "ML_KEM_1024" => "ML-KEM-1024",
-            _ => return Some(Meaning::Unread(BOTAN)),
-        },
         ("Botan", "get_cipher_mode") => return Some(Meaning::Chooses(0, By::BotanCppName)),
         ("Botan", "Sodium") if method.is_some_and(|method| method.starts_with("crypto_")) => {
             return method

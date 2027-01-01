@@ -245,6 +245,56 @@ fn native_wrappers_name_the_library_operations_they_use() {
 }
 
 #[test]
+fn lms_calls_need_a_library_function() {
+    for source in [
+        "static int mbedtls_lms_verify(int n) { return n; }\nint f(void) { return mbedtls_lms_verify(0); }",
+        "int f() { return mbedtls_lms_sign(0); }\nint mbedtls_lms_sign(int n) { return n; }",
+        "static int mbedtls_lms_generate_private_key(int n);",
+        "int f() { return obj.mbedtls_lms_verify(0); }",
+        "#define mbedtls_lms_verify(n) custom(n)\nint f() { return mbedtls_lms_verify(0); }",
+    ] {
+        let answer = scan("local.c", source);
+        assert!(!has(&answer, "LMS"), "{source}: {answer}");
+    }
+}
+
+#[test]
+fn botan_is_not_a_nested_namespace() {
+    for source in [
+        "namespace unrelated { namespace Botan { struct Ed25519_PublicKey {}; } }\nvoid f() { unrelated::Botan::Ed25519_PublicKey inert{}; }",
+        "void f() { ::unrelated::Botan::XMSS_PublicKey key(bytes); }",
+        "auto f() { return unrelated::Botan::AEAD_Mode::create(\"ChaCha20Poly1305\", dir); }",
+    ] {
+        let answer = scan("local.cpp", source);
+        assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]), "{source}: {answer}");
+    }
+    let answer = scan(
+        "real.cpp",
+        "void f() { ::Botan::Ed25519_PublicKey key(bytes); }",
+    );
+    assert!(has(&answer, "Ed25519"), "{answer}");
+}
+
+#[test]
+fn botan_modes_require_a_matching_key_constructor() {
+    for source in [
+        "auto f(Botan::ML_KEM_Mode m) { return m != Botan::ML_KEM_Mode::ML_KEM_512; }",
+        "void f() { auto label = Botan::ML_DSA_Mode::ML_DSA_4x4; }",
+        "void f() { local(rng, Botan::KyberMode::ML_KEM_512); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_KEM_Mode::ML_KEM_512); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_DSA_Mode::ML_DSA_4x4 == m); }",
+        "void f() { Botan::ML_DSA_PrivateKey k(rng, Botan::ML_DSA_Mode::ML_DSA_4x4",
+    ] {
+        let answer = scan("mode.cpp", source);
+        assert!(
+            !has(&answer, "ML-KEM-512") && !has(&answer, "ML-DSA-44"),
+            "{source}: {answer}"
+        );
+        assert_ne!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+}
+
+#[test]
 fn openssl_macro_wrappers_use_only_the_forwarded_argument() {
     let source_calls = |answer: &Value| {
         answer["findings"]["cryptography"]

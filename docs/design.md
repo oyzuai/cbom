@@ -935,9 +935,12 @@ are followed, within the shared limit of 32 client macros. A computed name
 leaves the selection open.
 
 The same name tables identify Mbed TLS LMS operations and Botan Ed25519
-and XMSS key classes in source and native imports. Botan's explicit ML-DSA
-and ML-KEM mode names in source identify the parameter set. An imported
-Kyber or Dilithium class alone cannot establish which mode was selected.
+and XMSS key classes in source and native imports. The source reader skips
+visible local definitions of the LMS functions and their calls. For Botan
+ML-DSA and ML-KEM private keys it reads the set from a matching constructor
+with a named generator and an explicit mode as the second argument. An
+enum value in a comparison or an imported Kyber or Dilithium class alone
+cannot establish which mode was selected.
 
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key

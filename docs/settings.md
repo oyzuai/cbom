@@ -115,8 +115,9 @@ evidence `config`. A command that a script runs, such as `openssl enc -aes-256-c
 is the script's `own-call`.
 
 An explicit version such as `TLSv1.3` in a setting ending in `tls` names
-the version. A `suite` under a cryptography section can name a cipher.
-At the top level `suite` can be the title of a test and is ignored.
+the version. A `suite` directly under `crypto`, `cryptography` or `tls` can
+name a cipher. The reader ignores top-level suite titles and those inside
+test and fixture sections.
 
 ## Signature names and Android pins
 
