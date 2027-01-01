@@ -12586,6 +12586,101 @@ fn code_of_its_own_is_never_said_to_be_read_completely() {
 }
 
 #[test]
+fn native_signature_imports_require_exact_external_symbols() {
+    for (symbol, name) in [
+        ("mbedtls_lms_verify", "LMS"),
+        ("mbedtls_lms_sign", "LMS"),
+        ("mbedtls_lms_generate_private_key", "LMS"),
+        ("_ZN5Botan17Ed25519_PublicKeyD1Ev", "Ed25519"),
+        ("_ZN5Botan18Ed25519_PrivateKeyD2Ev", "Ed25519"),
+        ("_ZN5Botan14XMSS_PublicKeyD0Ev", "XMSS"),
+        ("_ZN5Botan15XMSS_PrivateKeyD1Ev", "XMSS"),
+    ] {
+        let bytes = with_names(&[symbol], &[], b"text\0");
+        let answer = scan("app", &bytes, Limits::default());
+        let item = &answer["findings"]["cryptography"][0];
+        assert_eq!(item["name"], name, "{symbol}: {answer}");
+        let site = &item["occurrences"][0];
+        assert_eq!(site["symbol"], symbol, "{answer}");
+        assert_eq!(site["evidence"], "own-call", "{answer}");
+        let bytes = with_names(&[], &[symbol], symbol.as_bytes());
+        let answer = scan("app", &bytes, Limits::default());
+        assert!(
+            !answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["name"] == name),
+            "{symbol}: {answer}"
+        );
+    }
+    let bytes = with_names(
+        &[
+            "mbedtls_lms_verify_local",
+            "_ZN5Other17Ed25519_PublicKeyD1Ev",
+            "_ZN5Other5Botan17Ed25519_PublicKeyD1Ev",
+            "_ZN5Botan16Ed25519_PublicKeyD1Ev",
+            "_ZN5Botan17Ed25519_PublicKeyD1Evjunk",
+            "_ZN5Botan15XMSS_PrivateKey",
+            "_ZN5Botan15Kyber_PublicKeyD1Ev",
+        ],
+        &[],
+        b"mbedtls_lms_verify\0_ZN5Botan17Ed25519_PublicKeyD1Ev\0",
+    );
+    let answer = scan("app", &bytes, Limits::default());
+    assert_eq!(
+        answer["findings"]["cryptography"],
+        serde_json::json!([]),
+        "{answer}"
+    );
+}
+
+#[test]
+fn native_signature_imports_respect_the_library_that_provides_them() {
+    for (library, symbol, name, expected) in [
+        ("mbedcrypto.dll", "mbedtls_lms_verify", "LMS", true),
+        (
+            "botan-3.dll",
+            "_ZN5Botan17Ed25519_PublicKeyD1Ev",
+            "Ed25519",
+            true,
+        ),
+        ("other.dll", "mbedtls_lms_verify", "LMS", false),
+        ("botan-3.dll", "mbedtls_lms_verify", "LMS", false),
+        (
+            "other.dll",
+            "_ZN5Botan17Ed25519_PublicKeyD1Ev",
+            "Ed25519",
+            false,
+        ),
+        (
+            "mbedcrypto.dll",
+            "_ZN5Botan17Ed25519_PublicKeyD1Ev",
+            "Ed25519",
+            false,
+        ),
+    ] {
+        let bytes = loads_late(|at| {
+            let mut out = late_row(at + 64, at + 80);
+            out.extend([0; 32]);
+            out.extend(library.as_bytes());
+            out.resize(80, 0);
+            out.extend(u64::from(at + 96).to_le_bytes());
+            out.extend([0; 10]);
+            out.extend(symbol.bytes().chain([0]));
+            out
+        });
+        let answer = scan("app.exe", &bytes, Limits::default());
+        let found = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == name);
+        assert_eq!(found, expected, "{library} {symbol}: {answer}");
+    }
+}
+
+#[test]
 fn functions_that_are_handed_an_algorithm_say_that_it_is_not_told() {
     for name in ["BCryptCreateHash", "CRYPTO_gcm128_encrypt"] {
         let bytes = with_names(&[name], &[], b"text\0");

@@ -332,6 +332,33 @@ fn is_for_debuggers(object: &object::File) -> bool {
     takes_nothing && object.has_debug_symbols() && !is_loaded(object)
 }
 
+/// An external symbol can identify a key type without naming an operation.
+/// Limit C++ evidence to complete Itanium destructor names in namespace Botan.
+fn signature_import(name: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match name {
+        "mbedtls_lms_verify" => Some(("LMS", Some("verify"))),
+        "mbedtls_lms_sign" => Some(("LMS", Some("sign"))),
+        "mbedtls_lms_generate_private_key" => Some(("LMS", Some("keygen"))),
+        _ => {
+            let rest = name.strip_prefix("_ZN5Botan")?;
+            let (class, tail) = system::identifier(rest)?;
+            if rest.starts_with('0') || !matches!(tail, "D0Ev" | "D1Ev" | "D2Ev") {
+                return None;
+            }
+            match class {
+                "Ed25519_PublicKey" | "Ed25519_PrivateKey" => Some(("Ed25519", None)),
+                "XMSS_PublicKey" | "XMSS_PrivateKey" => Some(("XMSS", None)),
+                _ => None,
+            }
+        }
+    }
+}
+
+struct ImportOwner {
+    library: Option<system::Library>,
+    signature_conflict: bool,
+}
+
 /// The functions that a file names.
 #[derive(Default)]
 struct Names {
@@ -356,10 +383,37 @@ struct Names {
     /// ELF copies these imported descriptor objects to addresses in the program.
     descriptors: BTreeMap<u64, String>,
     /// The library named by the import, if it is one of the system libraries.
-    owners: BTreeMap<String, Option<system::Library>>,
+    owners: BTreeMap<String, ImportOwner>,
 }
 
 impl Names {
+    fn owner(&mut self, name: &str, path: &str, room: &mut usize) -> Result<(), &'static str> {
+        let library = system::Library::of(path);
+        let signature_conflict = match signature_import(name) {
+            Some(("LMS", _)) => {
+                let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                !is_one_of(base, &["mbedcrypto", "libmbedcrypto"])
+            }
+            Some(_) => library != Some(system::Library::Botan),
+            None => false,
+        };
+        if let Some(previous) = self.owners.get_mut(name) {
+            previous.library = library;
+            // The same spelling can be imported from more than one provider.
+            previous.signature_conflict |= signature_conflict;
+        } else {
+            keep(room, name)?;
+            self.owners.insert(
+                name.to_owned(),
+                ImportOwner {
+                    library,
+                    signature_conflict,
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn read(object: &object::File, file: &File) -> Result<Self, Cow<'static, str>> {
         let mut names = Self::default();
         let apple = object.format() == object::BinaryFormat::MachO;
@@ -465,10 +519,14 @@ impl Names {
             names.needs = found.into_iter().filter(|name| !name.is_empty()).collect();
         }
         if object.format() != object::BinaryFormat::Pe
-            && names
+            && (names
                 .needs
                 .iter()
                 .any(|name| system::Library::of(name).is_some())
+                || names
+                    .calls
+                    .iter()
+                    .any(|name| signature_import(name).is_some()))
         {
             file.budget.spend(file.bytes.len()).ok_or(WORK)?;
             let imports = object.imports();
@@ -490,12 +548,11 @@ impl Names {
                     .spend(name.len() + library.len() + 32)
                     .ok_or(WORK)?;
                 let name = String::from_utf8_lossy(name);
-                let owner = system::Library::of(&String::from_utf8_lossy(library));
-                let key = plain(&name, apple);
-                if !names.owners.contains_key(key) {
-                    keep(&mut room, key)?;
-                }
-                names.owners.insert(key.to_owned(), owner);
+                names.owner(
+                    plain(&name, apple),
+                    &String::from_utf8_lossy(library),
+                    &mut room,
+                )?;
             }
         }
         let offered = std::mem::take(&mut names.offers);
@@ -591,10 +648,7 @@ impl Names {
                 );
             }
             insert(&mut self.calls, room, &name)?;
-            if !self.owners.contains_key(&name) {
-                keep(room, &name)?;
-            }
-            self.owners.insert(name, system::Library::of(library));
+            self.owner(&name, library, room)?;
         } else if is_known(library) {
             insert(&mut self.by_number, room, &library.to_ascii_lowercase())?;
         }
@@ -724,7 +778,17 @@ fn found(
         if is_windows && cng_selector(name).is_some() && !names.cng.contains(name) {
             return None;
         }
-        let named = names.owners.get(name).copied();
+        let provider = names.owners.get(name);
+        if let Some((algorithm, action)) = signature_import(name) {
+            if !provider.is_some_and(|p| p.signature_conflict)
+                && !names.offers.contains(name)
+                && !names.has.contains_key(name)
+            {
+                let algorithm = super::algorithms::named(algorithm)?;
+                return Some((name, Meaning::Uses(vec![(algorithm, action)]), used));
+            }
+        }
+        let named = provider.map(|p| p.library);
         let owner = named.flatten();
         let possible = if named.is_none() {
             libraries
