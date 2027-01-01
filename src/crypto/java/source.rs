@@ -142,6 +142,13 @@ enum Kind {
 /// A field, method or class by its file and its number there.
 type At = (usize, u32);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldBinding {
+    Source(At),
+    Outside(Name),
+    Unresolved,
+}
+
 /// What a call can reach.
 enum Target {
     /// Source candidates and a possible inherited platform owner.
@@ -1686,11 +1693,14 @@ impl<'a> Follower<'a> {
                 Kind::Class(class) => program.name(class) == KEY_PROPERTIES,
                 _ => false,
             },
-            _ => {
-                let classes = self.imported(program, at.0, name);
-                let mut classes = classes.into_iter();
-                classes.any(|(class, _)| program.name(class) == KEY_PROPERTIES)
-            }
+            _ => match self.explicit_java_field(program, at.0, name) {
+                Some(FieldBinding::Outside(class)) => program.name(class) == KEY_PROPERTIES,
+                Some(_) => false,
+                None => self
+                    .imported(program, at.0, name)
+                    .into_iter()
+                    .any(|(class, _)| program.name(class) == KEY_PROPERTIES),
+            },
         };
         is_there.then(|| program.number(text))
     }
@@ -2035,12 +2045,57 @@ impl<'a> Follower<'a> {
                 return Some(field);
             }
         }
-        for (class, name) in self.imported(program, at.0, name) {
-            if let Some(field) = self.field(class, name) {
-                return Some(field);
-            }
+        if let Some(field) = self.explicit_java_field(program, at.0, name) {
+            return match field {
+                FieldBinding::Source(field) => Some(field),
+                _ => None,
+            };
         }
-        None
+        self.imported(program, at.0, name)
+            .into_iter()
+            .find_map(|(class, name)| self.field(class, name))
+    }
+
+    /// In Java a field imported by name shadows fields imported on demand (JLS 6.4.1).
+    fn explicit_java_field(
+        &self,
+        program: &mut Program,
+        file: usize,
+        name: Name,
+    ) -> Option<FieldBinding> {
+        if self.unit(file).is_kotlin {
+            return None;
+        }
+        let imports = self.imports(program, file);
+        let named = imports.named.get(&name)?;
+        if self.budget.spend(4 + 8 * named.len()).is_none() {
+            return Some(FieldBinding::Unresolved);
+        }
+        let mut found = None;
+        for (import, is_member) in named {
+            if !is_member {
+                continue;
+            }
+            let binding = if self.all.classes.contains_key(&import.class) {
+                let field = self.field(import.class, name);
+                if self.budget.is_spent() {
+                    return Some(FieldBinding::Unresolved);
+                }
+                let Some(field) = field else {
+                    continue;
+                };
+                FieldBinding::Source(field)
+            } else {
+                // The declaration is outside the checkout. A field use may refer
+                // to it even when the reader has no value for it.
+                FieldBinding::Outside(import.class)
+            };
+            if found.is_some_and(|previous| previous != binding) {
+                return Some(FieldBinding::Unresolved);
+            }
+            found = Some(binding);
+        }
+        found
     }
 
     /// What a file imports, by the names that it has there.
@@ -4785,11 +4840,21 @@ impl<'a> Follower<'a> {
         name: Name,
         can_be_unlisted: bool,
     ) -> Option<(Name, Name)> {
+        if let Some(field) = self.explicit_java_field(program, file, name) {
+            return match field {
+                FieldBinding::Outside(class) => Some((class, name)),
+                _ => None,
+            };
+        }
         let imports = self.imports(program, file);
         let has_fields = |class| {
             !self.all.classes.contains_key(&class) && libraries::has_constants(program.name(class))
         };
-        if let Some(named) = imports.named.get(&name) {
+        if let Some(named) = imports
+            .named
+            .get(&name)
+            .filter(|_| self.unit(file).is_kotlin)
+        {
             self.budget.spend(named.len())?;
             let (one, _) = named
                 .iter()
