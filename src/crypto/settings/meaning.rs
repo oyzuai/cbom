@@ -559,7 +559,8 @@ impl Reader<'_, '_> {
         if is_prose(&name) || is_secret(&name) {
             return false;
         }
-        let tls = is_tls(shown) || super::tls_groups::selector(&name, false);
+        let tls =
+            std::cell::LazyCell::new(|| is_tls(shown) || super::tls_groups::selector(&name, false));
         let value = value.trim().trim_matches(['\'', '"']).trim();
         let mut words = value
             .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ':'))
@@ -568,7 +569,7 @@ impl Reader<'_, '_> {
         if words.peek().is_none()
             || !words.all(|word| {
                 names::go_curve(word).is_some()
-                    && (tls || matches!(word, "CurveP256" | "CurveP384" | "CurveP521"))
+                    && (*tls || matches!(word, "CurveP256" | "CurveP384" | "CurveP521"))
             })
         {
             return false;
