@@ -941,6 +941,16 @@ each side starts with the braces that were open before it. Functions are named a
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
+A direct `<openssl/evp.h>` or `<openssl/ssl.h>` include can establish a
+single one-argument macro forwarding to `EVP_get_digestbyname` or
+`EVP_get_cipherbyname`, or between two `NULL` arguments to `EVP_MD_fetch`
+or `EVP_CIPHER_fetch`. Any other directive except includes or a second
+selector spelling rules out this extra evidence. The call must be a
+complete statement or return a single ordinary string selection in a named
+function. The reader checks up to 512 bytes of each spelling and looks
+back 128 tokens for the caller. Existing library-name evidence and
+unresolved-choice notes remain.
+
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key
 argument directly constructs an RSA or EC key through a recognized OpenSSL
