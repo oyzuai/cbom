@@ -6,7 +6,7 @@ use super::{
     native::{self, Meaning},
     Cryptography, Evidence, File, Occurrence,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const LIMIT: &str = "has more Zig source than could be followed";
 const OPEN: &str = "selects cryptography in Zig that could not be followed";
@@ -179,7 +179,7 @@ fn word<'a>(all: &[Token<'a>], i: usize) -> &'a str {
 
 type Aliases<'a> = Vec<HashMap<&'a str, String>>;
 
-fn path(all: &[Token], i: usize, aliases: &Aliases) -> Option<(String, usize)> {
+fn path(all: &[Token], i: usize, aliases: &[HashMap<&str, String>]) -> Option<(String, usize)> {
     let first = word(all, i);
     let (mut name, mut end) = if first == "@import"
         && word(all, i + 1) == "("
@@ -207,6 +207,120 @@ fn path(all: &[Token], i: usize, aliases: &Aliases) -> Option<(String, usize)> {
         end += 2;
     }
     Some((name, end))
+}
+
+// These operations require a direct file-level standard library import
+// and, optionally, one alias of its signing namespace. Keep the roots
+// separate from general aliases so a type or method alias cannot qualify.
+struct Namespaces<'a> {
+    roots: HashMap<&'a str, String>,
+    ambiguous: HashSet<&'a str>,
+}
+
+fn namespaces<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    entries: &[usize],
+) -> Result<Namespaces<'a>, &'static str> {
+    let at = |i| word(all, i);
+    let mut bindings = HashMap::new();
+    for &i in entries {
+        let start = value(all, i);
+        if at(i) != "const" || at(start - 1) != "=" || at(i + 1) == "_" {
+            continue;
+        }
+        let direct = (start..start + 5)
+            .map(at)
+            .eq(["@import", "(", "\"std\"", ")", ";"]);
+        let sign = (start + 1..start + 6)
+            .map(at)
+            .eq([".", "crypto", ".", "sign", ";"]);
+        if direct || sign {
+            file.budget.spend(192).ok_or(LIMIT)?;
+            bindings.insert(at(i + 1), i);
+        }
+    }
+
+    let mut roots = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    if bindings.is_empty() {
+        return Ok(Namespaces { roots, ambiguous });
+    }
+    // Require every other spelling to be a dotted use or a member.
+    // This excludes parameters, captures and rebindings without guessing
+    // where a function signature ends. Escaped identifiers can alias names.
+    file.budget
+        .spend(all.len() + file.bytes.len())
+        .ok_or(LIMIT)?;
+    for (i, token) in all.iter().enumerate() {
+        if token.text == "@" && at(i + 1).starts_with('"') {
+            ambiguous.extend(bindings.keys().copied());
+            break;
+        }
+        if let Some(&index) = bindings.get(token.text) {
+            if i != index + 1 && at(i + 1) != "." && (i == 0 || at(i - 1) != ".") {
+                ambiguous.insert(token.text);
+            }
+        }
+    }
+    for (&name, &i) in &bindings {
+        let base = at(value(all, i));
+        if base == "@import" {
+            roots.insert(name, "std".to_owned());
+        } else if bindings
+            .get(base)
+            .is_some_and(|&j| at(value(all, j)) == "@import")
+        {
+            roots.insert(name, "std.crypto.sign".to_owned());
+            if ambiguous.contains(base) {
+                ambiguous.insert(name);
+            }
+        }
+    }
+    Ok(Namespaces { roots, ambiguous })
+}
+
+impl Namespaces<'_> {
+    fn operation(&self, all: &[Token], i: usize) -> Option<(String, usize, Algorithm)> {
+        if !matches!(word(all, i + 2), "crypto" | "mldsa" | "ecdsa")
+            || !self.roots.contains_key(word(all, i))
+        {
+            return None;
+        }
+        let (raw, end) = path(all, i, std::slice::from_ref(&self.roots))?;
+        if word(all, end) != "(" {
+            return None;
+        }
+        let (ty, method) = raw.strip_prefix("std.crypto.")?.rsplit_once('.')?;
+        let algorithm = match method {
+            "create" | "init" => named(match ty {
+                "auth.hmac.HmacMd5" => "HMAC-MD5",
+                "auth.hmac.HmacSha1" => "HMAC-SHA-1",
+                "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
+                "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
+                "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
+                "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
+                _ => return None,
+            })?,
+            "generate" | "generateDeterministic" => match ty.strip_suffix(".KeyPair")? {
+                "sign.mldsa.MLDSA44" => named("ML-DSA-44")?,
+                "sign.mldsa.MLDSA65" => named("ML-DSA-65")?,
+                "sign.mldsa.MLDSA87" => named("ML-DSA-87")?,
+                "sign.ecdsa.EcdsaP256Sha256" | "sign.ecdsa.EcdsaP256Sha3_256" => {
+                    named("ECDSA")?.with(Some("P-256"))
+                }
+                "sign.ecdsa.EcdsaP384Sha384" | "sign.ecdsa.EcdsaP384Sha3_384" => {
+                    named("ECDSA")?.with(Some("P-384"))
+                }
+                "sign.ecdsa.EcdsaSecp256k1Sha256" | "sign.ecdsa.EcdsaSecp256k1Sha256oSha256" => {
+                    named("ECDSA-secp256k1")?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some((raw, end, algorithm))
+    }
 }
 
 fn include(all: &[Token]) -> bool {
@@ -358,6 +472,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 
     let mut open = false;
     let mut declarations = declarations(file, &all)?;
+    let qualified = namespaces(file, &all, declarations.get(&0).map_or(&[], Vec::as_slice))?;
     let mut containers = vec![true];
     resolve(file, &all, declarations.remove(&0), &mut scopes, &mut open)?;
     for (i, t) in all.iter().enumerate() {
@@ -406,7 +521,28 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         if i > 0 && at(i - 1) == "." {
             continue;
         }
-        let Some((name, end)) = path(&all, i, &scopes) else {
+        let place = |symbol: &str| Occurrence {
+            evidence: Evidence::Source,
+            location: file.path.to_owned(),
+            line: Some(t.line),
+            symbol: symbol.to_owned(),
+            caller: None,
+            source: None,
+        };
+        let resolved = path(&all, i, &scopes);
+        if let Some((raw, end, algorithm)) = qualified.operation(&all, i) {
+            file.budget.spend(raw.len() + 64).ok_or(LIMIT)?;
+            if !qualified.ambiguous.contains(t.text)
+                && resolved
+                    .as_ref()
+                    .is_some_and(|(name, stop)| *name == raw && *stop == end)
+            {
+                into.found(algorithm, None, place(&raw));
+                continue;
+            }
+            open = true;
+        }
+        let Some((name, end)) = resolved else {
             continue;
         };
         if name.is_empty() {
@@ -417,14 +553,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             continue;
         }
         file.budget.spend(name.len() + 64).ok_or(LIMIT)?;
-        let place = |symbol: &str| Occurrence {
-            evidence: Evidence::Source,
-            location: file.path.to_owned(),
-            line: Some(t.line),
-            symbol: symbol.to_owned(),
-            caller: None,
-            source: None,
-        };
         if name.starts_with("std.crypto.") {
             if let Some(algorithm) = choice(&name) {
                 into.found(algorithm, None, place(&name));

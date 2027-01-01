@@ -17352,6 +17352,236 @@ fn f() void {
 }
 
 #[test]
+fn zig_qualified_calls_retain_the_resolved_symbol_and_source_line() {
+    let source = br#"const std = @import("std");
+const sign = std.crypto.sign;
+fn f() void {
+    std.crypto.hash.sha2.Sha256.hash(data, &out, .{});
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&out, data, key);
+    _ = std.crypto.auth.hmac.sha2.HmacSha512.init(key);
+    _ = sign.Ed25519.KeyPair.generate(io);
+    _ = sign.mldsa.MLDSA65.KeyPair.generate(io);
+    _ = sign.ecdsa.EcdsaP256Sha256.KeyPair.generate(io);
+    _ = std.crypto.sign.mldsa.MLDSA87.KeyPair.generate(io);
+}"#;
+    let answer = scan("qualified.zig", source, Limits::default());
+    for (name, line, path) in [
+        ("SHA-256", 4, "hash.sha2.Sha256.hash"),
+        ("HMAC-SHA-256", 5, "auth.hmac.sha2.HmacSha256.create"),
+        ("HMAC-SHA-512", 6, "auth.hmac.sha2.HmacSha512.init"),
+        ("Ed25519", 7, "sign.Ed25519.KeyPair.generate"),
+        ("ML-DSA-65", 8, "sign.mldsa.MLDSA65.KeyPair.generate"),
+        (
+            "ECDSA-P-256",
+            9,
+            "sign.ecdsa.EcdsaP256Sha256.KeyPair.generate",
+        ),
+        ("ML-DSA-87", 10, "sign.mldsa.MLDSA87.KeyPair.generate"),
+    ] {
+        assert!(
+            answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    let site = &item["occurrences"][0];
+                    item["name"] == name
+                        && site["line"] == line
+                        && site["evidence"] == "source"
+                        && site["symbol"] == format!("std.crypto.{path}")
+                }),
+            "{name}: {answer}"
+        );
+    }
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn zig_qualified_named_operations_preserve_parameters() {
+    for (call, expected) in [
+        ("auth.hmac.HmacMd5.init(key)", "HMAC-MD5"),
+        ("auth.hmac.HmacSha1.init(key)", "HMAC-SHA-1"),
+        ("auth.hmac.sha2.HmacSha224.init(key)", "HMAC-SHA-224"),
+        ("auth.hmac.sha2.HmacSha384.init(key)", "HMAC-SHA-384"),
+        (
+            "sign.mldsa.MLDSA44.KeyPair.generateDeterministic(seed)",
+            "ML-DSA-44",
+        ),
+        (
+            "sign.ecdsa.EcdsaP256Sha3_256.KeyPair.generate(io)",
+            "ECDSA-P-256",
+        ),
+        (
+            "sign.ecdsa.EcdsaP384Sha384.KeyPair.generate(io)",
+            "ECDSA-P-384",
+        ),
+        (
+            "sign.ecdsa.EcdsaP384Sha3_384.KeyPair.generate(io)",
+            "ECDSA-P-384",
+        ),
+        (
+            "sign.ecdsa.EcdsaSecp256k1Sha256.KeyPair.generate(io)",
+            "ECDSA-secp256k1",
+        ),
+        (
+            "sign.ecdsa.EcdsaSecp256k1Sha256oSha256.KeyPair.generate(io)",
+            "ECDSA-secp256k1",
+        ),
+    ] {
+        let source = format!(
+            r#"fn useIt() void {{ _ = lib.crypto.{call}; }}
+const lib = @import("std");"#
+        );
+        let answer = scan("choices.zig", source.as_bytes(), Limits::default());
+        let item = &answer["findings"]["cryptography"][0];
+        assert_eq!(item["name"], expected, "{call}: {answer}");
+        assert_eq!(item["occurrences"][0]["line"], 1, "{call}: {answer}");
+    }
+}
+
+#[test]
+fn zig_qualified_namespaces_allow_only_an_exact_type_annotation() {
+    for (root, alias) in [(": type", ""), ("", ": type"), (": type", ": type")] {
+        let text = format!(
+            r#"const lib{root} = @import("std");
+const sig{alias} = lib.crypto.sign;
+fn f(seed: [32]u8) void {{
+    _ = lib.crypto.auth.hmac.sha2.HmacSha256.init("key");
+    _ = sig.mldsa.MLDSA65.KeyPair.generateDeterministic(seed);
+}}"#
+        );
+        let answer = scan("typed.zig", text.as_bytes(), Limits::default());
+        for (name, line) in [("HMAC-SHA-256", 4), ("ML-DSA-65", 5)] {
+            assert!(
+                answer["findings"]["cryptography"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|found| {
+                        found["name"] == name && found["occurrences"][0]["line"] == line
+                    }),
+                "{text}: {answer}"
+            );
+        }
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+    for (root, alias) in [
+        (
+            "const lib: Other = @import(\"std\");",
+            "const sig: type = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const sig: Other = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"foreign\");",
+            "const sig: type = lib.crypto.sign;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const s = lib.crypto.sign; const sig: type = s;",
+        ),
+        (
+            "const lib: type = @import(\"std\");",
+            "const sig: type = lib.crypto.sign; fn g(comptime sig: type) void {}",
+        ),
+    ] {
+        let text = format!(
+            "{root}\n{alias}\nfn f() void {{ _ = sig.mldsa.MLDSA65.KeyPair.generate(io); }}"
+        );
+        let answer = scan("other.zig", text.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "ML-DSA"), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn zig_qualified_calls_need_unique_file_bindings() {
+    for other in [
+        "fn g(comptime sig: type) void {}",
+        "fn g(comptime lib: type) error{Other}!void {}",
+        "fn g() void { const sig = @import(\"mock\"); }",
+        "fn g() void { const lib = @import(\"mock\"); }",
+        "fn g() void { if (item) |sig| {} }",
+        "fn g() void { for (items) |*lib| {} }",
+        "fn g() void { const @\"sig\" = Mock; }",
+        "fn g() void { sig = Mock; }",
+    ] {
+        let source = format!(
+            r#"const lib = @import("std");
+const sig = lib.crypto.sign;
+fn f() void {{ _ = sig.mldsa.MLDSA65.KeyPair.generate(io); }}
+{other}"#
+        );
+        let answer = scan("conflict.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "ML-DSA"), "{other}: {answer}");
+        assert_ne!(state(&answer), "covered", "{other}: {answer}");
+    }
+    for body in [
+        "fn f(comptime lib: type) error{Synthetic}!void { _ = lib.crypto.auth.hmac.sha2.HmacSha256.init(key); }",
+        "fn f(comptime lib: type) @TypeOf(lib.crypto.auth.hmac.sha2.HmacSha256.init(key)) {}",
+        "fn f() void { const lib = Mock; _ = lib.crypto.auth.hmac.sha2.HmacSha256.init(key); }",
+        "fn f() void { if (x) |lib| { _ = lib.crypto.auth.hmac.sha2.HmacSha256.init(key); } }",
+    ] {
+        let source = format!("const lib = @import(\"std\");\n{body}");
+        let answer = scan("hidden.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "HMAC"), "{body}: {answer}");
+        assert_ne!(state(&answer), "covered", "{body}: {answer}");
+    }
+    let source = br#"const lib = @import("std");
+const sig = lib.crypto.sign;
+fn f() void { _ = sig.mldsa.MLDSA65.KeyPair.generate(io); }"#;
+    let answer = scan("unique.zig", source, Limits::default());
+    assert!(finds(&answer, "ML-DSA-65"), "{answer}");
+}
+
+#[test]
+fn zig_qualified_calls_exclude_shortcuts_and_unrelated_names() {
+    let source = br#"const std = @import("std");
+const sign = std.crypto.sign;
+const Mac = std.crypto.auth.hmac.sha2.HmacSha256;
+const Pair = sign.mldsa.MLDSA65.KeyPair;
+const generate = Pair.generate;
+const Again = sign;
+const crypto = std.crypto;
+const other = @import("foreign");
+const unused = sign.ecdsa.EcdsaP256Sha256;
+fn f() void {
+    Mac.create(&out, data, key);
+    _ = Pair.generate(io);
+    _ = generate(io);
+    _ = Again.mldsa.MLDSA65.KeyPair.generate(io);
+    _ = crypto.auth.hmac.sha2.HmacSha256.init(key);
+    _ = @import("std").crypto.auth.hmac.sha2.HmacSha256.init(key);
+    _ = other.crypto.auth.hmac.sha2.HmacSha256.init(key);
+    _ = sign.ecdsa.EcdsaP256Sha256.PublicKey.generate(io);
+    _ = sign.mldsa.MLDSA65.KeyPair.init(io);
+    _ = std.crypto.auth.hmac.sha2.HmacSha256.KeyPair.init(key);
+}
+"#;
+    let answer = scan("other.zig", source, Limits::default());
+    assert_eq!(
+        answer["findings"]["cryptography"],
+        serde_json::json!([]),
+        "{answer}"
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+    for result in ["error{Synthetic}!void", "@TypeOf(Mac.init(key))"] {
+        let source = format!(
+            r#"const Mac = @import("std").crypto.auth.hmac.sha2.HmacSha256;
+const Box = struct {{
+    fn other(comptime Mac: type) {result} {{ _ = Mac.init(key); }}
+    tag: @TypeOf(Mac.init(key)),
+}};
+fn after() void {{ _ = Mac.init(key); }}"#
+        );
+        let answer = scan("short.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "HMAC"), "{answer}");
+        assert_ne!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
 fn zig_container_aliases_do_not_depend_on_declaration_order() {
     let source = br#"
 fn f() void { H.hash(data, &out, .{}); }
