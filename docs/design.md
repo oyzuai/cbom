@@ -921,6 +921,14 @@ each side starts with the braces that were open before it. Functions are named a
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
+A one-argument macro can forward a single literal
+to `EVP_get_digestbyname` or `EVP_get_cipherbyname`, or between two
+`NULL` arguments to `EVP_MD_fetch` or `EVP_CIPHER_fetch`. The source
+location is the macro call, including in an initializer. This requires a visible OpenSSL EVP or SSL
+header and an unconditional definition in the same file. A local
+replacement of the target prevents attribution. A computed argument
+leaves the choice open. The shared limit is 32 client macros.
+
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key
 argument directly constructs an RSA or EC key through a recognized OpenSSL

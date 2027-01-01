@@ -68,6 +68,14 @@ impl Headers {
 pub(super) enum Alias<'a> {
     Header(String),
     Forward(&'a str),
+    OpenSsl(&'a str),
+}
+
+pub(super) fn openssl_selector(name: &str) -> bool {
+    matches!(
+        name,
+        "EVP_get_digestbyname" | "EVP_get_cipherbyname" | "EVP_MD_fetch" | "EVP_CIPHER_fetch"
+    )
 }
 
 impl<'a> Reader<'a, '_> {
@@ -85,6 +93,11 @@ impl<'a> Reader<'a, '_> {
             return Some(false);
         };
         self.client_macros.remove(name);
+        // A later replacement changes every wrapper that uses this name,
+        // even when the preprocessor definition is empty.
+        if openssl_selector(name) {
+            self.local.insert(name);
+        }
         if !unconditional || body.len() > 20 || name.len() > 128 {
             return Some(false);
         }
@@ -92,6 +105,16 @@ impl<'a> Reader<'a, '_> {
         let parts: Vec<_> = body.iter().map(|t| &t.kind).collect();
         let alias = match parts.as_slice() {
             [Text(path)] if path.len() <= 96 => Alias::Header(path.clone()),
+            [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_get_digestbyname" | "EVP_get_cipherbyname")), Sign(b'('), Word(value), Sign(b')')]
+            | [Sign(b'('), Word(arg), Sign(b')'), Word(call @ ("EVP_MD_fetch" | "EVP_CIPHER_fetch")), Sign(b'('), Word("NULL"), Sign(b','), Word(value), Sign(b','), Word("NULL"), Sign(b')')]
+                if self.openssl_target(call)
+                    && value == arg
+                    && arg != call
+                    && *arg != "NULL"
+                    && name != *call =>
+            {
+                Alias::OpenSsl(call)
+            }
             [Sign(b'<'), .., Sign(b'>')] => {
                 let Some(path) = super::headers::angle_path(&body[1..body.len() - 1]) else {
                     return Some(false);
@@ -134,7 +157,7 @@ impl<'a> Reader<'a, '_> {
                 .insert("has more client macros than are followed");
             return Some(false);
         }
-        let forwarded = matches!(alias, Alias::Forward(_));
+        let forwarded = matches!(alias, Alias::Forward(_) | Alias::OpenSsl(_));
         // Only a parenthesis touching the name defines a function-like macro.
         let end = name.as_ptr().addr() - self.source.as_ptr().addr() + name.len();
         if forwarded && self.source.as_bytes().get(end) != Some(&b'(') {
@@ -146,6 +169,10 @@ impl<'a> Reader<'a, '_> {
 }
 
 impl Reader<'_, '_> {
+    pub(super) fn openssl_target(&self, call: &str) -> bool {
+        self.openssl && !self.local.contains(call)
+    }
+
     pub(super) fn client(&mut self, at: usize, word: &str, caller: Option<&str>) -> Option<()> {
         let h = &self.clients;
         let kind = |at: usize| self.all.get(at).map(|t| &t.kind);

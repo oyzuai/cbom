@@ -210,6 +210,150 @@ fn cpp_library_types_and_selectors() {
 }
 
 #[test]
+fn openssl_macro_wrappers_use_only_the_forwarded_argument() {
+    let source_calls = |answer: &Value| {
+        answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["occurrences"].as_array().into_iter().flatten())
+            .filter(|place| place["evidence"] == "source")
+            .map(|place| place["line"].as_u64().unwrap())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let source = r#"#include <openssl/evp.h>
+#define DIGEST(n) EVP_get_digestbyname(n)
+#define CIPHER(n) EVP_CIPHER_fetch(NULL, n, NULL)
+void call(void) {
+    DIGEST("sha384");
+    CIPHER("aes-192-cbc");
+    DIGEST(dynamic_name);
+    DIGEST("md5", flags);
+    local.DIGEST("sha256");
+    CIPHER("md5");
+    DIGEST("aes-128-ctr");
+}
+#define UNSHIPPED DIGEST("md5")
+#if 0
+void off(void) { DIGEST("sha256"); }
+#endif
+#undef DIGEST
+#undef CIPHER
+#define CIPHER(n) other(n)
+void unrelated(void) { DIGEST("sha1"); CIPHER("aes-128-gcm"); }
+#if 0
+#define PICK(n) EVP_get_digestbyname(n)
+#endif
+void inactive(void) { PICK("sha224"); }
+"#;
+    let answer = scan("wrapper.c", source);
+    assert_eq!(source_calls(&answer), [5, 6].into(), "{answer}");
+    assert!(
+        has(&answer, "SHA-384") && has(&answer, "AES-CBC-192"),
+        "{answer}"
+    );
+    assert!(
+        !has(&answer, "SHA-1") && !has(&answer, "AES-GCM-128"),
+        "{answer}"
+    );
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+
+    let other = scan(
+        "local.c",
+        r#"#define PICK(n) EVP_get_digestbyname(n)
+void call(void) { PICK("sha512"); }
+"#,
+    );
+    assert!(source_calls(&other).is_empty(), "{other}");
+
+    let shadow = scan(
+        "shadow.cpp",
+        r#"#include <openssl/evp.h>
+#define EVP_get_digestbyname(n) custom(n)
+#define PICK(n) EVP_get_digestbyname(n)
+void call() { PICK("sha512"); }
+"#,
+    );
+    assert!(source_calls(&shadow).is_empty(), "{shadow}");
+
+    for definition in [
+        "#define EVP_get_digestbyname(n) custom(n)",
+        "#define EVP_get_digestbyname custom",
+        "#define EVP_get_digestbyname",
+        "#undef EVP_get_digestbyname",
+        "static void (*EVP_get_digestbyname)(const char *);",
+        "static int EVP_get_digestbyname(const char *n) { return 0; }",
+    ] {
+        let source = format!(
+            r#"#include <openssl/evp.h>
+#define PICK(n) EVP_get_digestbyname(n)
+{definition}
+void call() {{ PICK("sha512"); }}
+"#
+        );
+        let answer = scan("shadow.cpp", &source);
+        assert!(source_calls(&answer).is_empty(), "{source}: {answer}");
+    }
+    let fetch = scan(
+        "other.c",
+        r#"#include <openssl/ssl.h>
+#define FETCH(n) EVP_MD_fetch(NULL, n, NULL)
+#define NAME(n) EVP_get_cipherbyname(n)
+void call() { FETCH("sha256"); NAME("aes-128-cbc"); }"#,
+    );
+    for (name, operation) in [
+        ("SHA-256", "EVP_MD_fetch"),
+        ("AES-CBC-128", "EVP_get_cipherbyname"),
+    ] {
+        assert!(
+            fetch["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    let site = &item["occurrences"][0];
+                    item["name"] == name
+                        && site["evidence"] == "source"
+                        && site["symbol"] == operation
+                        && site["line"] == 4
+                }),
+            "{fetch}"
+        );
+    }
+    let replaced = scan(
+        "replaced.cpp",
+        r#"#include <openssl/evp.h>
+#define PICK(n) EVP_get_digestbyname(n)
+void first() { PICK("sha384"); }
+#define EVP_get_digestbyname(n) custom(n)
+void second() { PICK("sha512"); }
+"#,
+    );
+    assert_eq!(source_calls(&replaced), [3].into(), "{replaced}");
+    assert!(has(&replaced, "SHA-384"), "{replaced}");
+    assert!(!has(&replaced, "SHA-512"), "{replaced}");
+    let global = scan(
+        "global.cpp",
+        r#"#include <openssl/evp.h>
+#define PICK(n) EVP_get_digestbyname(n)
+const EVP_MD *digest = PICK("sha384");
+#define UNUSED PICK("sha512")
+"#,
+    );
+    assert_eq!(source_calls(&global), [3].into(), "{global}");
+    assert!(has(&global, "SHA-384"), "{global}");
+    assert!(!has(&global, "SHA-512"), "{global}");
+    let runtime = scan(
+        "runtime.c",
+        r#"#include <openssl/evp.h>
+#define PICK(n) EVP_MD_fetch(NULL, n, NULL)
+void call() { PICK(name); }"#,
+    );
+    assert!(source_calls(&runtime).is_empty(), "{runtime}");
+    assert_ne!(runtime["detectors"][0]["state"], "covered", "{runtime}");
+}
+
+#[test]
 fn triple_des_retains_its_mode() {
     for source in [
         "void f() { CryptoPP::CBC_Mode<CryptoPP::DES_EDE3>::Encryption cipher; }",

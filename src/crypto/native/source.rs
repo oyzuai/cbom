@@ -739,6 +739,16 @@ fn system_bindings<'a>(
     for (at, token) in all.iter().enumerate() {
         let Word(word) = token.kind else { continue };
         let before = |back| at.checked_sub(back).and_then(kind);
+        // A local binding applies to the file. Macro changes instead take
+        // effect at their directive, so a later definition cannot hide an
+        // earlier call.
+        if clients::openssl_selector(word)
+            && (is_declared(all, at)
+                || kind(at + 1) == Some(&Sign(b'='))
+                || before(1) == Some(&Sign(b'*')) && kind(at + 1) == Some(&Sign(b')')))
+        {
+            local.insert(word);
+        }
         if word.ends_with("_desc")
             && is_declared(all, at)
             && matches!(kind(at + 1), Some(Sign(b'=' | b';' | b',' | b')' | b'[')))
@@ -933,7 +943,7 @@ impl<'a> Reader<'a, '_> {
                         matches &= count(b'{') == count(b'}');
                         for inside in start + 1..end {
                             self.pasted(inside);
-                            self.word(inside, None, true)?;
+                            self.word(inside, None, true, true)?;
                         }
                     }
                     if head == at {
@@ -1085,7 +1095,7 @@ impl<'a> Reader<'a, '_> {
                             && self.all.get(at + 1).is_some_and(|t| t.kind == Sign(b'('));
                         self.is_unclear |= unclear;
                     }
-                    self.word(at, caller.as_deref(), runs)?;
+                    self.word(at, caller.as_deref(), runs, false)?;
                 }
                 _ => {}
             }
@@ -1436,7 +1446,13 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// A word that can be a call, or name a function.
-    fn word(&mut self, at: usize, caller: Option<&str>, runs: bool) -> Option<()> {
+    fn word(
+        &mut self,
+        at: usize,
+        caller: Option<&str>,
+        runs: bool,
+        in_definition: bool,
+    ) -> Option<()> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
@@ -1549,6 +1565,46 @@ impl<'a> Reader<'a, '_> {
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
         if plain && is_call {
+            if let Some(&clients::Alias::OpenSsl(operation)) = self.client_macros.get(word) {
+                // Ignore other macro definitions and targets that have since changed.
+                if in_definition || !self.openssl_target(operation) {
+                    return Some(());
+                }
+                // Only one literal, not text inside another argument or expression.
+                let mut choices = match self.all.get(at + 2..at + 4) {
+                    Some(
+                        [Token {
+                            kind: Text(name), ..
+                        }, Token {
+                            kind: Sign(b')'), ..
+                        }],
+                    ) => spelled(name),
+                    _ => Vec::new(),
+                };
+                choices.retain(|(algorithm, _)| match operation {
+                    "EVP_MD_fetch" | "EVP_get_digestbyname" => {
+                        matches!(algorithm.primitive, Some("hash" | "xof"))
+                    }
+                    _ => matches!(
+                        algorithm.primitive,
+                        Some("block-cipher" | "stream-cipher" | "ae")
+                    ),
+                });
+                if choices.is_empty() {
+                    self.reasons.insert(LATER);
+                }
+                for (algorithm, action) in choices {
+                    let site = place(
+                        self.file,
+                        Evidence::Source,
+                        self.all[at].line,
+                        operation,
+                        caller,
+                    );
+                    self.into.found(algorithm, action, site);
+                }
+                return Some(());
+            }
             if let Some(&clients::Alias::Forward(operation)) = self.client_macros.get(word) {
                 let first = self.written(at + 1, 0)?;
                 if first.is_empty()
