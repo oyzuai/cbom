@@ -46,6 +46,10 @@ them into a draft. Nothing is published until an owner publishes the draft.
    `code-scanning: true`.
 7. Put the new version into the commands in the [README](../README.md),
    [docs/tools.md](../docs/tools.md) and *Verify a download* below.
+8. Run the [comparison](../docs/comparison-0.3.0.md#repeat-the-measurement) with the
+   verified Linux archive. Keep the earlier results. Add a scorecard named for the release,
+   link it from the README and [first comparison](../docs/comparison.md), and record
+   which versions and inputs you ran, including any failures or changes to the test.
 
 ## What a release has
 
