@@ -978,10 +978,15 @@ as the second argument, with the address of a local `BCRYPT_ALG_HANDLE`,
 the default provider (`NULL`) and zero flags. It looks back up to 256
 tokens for the named function and handle declaration. It accepts a
 standalone call, a returned call or a simple `if` test of the result.
-The reader skips this attribution if the file contains directives other
-than includes or a conflicting declaration of the function or identifiers.
-It does not check declarations in other files. The finding identifies the
-family only. Parameter sets chosen later remain unresolved.
+Earlier calls and closed blocks can precede the provider call if the
+handle is declared in the outer function body and has no other use yet.
+An ambiguous binding of the function rules out both families. An ambiguous
+identifier affects only its own family. For example, `f(name);` can
+declare a local, while `return f(name);` uses the name as an argument.
+The reader skips this attribution in files with directives other than
+includes or a `??/` sequence that some compilers read as a backslash.
+It does not check declarations in other files. The finding identifies
+the family only. Parameter sets chosen later remain unresolved.
 
 `native/system.rs` adds tables for the following system libraries:
 

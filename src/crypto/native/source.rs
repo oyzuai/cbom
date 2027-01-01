@@ -868,7 +868,7 @@ impl<'a> Reader<'a, '_> {
         let mut hidden_body = false;
         let mut ambiguous_body = false;
         let mut check_lms = self.file.path.ends_with(".c");
-        let check_cng = self.cng_names()?;
+        let cng = self.cng_names()?;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -1135,9 +1135,12 @@ impl<'a> Reader<'a, '_> {
                             self.into.found(named("LMS")?, Some("verify"), site);
                         }
                     }
-                    if check_cng && *word == "BCryptOpenAlgorithmProvider" && self.cpp_depth == 1 {
+                    if cng != (false, false)
+                        && *word == "BCryptOpenAlgorithmProvider"
+                        && self.cpp_depth == 1
+                    {
                         self.file.budget.spend(MAX_HEAD * 4)?;
-                        if let Some(family) = self.cng_family(head, at, caller.as_deref()) {
+                        if let Some(family) = self.cng_family(head, at, caller.as_deref(), cng) {
                             let site = place(
                                 self.file,
                                 Evidence::Source,
@@ -2600,40 +2603,78 @@ impl<'a> Reader<'a, '_> {
         self.is_single(self.written(open, wanted)?, 0)
     }
 
-    // A declaration, alias or replacement can change the meaning of the
-    // provider function or either identifier. Check the whole file once.
-    fn cng_names(&self) -> Option<bool> {
+    // An ambiguous binding of the function affects both algorithms. A
+    // conflicting identifier only rules out the corresponding family.
+    fn cng_names(&self) -> Option<(bool, bool)> {
         if !self.file.path.ends_with(".c")
             || self.all.len() >= MAX_TOKENS
             || !self.source.contains("BCRYPT_ML")
+            || self.source.contains("??/")
         {
-            return Some(false);
+            return Some((false, false));
         }
         self.file.budget.spend(self.all.len() * 4)?;
         let kind = |i| self.all.get(i).map(|t: &Token| &t.kind);
-        Some(self.all.iter().enumerate().all(|(i, t)| match t.kind {
-            Directive(name) => name == "include",
-            Word("BCryptOpenAlgorithmProvider") => {
-                kind(i + 1) == Some(&Sign(b'(')) && kind(i + 2) == Some(&Sign(b'&'))
+        // A bare f(name) could declare a local. Require an expression
+        // context before treating the argument as an unrelated read.
+        let read = |i: usize| {
+            let before = |n| i.checked_sub(n).and_then(kind);
+            let expression = |n| matches!(before(n), Some(Word("return") | Sign(b'=')));
+            let comparison =
+                matches!(kind(i + 1), Some(Sign(b'=' | b'!'))) && kind(i + 2) == Some(&Sign(b'='));
+            comparison
+                || matches!(kind(i + 1), Some(Sign(b';' | b')' | b',')))
+                    && (expression(1)
+                        || expression(3)
+                            && matches!(before(2), Some(Word(_)))
+                            && before(1) == Some(&Sign(b'(')))
+        };
+        let (mut dsa, mut kem) = (true, true);
+        for (i, token) in self.all.iter().enumerate() {
+            match token.kind {
+                Directive(name) if name != "include" => return Some((false, false)),
+                Word("BCryptOpenAlgorithmProvider")
+                    if !read(i)
+                        && (kind(i + 1) != Some(&Sign(b'('))
+                            || kind(i + 2) != Some(&Sign(b'&'))) =>
+                {
+                    return Some((false, false));
+                }
+                Word(id @ ("BCRYPT_MLDSA_ALGORITHM" | "BCRYPT_MLKEM_ALGORITHM")) => {
+                    if read(i)
+                        || i >= 5 && kind(i - 5) == Some(&Word("BCryptOpenAlgorithmProvider"))
+                    {
+                        continue;
+                    }
+                    if id == "BCRYPT_MLDSA_ALGORITHM" {
+                        dsa = false;
+                    } else {
+                        kem = false;
+                    }
+                }
+                _ => {}
             }
-            Word("BCRYPT_MLDSA_ALGORITHM" | "BCRYPT_MLKEM_ALGORITHM") => {
-                i >= 5 && kind(i - 5) == Some(&Word("BCryptOpenAlgorithmProvider"))
-            }
-            _ => true,
-        }))
+        }
+        Some((dsa, kem))
     }
 
     // The CNG identifiers omit the hyphen in the provider's string name.
     // An explicit provider selects a family, never a key parameter set.
-    fn cng_family(&self, head: usize, at: usize, caller: Option<&str>) -> Option<&'static str> {
+    fn cng_family(
+        &self,
+        head: usize,
+        at: usize,
+        caller: Option<&str>,
+        (dsa, kem): (bool, bool),
+    ) -> Option<&'static str> {
         let caller = caller?;
         let args = self.all.get(at + 1..at + 11)?;
         let Word(handle) = args[2].kind else {
             return None;
         };
         let family = match args[4].kind {
-            Word("BCRYPT_MLDSA_ALGORITHM") => "ML-DSA",
-            Word("BCRYPT_MLKEM_ALGORITHM") => "ML-KEM",
+            Word("BCRYPT_MLDSA_ALGORITHM") if dsa => "ML-DSA",
+            Word("BCRYPT_MLKEM_ALGORITHM") if kem => "ML-KEM",
             _ => return None,
         };
         if !args.iter().map(|t| &t.kind).eq([
@@ -2666,27 +2707,41 @@ impl<'a> Reader<'a, '_> {
             _ => return None,
         }
         let prefix = &self.all[at.saturating_sub(MAX_HEAD)..head];
-        let body = prefix.iter().rposition(|t| t.kind == Sign(b'{'))?;
-        if !simple_c_function(&prefix[..body], caller) {
-            return None;
+        // Walk back over completed calls and blocks. Only an outer local
+        // declaration can supply the handle. A semicolon in a for clause
+        // does not start a new statement.
+        let mut expected = Vec::new();
+        let mut declared = false;
+        for (i, token) in prefix.iter().enumerate().rev() {
+            match token.kind {
+                Sign(b')') => expected.push(b'('),
+                Sign(b']') => expected.push(b'['),
+                Sign(b'}') => expected.push(b'{'),
+                Sign(b'{') if expected.is_empty() => {
+                    return (declared && simple_c_function(&prefix[..i], caller)).then_some(family);
+                }
+                Sign(open @ (b'(' | b'[' | b'{')) if expected.pop() != Some(open) => return None,
+                Word(name) if name == handle => {
+                    if declared
+                        || !expected.is_empty()
+                        || i < 2
+                        || !matches!(prefix[i - 2].kind, Sign(b'{' | b'}' | b';'))
+                        || prefix[i - 1].kind != Word("BCRYPT_ALG_HANDLE")
+                    {
+                        return None;
+                    }
+                    let mut rest = prefix[i + 1..].iter().map(|t| &t.kind);
+                    match rest.next() {
+                        Some(Sign(b';')) => {}
+                        Some(Sign(b'=')) if rest.take(2).eq([&Word("NULL"), &Sign(b';')]) => {}
+                        _ => return None,
+                    }
+                    declared = true;
+                }
+                _ => {}
+            }
         }
-        let locals = &prefix[body + 1..];
-        if locals
-            .iter()
-            .any(|t| matches!(t.kind, Sign(b'}' | b'(' | b')')))
-            || locals.iter().filter(|t| t.kind == Word(handle)).count() != 1
-        {
-            return None;
-        }
-        locals
-            .split(|t| t.kind == Sign(b';'))
-            .any(|decl| {
-                let mut parts = decl.iter().map(|t| &t.kind);
-                parts.next() == Some(&Word("BCRYPT_ALG_HANDLE"))
-                    && parts.next() == Some(&Word(handle))
-                    && (parts.len() == 0 || parts.eq([&Sign(b'='), &Word("NULL")]))
-            })
-            .then_some(family)
+        None
     }
 
     /// One public receiver and one unambiguous sequence, all in the

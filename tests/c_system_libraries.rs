@@ -166,6 +166,69 @@ int choose(void) {
     return BCryptOpenAlgorithmProvider(&handle, BCRYPT_MLDSA_ALGORITHM, NULL, 0);
 }"#;
 
+fn assert_cng_choice(source: &str, line: u32) {
+    let answer = scan("choose.c", &format!("#include <windows.h>\n{source}\n"));
+    let items = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{source}: {answer}");
+    assert_eq!(items[0]["name"], "ML-DSA", "{answer}");
+    let sites = items[0]["occurrences"].as_array().unwrap();
+    assert_eq!(sites.len(), 1, "{answer}");
+    assert_eq!(sites[0]["line"], line);
+    assert_eq!(sites[0]["caller"], "choose");
+    assert_eq!(sites[0]["symbol"], "BCryptOpenAlgorithmProvider");
+}
+
+#[test]
+fn cng_provider_after_a_possible_comment_splice_is_uncertain() {
+    let source = PROVIDER
+        .replace("return BCrypt", "// no provider is needed ??/\n    BCrypt")
+        .replace("0);", "0);\n    return 0;");
+    let answer = scan("choose.c", &format!("#include <windows.h>\n{source}\n"));
+    assert_eq!(answer["detectors"][0]["state"], "partial");
+    assert!(answer["detectors"][0]["parts"].to_string().contains("??/"));
+    assert!(!has(&answer, "ML-DSA"), "{answer}");
+}
+
+#[test]
+fn cng_provider_after_an_unrelated_call() {
+    let source = PROVIDER.replace(
+        "return BCrypt",
+        "(void)GetCurrentProcessId();\n    return BCrypt",
+    );
+    assert_cng_choice(&source, 6);
+}
+
+#[test]
+fn cng_provider_after_a_closed_block() {
+    let source = PROVIDER.replace(
+        "return BCrypt",
+        "{ int count = 0; (void)count; }\n    return BCrypt",
+    );
+    assert_cng_choice(&source, 6);
+}
+
+#[test]
+fn cng_provider_is_independent_of_a_constant_used_elsewhere() {
+    for id in ["BCRYPT_MLKEM_ALGORITHM", "BCRYPT_MLDSA_ALGORITHM"] {
+        let source = format!("{PROVIDER}\n\nconst wchar_t *note(void) {{ return {id}; }}");
+        assert_cng_choice(&source, 5);
+    }
+    let source = format!("{PROVIDER}\nvoid log_name(void) {{ show(BCRYPT_MLKEM_ALGORITHM); }}");
+    assert_cng_choice(&source, 5);
+}
+
+#[test]
+fn cng_provider_reads_are_not_declarations() {
+    for other in [
+        "const wchar_t *tag = BCRYPT_MLDSA_ALGORITHM;",
+        "int describe(void) { return log_name(BCRYPT_MLDSA_ALGORITHM); }",
+        "int match(void) { return BCryptOpenAlgorithmProvider == expected; }",
+        "int match(void) { return expected == BCryptOpenAlgorithmProvider; }",
+    ] {
+        assert_cng_choice(&format!("{PROVIDER}\n{other}"), 5);
+    }
+}
+
 #[test]
 fn cng_providers_identify_the_family_at_the_call() {
     let source = format!(
@@ -205,6 +268,8 @@ fn cng_provider_names_alone_do_not_identify_a_family() {
         "#define BCryptOpenAlgorithmProvider mock",
         "#define BCRYPT_MLDSA_ALGORITHM other",
         "int BCryptOpenAlgorithmProvider(void);",
+        "lookup (BCryptOpenAlgorithmProvider);",
+        "setting (BCRYPT_MLDSA_ALGORITHM);",
         "static int BCryptOpenAlgorithmProvider(void) { return 0; }",
         "static int BCRYPT_MLDSA_ALGORITHM;",
     ] {
@@ -213,6 +278,13 @@ fn cng_provider_names_alone_do_not_identify_a_family() {
     for (from, to) in [
         ("choose(void)", "(choose)(void)"),
         ("BCRYPT_ALG_HANDLE", "other_type"),
+        (
+            "BCRYPT_ALG_HANDLE handle = NULL;",
+            "{ BCRYPT_ALG_HANDLE handle = NULL; }",
+        ),
+        ("return BCrypt", "inspect(&handle); return BCrypt"),
+        ("return BCrypt", "{ int handle; } return BCrypt"),
+        ("return BCrypt", "for (; BCrypt"),
         ("return BCrypt", "return api->BCrypt"),
         ("return BCrypt", "return api.BCrypt"),
         ("return BCrypt", "return sizeof(BCrypt"),
@@ -244,6 +316,9 @@ fn cng_provider_names_alone_do_not_identify_a_family() {
         let mut text = PROVIDER.replace(from, to);
         if to.contains("sizeof") {
             text = text.replace("0);", "0));");
+        }
+        if to.starts_with("for") {
+            text = text.replace("0);", "0);) break;");
         }
         absent("provider.c", &text);
     }
