@@ -1,11 +1,11 @@
 # Pre-commit and GitLab CI
 
-Use a build that supports `--baseline`, `--rules` and `--format reports`.
-Release v0.2.0 predates these options. One way to install a working version
-on Linux, macOS or Windows with Rust 1.99.1 is to build the pinned checkout.
+[Install oyzu-cbom v0.3.0](../README.md#quick-start) for `--baseline`, `--rules`
+and `--format reports`. To build the same release from source with Rust
+1.99.1, run the following command.
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom --rev a93b265eaa8edb5e52879a87970bb0df8651c0b4 oyzu-cbom
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.3.0 oyzu-cbom
 ```
 
 ## Show changes before a commit
@@ -17,14 +17,14 @@ inventory before committing it. It can contain internal file and package names.
 oyzu-cbom scan --source . --output .cbom-baseline.cdx.json
 ```
 
-Add this entry to `.pre-commit-config.yaml`. Replace `HOOK_REVISION` with the
-full SHA of a commit that contains [.pre-commit-hooks.yaml](../.pre-commit-hooks.yaml).
-The installed program and the hook definition are pinned independently.
+Add this entry to `.pre-commit-config.yaml`. The revision pins the
+[hook definition](../.pre-commit-hooks.yaml) to the v0.3.0 commit.
+Install the program separately on each machine that runs the hook.
 
 ```yaml
 repos:
   - repo: https://github.com/oyzuai/cbom
-    rev: HOOK_REVISION
+    rev: 96da3e54894d83dc518459bca6ccd52215280099
     hooks:
       - id: oyzu-cbom
         args: [.cbom-baseline.cdx.json]
@@ -48,17 +48,25 @@ include:
 ```
 
 The job needs an x86-64 Linux runner with a shell, curl, tar and sha256sum.
-It checks a pinned source archive before extraction and builds with Rust
-1.99.1 and Cargo using the locked dependencies. The runner needs access
-to crates.io or a populated Cargo cache. If GitHub changes the compressed
-archive bytes, verify the new archive before updating its digest.
+To use the signed v0.3.0 Linux archive, add these variables to the project's
+`.gitlab-ci.yml`.
 
-For a release that supports both required scan options, set `CBOM_VERSION`
-to its numeric version without the leading v, and `CBOM_SHA256` to the
-64 lowercase hexadecimal digits for the x86-64 Linux tarball from a trusted
-copy of that release's checksums. This skips the source build. A mismatched
-digest stops the job before extraction. Set `CBOM_RULES` to a rules file for
-the project, or keep the built-in `broken-today` rules.
+```yaml
+variables:
+  CBOM_VERSION: "0.3.0"
+  CBOM_SHA256: "6880cfeab9b9108039fc50a7bf169c467c9a3346ce9ca421cb98d1dcef081ea5"
+```
+
+The job checks the archive digest before extraction. When upgrading, use the
+numeric version without the leading `v` and the SHA-256 of the
+[verified download](../release/README.md#verify-a-download) for x86-64 Linux.
+Set `CBOM_RULES` to a rules file for the project or keep the built-in
+`broken-today` rules.
+
+Without `CBOM_VERSION`, the job checks a pinned source archive and builds it
+with Rust 1.99.1 and Cargo using the locked dependencies. This requires access
+to crates.io or a populated Cargo cache. If GitHub changes the compressed
+source archive bytes, verify the new archive before updating its digest.
 
 Start with no `cbom-reports` directory. GitLab retains the CycloneDX JSON and
 SARIF 2.1.0 files even when a broken rule makes the job exit 3. Use a GitLab

@@ -52,40 +52,46 @@ release verification, short scan pages, evidence, rules and comparisons.
 
 ## Quick start
 
-The commands below install **v0.2.0**. For the new comparison, rules and report
-commands in **0.3.0**, see [what changed](release/notes.md) and
-[how to update a baseline](docs/output.md#upgrading-from-020).
-To try them from this checkout with Rust 1.99.1, run `cargo build --release --locked`
-and use the program in `target/release/`.
+[Release v0.3.0](https://github.com/oyzuai/cbom/releases/tag/v0.3.0) adds
+[comparisons, rules and reports](release/notes.md). If you saved a bill with
+v0.2.0, see [how to update your baseline](docs/output.md#upgrading-from-020).
 
-On Linux or macOS, download it and put it on your path:
-
-```sh
-name=oyzu-cbom-0.2.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
-curl -fL https://github.com/oyzuai/cbom/releases/download/v0.2.0/$name.tar.gz | tar -xz
-sudo mkdir -p /usr/local/bin && sudo install $name/oyzu-cbom /usr/local/bin/
-```
-
-For Windows, take the zip from the
-[latest release](https://github.com/oyzuai/cbom/releases/latest). It is one program with
-nothing else to install. Every release is signed, and
-[one command checks your download](https://github.com/oyzuai/cbom/blob/main/release/README.md#verify-a-download).
-With [Rust](https://rustup.rs) 1.99 or later you can build it yourself instead:
+On Linux or macOS, choose your platform and run these commands in a new
+directory. The [GitHub CLI](https://cli.github.com) checks the signature
+before you install the program.
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.2.0 oyzu-cbom
+name=oyzu-cbom-0.3.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
+curl -fLO "https://github.com/oyzuai/cbom/releases/download/v0.3.0/$name.tar.gz" && \
+  gh attestation verify "$name.tar.gz" --repo oyzuai/cbom \
+    --signer-workflow oyzuai/cbom/.github/workflows/release.yml --source-ref refs/heads/main && \
+  tar -xzf "$name.tar.gz" && \
+  sudo mkdir -p /usr/local/bin && sudo install "$name/oyzu-cbom" /usr/local/bin/
 ```
 
-Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
+On Windows, download the zip for your processor from the
+[release page](https://github.com/oyzuai/cbom/releases/tag/v0.3.0).
+[Verify the download](release/README.md#verify-a-download) using the zip
+filename, then extract `oyzu-cbom.exe` and put it on your PATH.
+
+To build from source with Rust 1.99.1, run the following command.
+
+```sh
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.3.0 oyzu-cbom
+```
+
+For a first scan, download JSch, a Java SSH library, from Maven Central.
 
 ```console
-$ curl -O https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.10/jsch-2.28.10.jar
+$ curl -fLO https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.10/jsch-2.28.10.jar
 $ oyzu-cbom scan jsch-2.28.10.jar > cbom.json
-jsch-2.28.10.jar: read in part, 50 findings
+jsch-2.28.10.jar: read in part, 52 findings
   not read: jsch-2.28.10.jar!/META-INF/LICENSE.jBCrypt.txt: is text that names cryptography, and what it sets is not read yet
+  ...
 ```
 
-`cbom.json` has all 50. Here are a few of them, old and new:
+The scan found 52 kinds of cryptography. The warnings show which parts of the
+jar it couldn't read. To see a few findings and where they came from, use `jq`.
 
 ```console
 $ jq -r '.components[]
@@ -97,6 +103,8 @@ $ jq -r '.components[]
 HMAC-MD5    own-call from com.jcraft.jsch.jce.HMACMD5.<init>
 MD5         own-call from com.jcraft.jsch.jce.MD5.init
 ML-KEM      own-call from com.jcraft.jsch.jce.MLKEM.init
+ML-KEM-1024 own-call from com.jcraft.jsch.jce.MLKEM1024
+ML-KEM-768  own-call from com.jcraft.jsch.jce.MLKEM768
 RC4         own-call from com.jcraft.jsch.jce.ARCFOUR.init
 X25519      own-call from com.jcraft.jsch.DH25519.<init>
 ```
@@ -152,7 +160,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - uses: oyzuai/cbom@v0.2.0
+  - uses: oyzuai/cbom@v0.3.0
     with:
       code-scanning: true
 ```

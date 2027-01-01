@@ -13,7 +13,7 @@ oyzu-cbom:
         url="https://github.com/oyzuai/cbom/releases/download/v$CBOM_VERSION/$name.tar.gz"
         digest=${CBOM_SHA256:?Pin the SHA-256 of the release archive}
       else
-        # The last published release, v0.2.0, predates --rules and --format reports.
+        # Without a release pin, verify and build the source archive.
         rev=a93b265eaa8edb5e52879a87970bb0df8651c0b4
         url="https://codeload.github.com/oyzuai/cbom/tar.gz/$rev"
         digest=aa489346a96faa93b5382682cbaceeea4385f210b204b476a478d036719a52d2
