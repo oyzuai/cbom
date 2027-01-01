@@ -12636,6 +12636,76 @@ fn native_signature_imports_require_exact_external_symbols() {
 }
 
 #[test]
+fn native_signature_imports_need_a_resolved_versioned_provider() {
+    // The same loaded symbol and version tables, with and without section
+    // headers. Only the provider name and imported symbol spelling change.
+    for (original, symbol, provider, algorithm) in [
+        (
+            "EVP_EncryptInit_ex",
+            "mbedtls_lms_verify",
+            "mbedcrypto.so",
+            "LMS",
+        ),
+        (
+            "EVP_PKEY_CTX_set_rsa_keygen_bits",
+            "_ZN5Botan17Ed25519_PublicKeyD1Ev",
+            "libbotan-3.so",
+            "Ed25519",
+        ),
+    ] {
+        let image = made::renamed(built("c-linux-names.zst"), original, symbol);
+        for library in ["libproject.so", provider] {
+            let mut bytes = made::renamed(image.clone(), "libcrypto.so.3", &format!("{library}\0"));
+            let reports = |answer: &Value| {
+                answer["findings"]["cryptography"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| {
+                        item["name"] == algorithm
+                            && item["occurrences"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|site| site["symbol"] == symbol)
+                    })
+            };
+            let named = scan("app", &bytes, Limits::default());
+            assert_eq!(reports(&named), library == provider, "{library}: {named}");
+            let versions = linux(&bytes)[0]
+                .iter()
+                .copied()
+                .find(|row| word(&bytes, row + 4) == 0x6fff_ffff)
+                .unwrap();
+            let start = word(&bytes, versions + 24);
+            let size = word(&bytes, versions + 32);
+            bytes[40..48].fill(0);
+            bytes[60..64].fill(0);
+            let unresolved = scan("app", &bytes, Limits::default());
+            assert!(!reports(&unresolved), "{library}: {unresolved}");
+            assert_eq!(state(&unresolved), "partial", "{unresolved}");
+            assert!(
+                unread(&unresolved).contains("versioned import"),
+                "{unresolved}"
+            );
+            if library == provider {
+                // The version table still exists, but these symbols use VER_NDX_GLOBAL.
+                for slot in bytes[start..start + size]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .skip(1)
+                {
+                    slot.copy_from_slice(&1_u16.to_le_bytes());
+                }
+                let global = scan("app", &bytes, Limits::default());
+                assert!(reports(&global), "{global}");
+            }
+        }
+    }
+}
+
+#[test]
 fn native_signature_imports_respect_the_library_that_provides_them() {
     for (library, symbol, name, expected) in [
         ("mbedcrypto.dll", "mbedtls_lms_verify", "LMS", true),

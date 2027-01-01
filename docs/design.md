@@ -814,7 +814,10 @@ and private-key generation by their exact entry points. It also recognizes
 the public and private Ed25519 and XMSS key classes from complete Itanium
 destructor names in the top-level Botan namespace. The Botan imports identify
 the key type only. A conflicting named provider rules out this evidence.
-A symbol alone cannot establish the library version or confirm runtime use.
+If an ELF version requirement cannot be tied to its provider, the reader
+reports incomplete coverage and withholds this finding. An unversioned
+global import can still identify the algorithm. A symbol alone cannot
+establish the library version or confirm runtime use.
 
 Native programs use the same [cipher and hash marks](#cipher-and-hash-marks)
 as JavaScript. Repeated scalar 32-bit rotations in ARM64 can give the quarter

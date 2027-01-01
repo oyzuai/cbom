@@ -384,6 +384,7 @@ struct Names {
     descriptors: BTreeMap<u64, String>,
     /// The library named by the import, if it is one of the system libraries.
     owners: BTreeMap<String, ImportOwner>,
+    versioned_signatures: BTreeSet<String>,
 }
 
 impl Names {
@@ -488,6 +489,7 @@ impl Names {
             names.is_unclear |= all.is_unclear;
         } else if let Some(loaded) = loaded::read(object, file.budget) {
             names.is_unclear |= loaded.is_unclear;
+            names.versioned_signatures = loaded.versioned_signatures;
             for name in loaded.calls {
                 insert(&mut names.calls, &mut room, plain(&name, apple))?;
             }
@@ -780,6 +782,10 @@ fn found(
         }
         let provider = names.owners.get(name);
         if let Some((algorithm, action)) = signature_import(name) {
+            if provider.is_none() && names.versioned_signatures.contains(name) {
+                reasons.insert("cannot identify the provider of a versioned import");
+                return None;
+            }
             if !provider.is_some_and(|p| p.signature_conflict)
                 && !names.offers.contains(name)
                 && !names.has.contains_key(name)
