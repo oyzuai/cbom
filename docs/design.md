@@ -914,6 +914,15 @@ Cipher-suite lists use a separate limit. Suites read from package lists can appe
 coverage note when other files may affect the choice. Open settings include a source line when
 available.
 
+*Zig source* (`crypto/zig.rs`) recognizes `create` and `init` on named HMAC
+types and `KeyPair.generate` or `KeyPair.generateDeterministic` on named
+ML-DSA and ECDSA types. These calls need the full type and method, starting
+from a file-level `const` import of `std` or a direct alias of its
+`crypto.sign` namespace. The spelling and resolved path must agree. A
+conflicting binding, a bare reference to the root, or an escaped identifier
+anywhere in the file can leave the choice open. Type and method aliases for
+these operations are outside this rule. No Zig code is run.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
