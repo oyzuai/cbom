@@ -335,6 +335,93 @@ fn qt_manager_declarations_and_uses() {
 }
 
 #[test]
+fn qt_manager_range_expression_outer_manager() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void check_plain(Plain *);
+void check_qt(QNetworkAccessManager *);
+void f(QNetworkAccessManager *m, Plain * (&items)[1], const QString &host) {
+    for (Plain *m : (check_qt(m),
+            m->connectToHostEncrypted(host), items)) {
+        check_plain(m);
+        m->connectToHostEncrypted(host);
+    }
+    m->connectToHostEncrypted(host);
+}
+",
+        &[7, 11],
+    );
+}
+
+#[test]
+fn qt_manager_range_expression_outer_unrelated() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void check_plain(Plain *);
+void check_qt(QNetworkAccessManager *);
+void f(Plain *m, QNetworkAccessManager * (&items)[1], const QString &host) {
+    for (QNetworkAccessManager *m : (check_plain(m),
+            m->connectToHostEncrypted(host), items)) {
+        check_qt(m);
+        m->connectToHostEncrypted(host);
+    }
+    m->connectToHostEncrypted(host);
+}
+",
+        &[9],
+    );
+}
+
+#[test]
+fn qt_manager_switch_case() {
+    qt_source(
+        "#include <QNetworkAccessManager>
+void f(int mode, QNetworkAccessManager *manager, const QNetworkRequest &request, const QString &host) {
+    switch (mode) {
+    case 1:
+        QNetworkAccessManager *m = manager;
+        m->connectToHostEncrypted(host);
+        m->get(request);
+        break;
+    }
+}
+",
+        &[6],
+        true,
+    );
+}
+
+#[test]
+fn qt_manager_elaborated_shadow() {
+    qt_source_lines(
+        "#include <QNetworkAccessManager>
+struct Plain { void connectToHostEncrypted(const QString &); };
+void f(QNetworkAccessManager *m, Plain *p, const QString &host) {
+    if (struct Plain *m = p) {
+        m->connectToHostEncrypted(host);
+    }
+    m->connectToHostEncrypted(host);
+}
+",
+        &[7],
+    );
+}
+
+#[test]
+fn qt_manager_range_after_initializer() {
+    qt_manager_lines(
+        "void f(class QNetworkAccessManager *m, Plain * (&items)[1], const QString &host) {
+    for (int n = 0; struct Plain *m : (m->connectToHostEncrypted(host), items))
+        m->connectToHostEncrypted(host);
+    m->connectToHostEncrypted(host);
+}",
+        &[4, 6],
+    );
+}
+
+#[test]
 fn qt_manager_condition_scope() {
     qt_source_lines(
         "#include <QNetworkAccessManager>
@@ -439,6 +526,10 @@ fn qt_manager_lines(program: &str, expected: &[u64]) {
 }
 
 fn qt_source_lines(code: &str, expected: &[u64]) {
+    qt_source(code, expected, false);
+}
+
+fn qt_source(code: &str, expected: &[u64], unknown_address: bool) {
     let result = walk::bytes(
         code.as_bytes(),
         "client.cpp",
@@ -460,7 +551,11 @@ fn qt_source_lines(code: &str, expected: &[u64]) {
         .collect();
     assert_eq!(lines, expected, "{result}");
     let parts = result["detectors"][0]["parts"].to_string();
-    assert!(!parts.contains("connects to an address"), "{result}");
+    assert_eq!(
+        parts.contains("connects to an address"),
+        unknown_address,
+        "{result}"
+    );
     assert!(
         !parts.contains("receiver whose type is unclear"),
         "{result}"

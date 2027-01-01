@@ -95,11 +95,12 @@ enum Local {
 
 // Only top-level commas introduce another name of this type. Bind it when
 // we reach that comma, after calls in the preceding initializer.
-pub(super) struct Declaration {
+pub(super) struct Declaration<'a> {
     start: usize,
     ty: Local,
     groups: usize,
     end: Option<usize>,
+    range: Option<&'a str>,
 }
 
 // Read a simple named type and one declarator from a declaration boundary.
@@ -108,15 +109,37 @@ fn declarator<'a>(
     tokens: &mut impl Iterator<Item = &'a Kind<'a>>,
     previous: Option<Local>,
     parameter: bool,
-) -> Option<(Local, &'a str)> {
+) -> Option<(Local, &'a str, bool)> {
+    let mut tokens = tokens.peekable();
     let mut kind = tokens.next()?;
     let ty = if let Some(ty) = previous {
         ty
     } else {
+        // A case can label a declaration directly. Neither :: nor the
+        // colon in a conditional expression ends the label.
+        while !parameter && matches!(kind, Word("case" | "default")) {
+            let mut conditionals = 0;
+            loop {
+                match tokens.next()? {
+                    Sign(b':') if matches!(tokens.peek(), Some(Sign(b':'))) => {
+                        tokens.next()?;
+                    }
+                    Sign(b'?') => conditionals += 1,
+                    Sign(b':') if conditionals > 0 => conditionals -= 1,
+                    Sign(b':') => break,
+                    Sign(b';' | b'{' | b'}') => return None,
+                    _ => {}
+                }
+            }
+            kind = tokens.next()?;
+        }
         while matches!(
             kind,
             Word("static" | "constexpr" | "extern" | "thread_local" | "const" | "volatile")
         ) {
+            kind = tokens.next()?;
+        }
+        if matches!(kind, Word("struct" | "class")) {
             kind = tokens.next()?;
         }
         // Leading :: names the global type. A named namespace may supply
@@ -159,14 +182,15 @@ fn declarator<'a>(
     let Word(name) = *kind else {
         return None;
     };
-    match tokens.next()? {
-        Sign(b',' | b'[') => {}
-        Sign(b')') if parameter => {}
-        Sign(b';' | b'(' | b'{' | b':') if !parameter => {}
-        Sign(b'=') if tokens.next()? != &Sign(b'=') => {}
+    let range = match tokens.next()? {
+        Sign(b':') if !parameter && previous.is_none() => true,
+        Sign(b',' | b'[') => false,
+        Sign(b')') if parameter => false,
+        Sign(b';' | b'(' | b'{') if !parameter => false,
+        Sign(b'=') if tokens.next()? != &Sign(b'=') => false,
         _ => return None,
-    }
-    Some((ty, name))
+    };
+    Some((ty, name, range))
 }
 
 impl<'a> Reader<'a, '_> {
@@ -229,7 +253,7 @@ impl<'a> Reader<'a, '_> {
                     let parameter = &self.all[start..=at];
                     self.file.budget.spend(parameter.len().min(MAX_HEAD))?;
                     let mut kinds = parameter.iter().take(MAX_HEAD).map(|t| &t.kind);
-                    if let Some((Local::Manager, name)) = declarator(&mut kinds, None, true) {
+                    if let Some((Local::Manager, name, _)) = declarator(&mut kinds, None, true) {
                         self.bind_client(name, "QNetworkAccessManager", depth, self.all.len());
                     }
                     start = if kind == &Sign(b')') {
@@ -250,14 +274,21 @@ impl<'a> Reader<'a, '_> {
         &mut self,
         at: usize,
         head: usize,
-        current: &mut Option<Declaration>,
+        current: &mut Option<Declaration<'a>>,
     ) -> Option<()> {
         let kind = &self.all[at].kind;
         let first = match current {
-            Some(decl) if decl.groups == 0 && kind == &Sign(b',') => at + 1,
+            Some(decl) if decl.groups == 0 && decl.range.is_none() && kind == &Sign(b',') => at + 1,
             Some(decl) => {
                 match kind {
-                    Sign(b';' | b')' | b'}') if decl.groups == 0 => *current = None,
+                    Sign(b';' | b')' | b'}') if decl.groups == 0 => {
+                        // The loop variable is in scope in the body, but
+                        // the range expression still sees the outer name.
+                        if let (Sign(b')'), Some(name)) = (kind, decl.range) {
+                            self.qt_bind(decl, name, 0)?;
+                        }
+                        *current = None;
+                    }
                     Sign(b'(' | b'[' | b'{') => decl.groups += 1,
                     Sign(b')' | b']' | b'}') => decl.groups = decl.groups.saturating_sub(1),
                     _ => {}
@@ -281,22 +312,31 @@ impl<'a> Reader<'a, '_> {
         let catch = self.in_control(at) && self.all[at - 2].kind == Word("catch");
         let binding = declarator(&mut kinds, current.as_ref().map(|d| d.ty), catch);
         self.file.budget.spend(before - kinds.len())?;
-        let Some((ty, name)) = binding else {
+        let Some((ty, name, range)) = binding else {
             *current = None;
             return Some(());
         };
-        self.file.budget.spend(self.client_receivers.len())?;
-        if !matches!(kind, Word(_)) {
-            self.leave_client_scopes(at);
-        }
         let decl = current.get_or_insert(Declaration {
             start: first,
             ty,
             groups: 0,
             end: None,
+            range: range.then_some(name),
         });
-        let uncertain = ty == Local::Inferred || first - decl.start > MAX_HEAD;
-        let manager = ty == Local::Manager && !uncertain;
+        if range {
+            return Some(());
+        }
+        if !matches!(kind, Word(_)) {
+            self.leave_client_scopes(at);
+        }
+        let offset = first - decl.start;
+        self.qt_bind(decl, name, offset)
+    }
+
+    fn qt_bind(&mut self, decl: &mut Declaration<'a>, name: &'a str, offset: usize) -> Option<()> {
+        self.file.budget.spend(self.client_receivers.len())?;
+        let uncertain = decl.ty == Local::Inferred || offset > MAX_HEAD;
+        let manager = decl.ty == Local::Manager && !uncertain;
         if !manager
             && !self
                 .client_receivers
