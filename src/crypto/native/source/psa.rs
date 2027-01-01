@@ -65,6 +65,7 @@ pub(super) fn header(reader: &Reader<'_, '_>) -> Option<Option<usize>> {
     let mut header = None;
     let mut in_include = false;
     let mut braces = 0_usize;
+    let mut aggregate = false;
     for (i, token) in all.iter().enumerate() {
         let before = |n| i.checked_sub(n).and_then(kind);
         match token.kind {
@@ -78,9 +79,19 @@ pub(super) fn header(reader: &Reader<'_, '_>) -> Option<Option<usize>> {
             End => in_include = false,
             _ if in_include => {}
             Sign(b'#') => return Some(None),
-            Sign(b'{') => braces += 1,
+            Sign(b'{') => {
+                if braces == 0 {
+                    aggregate = matches!(before(1), Some(Word("struct" | "union")))
+                        || matches!(before(1), Some(Word(_)))
+                            && matches!(before(2), Some(Word("struct" | "union")));
+                }
+                braces += 1;
+            }
             Sign(b'}') if braces == 0 => return Some(None),
             Sign(b'}') => braces -= 1,
+            // Fields have their own namespace. A nested enum may still bind
+            // an ordinary identifier, so only exempt the immediate body.
+            Word(SETUP) if aggregate && braces == 1 => {}
             Word(SETUP) => {
                 // These uses cannot declare the unqualified function name.
                 let member = before(1) == Some(&Sign(b'.'))
@@ -164,7 +175,19 @@ fn local_operation(
 ) -> Option<usize> {
     let start = at.saturating_sub(MAX_HEAD);
     let prefix = all.get(start..head)?;
-    let body = prefix.iter().rposition(|t| t.kind == Sign(b'{'))?;
+    let mut closed = 0;
+    let body = prefix.iter().rposition(|token| match token.kind {
+        Sign(b'}') => {
+            closed += 1;
+            false
+        }
+        Sign(b'{') if closed > 0 => {
+            closed -= 1;
+            false
+        }
+        Sign(b'{') => true,
+        _ => false,
+    })?;
     let head_tokens = prefix[..body]
         .rsplit(|t| matches!(t.kind, Sign(b';' | b'}') | End))
         .next()?;
@@ -184,14 +207,28 @@ fn local_operation(
         return None;
     }
     let locals = &prefix[body + 1..];
-    if !super::evp::statement_level(locals)
-        || locals.iter().filter(|t| t.kind == Word(operation)).count() != 1
-    {
+    if locals.iter().filter(|t| t.kind == Word(operation)).count() != 1 {
         return None;
     }
-    (start + body + 1..head).find(|&i| {
-        all[i].kind == Word(OPERATION) && operation_declaration(&all[..head], i) == Some(operation)
-    })
+    let mut ends = Vec::new();
+    let mut declaration = None;
+    for (offset, token) in locals.iter().enumerate() {
+        match token.kind {
+            Sign(b'(') => ends.push(b')'),
+            Sign(b'[') => ends.push(b']'),
+            Sign(b'{') => ends.push(b'}'),
+            Sign(end @ (b')' | b']' | b'}')) if ends.pop() != Some(end) => return None,
+            Directive(_) => return None,
+            Word(OPERATION) if ends.is_empty() => {
+                let i = start + body + 1 + offset;
+                if operation_declaration(&all[..head], i) == Some(operation) {
+                    declaration = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    declaration.filter(|_| ends.is_empty())
 }
 
 fn operation_declaration<'a>(all: &[Token<'a>], at: usize) -> Option<&'a str> {
@@ -201,7 +238,7 @@ fn operation_declaration<'a>(all: &[Token<'a>], at: usize) -> Option<&'a str> {
     let Word(name) = name.kind else {
         return None;
     };
-    (matches!(before.kind, Sign(b'{' | b';'))
+    (matches!(before.kind, Sign(b'{' | b'}' | b';'))
         && ty.kind == Word(OPERATION)
         && equals.kind == Sign(b'=')
         && init.kind == Word(INIT)

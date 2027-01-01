@@ -565,6 +565,83 @@ int derive(void) {
     assert!(!has(&scan("derive.cpp", source), "HKDF-SHA-256"));
 }
 
+#[test]
+fn psa_hkdf_keeps_independent_calls_after_a_completed_block() {
+    let source = r#"#include <psa/crypto.h>
+int derive(void) {
+    psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;
+    psa_key_derivation_operation_t second = PSA_KEY_DERIVATION_OPERATION_INIT;
+    if (psa_key_derivation_setup(&second, PSA_ALG_HKDF(PSA_ALG_SHA_256)) != PSA_SUCCESS) {
+        return 1;
+    }
+    return psa_key_derivation_setup(&operation, PSA_ALG_HKDF(PSA_ALG_SHA_256));
+}
+"#;
+    let expected_lines = |text: &str, expected: &[u64]| {
+        let answer = scan("derive.c", text);
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{answer}");
+        assert_eq!(findings[0]["name"], "HKDF-SHA-256", "{answer}");
+        let mut lines = Vec::new();
+        for site in findings[0]["occurrences"].as_array().unwrap() {
+            assert_eq!(site["caller"], "derive", "{answer}");
+            assert_eq!(site["evidence"], "source", "{answer}");
+            lines.push(site["line"].as_u64().unwrap());
+        }
+        lines.sort_unstable();
+        assert_eq!(lines.as_slice(), expected, "{answer}");
+    };
+    expected_lines(source, &[5, 8]);
+    expected_lines(
+        &source.replace(
+            "psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;",
+            "{ psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT; }",
+        ),
+        &[5],
+    );
+    expected_lines(
+        &source.replace(
+            "return psa_key_derivation_setup(&operation, PSA_ALG_HKDF(PSA_ALG_SHA_256));",
+            "return sizeof(psa_key_derivation_setup(&operation, PSA_ALG_HKDF(PSA_ALG_SHA_256)));",
+        ),
+        &[5],
+    );
+}
+
+#[test]
+fn psa_hkdf_distinguishes_struct_members_from_callee_bindings() {
+    let source = r#"#include <psa/crypto.h>
+struct custom { int psa_key_derivation_setup; };
+int derive(void) {
+    psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;
+    return psa_key_derivation_setup(&operation, PSA_ALG_HKDF(PSA_ALG_SHA_256));
+}
+"#;
+    let answer = scan("derive.c", source);
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "HKDF-SHA-256", "{answer}");
+    let sites = findings[0]["occurrences"].as_array().unwrap();
+    assert_eq!(sites.len(), 1, "{answer}");
+    assert_eq!(sites[0]["line"], 5, "{answer}");
+    assert_eq!(sites[0]["caller"], "derive", "{answer}");
+    assert_eq!(sites[0]["evidence"], "source", "{answer}");
+
+    for text in [
+        source.replace(
+            "int derive(void) {",
+            "int derive(void) {\n    int (*psa_key_derivation_setup)(void *, int) = 0;",
+        ),
+        source.replace(
+            "int psa_key_derivation_setup;",
+            "enum { psa_key_derivation_setup = 1 } value;",
+        ),
+    ] {
+        let answer = scan("derive.c", &text);
+        assert!(!has(&answer, "HKDF-SHA-256"), "{answer}");
+    }
+}
+
 fn scan(path: &str, source: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     walk::bytes(

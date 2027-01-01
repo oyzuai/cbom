@@ -102,7 +102,7 @@ pub(super) fn forward<'a>(reader: &Reader<'a, '_>) -> Option<Forward<'a>> {
 // The shared statement head resets at every semicolon, including the
 // ones in a for clause. Check the bounded prefix from the function brace
 // so only a semicolon at statement level can precede the call.
-pub(super) fn statement_level(prefix: &[Token]) -> bool {
+fn statement_level(prefix: &[Token]) -> bool {
     let mut expected = Vec::new();
     for token in prefix {
         match token.kind {
