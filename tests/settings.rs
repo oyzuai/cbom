@@ -1268,6 +1268,17 @@ fn tls_fields_take_complete_named_version_literals() {
         legacy["findings"]["cryptography"][0]["versions"],
         serde_json::json!(["1.0"])
     );
+    for (file, text) in [
+        ("transfer.yaml", "upload_tls: [TLSv1.2, TLSv1.3]\n"),
+        ("transfer.toml", "upload_tls = ['TLSv1.2', 'TLSv1.3']\n"),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(names(&answer), ["TLS"], "{answer}");
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["versions"],
+            serde_json::json!(["1.2", "1.3"])
+        );
+    }
 }
 
 #[test]
@@ -1303,6 +1314,34 @@ fn tls_literals_leave_switches_and_policy_names_to_their_own_readers() {
     let tls = &policy["findings"]["cryptography"][0];
     assert_eq!(tls["name"], "TLS", "{policy}");
     assert!(tls["suites"].to_string().contains("TLS_AES_128_GCM_SHA256"));
+}
+
+#[test]
+fn tls_literals_respect_negative_setting_names() {
+    for (file, text) in [
+        ("transfer.conf", "disable_tls=TLSv1.3\n"),
+        ("transfer.conf", "disable_tls=true\n"),
+        ("transfer.conf", "reject-tls=TLS_1_2\n"),
+        ("transfer.conf", "disable.tls=TLSv1.3\n"),
+        ("transfer.yaml", "disable_tls: TLSv1.3\n"),
+        ("transfer.yaml", "skip_tls: TLS 1.3\n"),
+        ("transfer.yaml", "withoutTLS: VersionTLS12\n"),
+        ("transfer.yaml", "noTLS: TLSv1.2\n"),
+        ("transfer.yaml", "not_tls: TLSv1.3\n"),
+        ("transfer.yaml", "disallow_tls: TLSv1.3\n"),
+        ("transfer.yaml", "banned_tls: TLSv1.3\n"),
+        ("transfer.yaml", "disabled:\n  upload_tls: TLSv1.3\n"),
+        (
+            "transfer.yaml",
+            "tls:\n  enabled: false\n  upload_tls: TLSv1.3\n",
+        ),
+        ("transfer.toml", "disable_tls = 'TLSv1.3'\n"),
+        ("transfer.toml", "exclude_tls = 'TLSV1_1'\n"),
+        ("transfer.toml", "[disabled]\nupload_tls = 'TLSv1.3'\n"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+    }
 }
 
 /// Each of these once made two functions call each other until the stack was full.

@@ -1833,7 +1833,7 @@ impl One<'_, '_> {
         {
             return None;
         }
-        Some(match value.to_ascii_lowercase().as_str() {
+        let version = match value.to_ascii_lowercase().as_str() {
             "tlsv1" | "tlsv1.0" | "tls 1.0" | "tls1.0" | "versiontls10" | "tls_1_0" | "tlsv1_0" => {
                 "1.0"
             }
@@ -1841,7 +1841,16 @@ impl One<'_, '_> {
             "tlsv1.2" | "tls 1.2" | "tls1.2" | "versiontls12" | "tls_1_2" | "tlsv1_2" => "1.2",
             "tlsv1.3" | "tls 1.3" | "tls1.3" | "versiontls13" | "tls_1_3" | "tlsv1_3" => "1.3",
             _ => return None,
-        })
+        };
+        let refuses = has_any(self.low, REFUSES)
+            || has_any(self.path, REFUSES)
+            || ignored(self.of.name, self.low)
+            || super::signature_names::words(self.of.shown).any(|word| {
+                ["not", "disallow", "disallowed", "banned"]
+                    .iter()
+                    .any(|negative| word.eq_ignore_ascii_case(negative))
+            });
+        (!refuses).then_some(version)
     }
 
     fn is_version(&self) -> bool {
