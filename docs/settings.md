@@ -114,6 +114,11 @@ algorithms in them are findings of their own at the same place. Such a finding h
 evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
 is the script's `own-call`.
 
+A setting whose final word is `tls`, such as `upload_tls`, can select an
+explicit version such as `TLSv1.3`. A scalar `suite` directly inside a
+top-level `crypto`, `cryptography` or `tls` mapping can name a single cipher.
+This rule excludes suite titles at the root and in nested sections.
+
 ## Signature names and Android pins
 
 YAML, JSON and Java properties share the signature names in
@@ -121,7 +126,8 @@ YAML, JSON and Java properties share the signature names in
 with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
-Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type.
+Bare `LMS`, `HSS` and `Falcon`, and the compact forms `falcon512` and
+`falcon1024`, need a setting for a signature or a key's type.
 Signature lists are read entry by entry. The report gives a reason for an
 unsupported choice or a newer signature name in a group of examples or excluded
 choices. It records the setting's location and omits its value.

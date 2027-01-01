@@ -741,6 +741,28 @@ impl Tree {
         }
         let signature_excluded =
             level.signature_excluded || meaning::qualified_signature_group(setting.name);
+        // A suite may also be a label. Require a scalar field directly in
+        // a top-level crypto section, allowing YAML's unnamed document root.
+        let parent = &self.levels[level.up];
+        if name.eq_ignore_ascii_case("suite")
+            && !level.is_item
+            && (level.up == 0
+                || parent.up == 0 && parent.name.is_empty() && !parent.is_item && parent.thing != 0)
+            && ["crypto", "cryptography", "tls"]
+                .iter()
+                .any(|key| level.name.eq_ignore_ascii_case(key))
+        {
+            if !reader.value_fits(value) {
+                return reader.missed(setting.shown, line, meaning::TOO_MUCH);
+            }
+            if let Some(algorithms) = names::algorithms(meaning::setting_value(value)) {
+                if matches!(algorithms.as_slice(), [one] if matches!(one.primitive, Some("block-cipher" | "stream-cipher" | "ae")))
+                {
+                    return reader.set(&algorithms, setting.shown, line);
+                }
+            }
+            return reader.missed(setting.shown, line, UNKNOWN);
+        }
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
             return reader.scoped_setting(
