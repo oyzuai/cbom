@@ -8,6 +8,7 @@
 mod clients;
 mod evp;
 mod headers;
+mod psa;
 pub(super) use headers::{finish, Later};
 
 use super::{
@@ -839,6 +840,8 @@ impl<'a> Reader<'a, '_> {
         };
         let mut around: Around = None;
         let mut sides: Vec<Sides> = Vec::new();
+        let check_psa = self.file.path.ends_with(".c");
+        let mut psa_header = None;
         let mut matches = true;
         let mut outside_return = false;
         let mut hidden_body = false;
@@ -1087,6 +1090,34 @@ impl<'a> Reader<'a, '_> {
                         )
                     {
                         hidden_body = false;
+                    }
+                    if check_psa
+                        && *word == psa::SETUP
+                        && psa_header != Some(None)
+                        && self.cpp_depth == 1
+                    {
+                        if let Some(caller) = caller.as_deref() {
+                            if let Some((declare, hkdf)) = psa::selection(self, head, at, caller)? {
+                                let header = match psa_header {
+                                    Some(header) => header,
+                                    None => *psa_header.insert(psa::header(self)?),
+                                };
+                                if header.is_some_and(|at| at < declare) {
+                                    if hkdf {
+                                        let site = place(
+                                            self.file,
+                                            Evidence::Source,
+                                            token.line,
+                                            word,
+                                            Some(caller),
+                                        );
+                                        self.into.found(named("HKDF-SHA-256")?, None, site);
+                                    } else {
+                                        self.reasons.insert(psa::UNREAD);
+                                    }
+                                }
+                            }
+                        }
                     }
                     if !runs {
                         let unclear = function(word).is_some() || is_macro_of_openssl(word);

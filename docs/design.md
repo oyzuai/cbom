@@ -941,6 +941,23 @@ each side starts with the braces that were open before it. Functions are named a
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
+In a `.c` file, a direct PSA setup with
+`PSA_ALG_HKDF(PSA_ALG_SHA_256)` identifies HKDF-SHA-256 at the call.
+The reader requires a direct `<psa/crypto.h>` or `<mbedtls/psa_util.h>`
+include and a local `psa_key_derivation_operation_t` initialized with
+`PSA_KEY_DERIVATION_OPERATION_INIT` in the same function. It looks back up
+to 256 tokens for the plain function declarator and the local declaration.
+Completed blocks can precede the call. The operation must be declared in
+the outer function body.
+It reads up to 256 tokens forward for the arguments and reports each setup
+it can prove in a statement, a return, or a direct `if` test. It requires a
+single use of the local operation up to the call and unambiguous uses of
+the API and type names in the file. Members of a file-level struct or union
+use a separate namespace. An unresolved selector at a supported setup
+leaves a partial-coverage note. Preprocessor directives other than includes,
+trigraphs and unmatched braces rule out this evidence.
+[PSA setup and algorithm definitions](https://arm-software.github.io/psa-api/crypto/1.2/api/ops/kdf.html#c.psa_key_derivation_setup).
+
 A direct `<openssl/evp.h>` or `<openssl/ssl.h>` include can establish a
 single one-argument macro forwarding to `EVP_get_digestbyname` or
 `EVP_get_cipherbyname`, or between two `NULL` arguments to `EVP_MD_fetch`
