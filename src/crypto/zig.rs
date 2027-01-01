@@ -57,6 +57,37 @@ fn choice(path: &str) -> Option<Algorithm> {
         return Some(tls());
     }
     let (ty, method) = family.rsplit_once('.')?;
+    if ty.starts_with("auth.hmac.") && matches!(method, "create" | "init") {
+        return named(match ty {
+            "auth.hmac.HmacMd5" => "HMAC-MD5",
+            "auth.hmac.HmacSha1" => "HMAC-SHA-1",
+            "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
+            "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
+            "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
+            "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
+            _ => return None,
+        });
+    }
+    if ty.starts_with("sign.mldsa.") || ty.starts_with("sign.ecdsa.") {
+        if !matches!(method, "generate" | "generateDeterministic") {
+            return None;
+        }
+        return match ty.strip_suffix(".KeyPair")? {
+            "sign.mldsa.MLDSA44" => named("ML-DSA-44"),
+            "sign.mldsa.MLDSA65" => named("ML-DSA-65"),
+            "sign.mldsa.MLDSA87" => named("ML-DSA-87"),
+            "sign.ecdsa.EcdsaP256Sha256" | "sign.ecdsa.EcdsaP256Sha3_256" => {
+                Some(named("ECDSA")?.with(Some("P-256")))
+            }
+            "sign.ecdsa.EcdsaP384Sha384" | "sign.ecdsa.EcdsaP384Sha3_384" => {
+                Some(named("ECDSA")?.with(Some("P-384")))
+            }
+            "sign.ecdsa.EcdsaSecp256k1Sha256" | "sign.ecdsa.EcdsaSecp256k1Sha256oSha256" => {
+                named("ECDSA-secp256k1")
+            }
+            _ => None,
+        };
+    }
     let supported = match family.split('.').next()? {
         "hash" => matches!(method, "hash" | "init" | "initKdf" | "initContext"),
         "aead" => matches!(method, "encrypt" | "decrypt"),
@@ -359,17 +390,44 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let mut open = false;
     let mut declarations = declarations(file, &all)?;
     let mut containers = vec![true];
+    let mut function = None;
     resolve(file, &all, declarations.remove(&0), &mut scopes, &mut open)?;
     for (i, t) in all.iter().enumerate() {
         file.budget
             .spend(t.text.len() + scopes.len() + 32)
             .ok_or(LIMIT)?;
         match t.text {
+            "fn" if at(i + 2) == "(" => function = Some(i + 3),
+            ";" => function = None,
             "{" => {
                 if scopes.len() >= 64 {
                     return Err(LIMIT);
                 }
-                scopes.push(HashMap::new());
+                // A parameter is an unknown binding inside the function. In
+                // particular, a comptime type may hide an outer type alias.
+                let mut locals = HashMap::new();
+                if let Some(start) = function.take() {
+                    let mut depth = 0;
+                    for j in start..i {
+                        file.budget.spend(1).ok_or(LIMIT)?;
+                        match at(j) {
+                            "(" => depth += 1,
+                            ")" if depth == 0 => break,
+                            ")" => depth -= 1,
+                            name if depth == 0 && at(j + 1) == ":" => {
+                                file.budget.spend(name.len() + 64).ok_or(LIMIT)?;
+                                let alias = scopes.iter().rev().find_map(|scope| scope.get(name));
+                                if alias.is_some_and(|a| a == "std" || a.starts_with("std.crypto"))
+                                {
+                                    locals.insert(name, String::new());
+                                    open = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                scopes.push(locals);
                 let entries = declarations.remove(&(i + 1));
                 containers.push(entries.is_some());
                 resolve(file, &all, entries, &mut scopes, &mut open)?;
