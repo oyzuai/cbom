@@ -636,6 +636,30 @@ fn openssl_header(tokens: &[Token]) -> bool {
     })
 }
 
+// With parenthesized names the general caller heuristic can give the
+// return type instead. Require an ordinary named C function.
+fn simple_c_function(before_body: &[Token], caller: &str) -> bool {
+    let head = before_body
+        .rsplit(|t| matches!(t.kind, Sign(b';' | b'}') | End))
+        .next()
+        .unwrap_or_default();
+    let Some((close, signature)) = head.split_last() else {
+        return false;
+    };
+    let Some(open) = signature.iter().position(|t| t.kind == Sign(b'(')) else {
+        return false;
+    };
+    open >= 2
+        && close.kind == Sign(b')')
+        && signature[open - 1].kind == Word(caller)
+        && signature[..open - 1]
+            .iter()
+            .all(|t| matches!(t.kind, Word(_) | Sign(b'*')))
+        && signature[open + 1..]
+            .iter()
+            .all(|t| matches!(t.kind, Word(_) | Sign(b'*' | b',')))
+}
+
 fn place(
     file: &File,
     evidence: Evidence,
@@ -844,6 +868,7 @@ impl<'a> Reader<'a, '_> {
         let mut hidden_body = false;
         let mut ambiguous_body = false;
         let mut check_lms = self.file.path.ends_with(".c");
+        let cng = self.cng_names()?;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -1108,6 +1133,22 @@ impl<'a> Reader<'a, '_> {
                                 caller.as_deref(),
                             );
                             self.into.found(named("LMS")?, Some("verify"), site);
+                        }
+                    }
+                    if cng != (false, false)
+                        && *word == "BCryptOpenAlgorithmProvider"
+                        && self.cpp_depth == 1
+                    {
+                        self.file.budget.spend(MAX_HEAD * 4)?;
+                        if let Some(family) = self.cng_family(head, at, caller.as_deref(), cng) {
+                            let site = place(
+                                self.file,
+                                Evidence::Source,
+                                token.line,
+                                word,
+                                caller.as_deref(),
+                            );
+                            self.into.found(named(family)?, None, site);
                         }
                     }
                     self.word(at, caller.as_deref(), runs)?;
@@ -2562,6 +2603,147 @@ impl<'a> Reader<'a, '_> {
         self.is_single(self.written(open, wanted)?, 0)
     }
 
+    // An ambiguous binding of the function affects both algorithms. A
+    // conflicting identifier only rules out the corresponding family.
+    fn cng_names(&self) -> Option<(bool, bool)> {
+        if !self.file.path.ends_with(".c")
+            || self.all.len() >= MAX_TOKENS
+            || !self.source.contains("BCRYPT_ML")
+            || self.source.contains("??/")
+        {
+            return Some((false, false));
+        }
+        self.file.budget.spend(self.all.len() * 4)?;
+        let kind = |i| self.all.get(i).map(|t: &Token| &t.kind);
+        // A bare f(name) could declare a local. Require an expression
+        // context before treating the argument as an unrelated read.
+        let read = |i: usize| {
+            let before = |n| i.checked_sub(n).and_then(kind);
+            let expression = |n| matches!(before(n), Some(Word("return") | Sign(b'=')));
+            let comparison =
+                matches!(kind(i + 1), Some(Sign(b'=' | b'!'))) && kind(i + 2) == Some(&Sign(b'='));
+            comparison
+                || matches!(kind(i + 1), Some(Sign(b';' | b')' | b',')))
+                    && (expression(1)
+                        || expression(3)
+                            && matches!(before(2), Some(Word(_)))
+                            && before(1) == Some(&Sign(b'(')))
+        };
+        let (mut dsa, mut kem) = (true, true);
+        for (i, token) in self.all.iter().enumerate() {
+            match token.kind {
+                Directive(name) if name != "include" => return Some((false, false)),
+                Word("BCryptOpenAlgorithmProvider")
+                    if !read(i)
+                        && (kind(i + 1) != Some(&Sign(b'('))
+                            || kind(i + 2) != Some(&Sign(b'&'))) =>
+                {
+                    return Some((false, false));
+                }
+                Word(id @ ("BCRYPT_MLDSA_ALGORITHM" | "BCRYPT_MLKEM_ALGORITHM")) => {
+                    if read(i)
+                        || i >= 5 && kind(i - 5) == Some(&Word("BCryptOpenAlgorithmProvider"))
+                    {
+                        continue;
+                    }
+                    if id == "BCRYPT_MLDSA_ALGORITHM" {
+                        dsa = false;
+                    } else {
+                        kem = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((dsa, kem))
+    }
+
+    // The CNG identifiers omit the hyphen in the provider's string name.
+    // An explicit provider selects a family, never a key parameter set.
+    fn cng_family(
+        &self,
+        head: usize,
+        at: usize,
+        caller: Option<&str>,
+        (dsa, kem): (bool, bool),
+    ) -> Option<&'static str> {
+        let caller = caller?;
+        let args = self.all.get(at + 1..at + 11)?;
+        let Word(handle) = args[2].kind else {
+            return None;
+        };
+        let family = match args[4].kind {
+            Word("BCRYPT_MLDSA_ALGORITHM") if dsa => "ML-DSA",
+            Word("BCRYPT_MLKEM_ALGORITHM") if kem => "ML-KEM",
+            _ => return None,
+        };
+        if !args.iter().map(|t| &t.kind).eq([
+            &Sign(b'('),
+            &Sign(b'&'),
+            &Word(handle),
+            &Sign(b','),
+            &args[4].kind,
+            &Sign(b','),
+            &Word("NULL"),
+            &Sign(b','),
+            &Number(0),
+            &Sign(b')'),
+        ]) || at - head > 5
+        {
+            return None;
+        }
+        let before: Vec<_> = self.all[head..at].iter().map(|t| &t.kind).collect();
+        let mut after = self.all[at + 11..].iter().map(|t| &t.kind);
+        match before.as_slice() {
+            [] | [Word("return")] if after.next() == Some(&Sign(b';')) => {}
+            [Word("if"), Sign(b'(')] | [Word("if"), Sign(b'('), Sign(b'!')]
+                if after.next() == Some(&Sign(b')')) => {}
+            [Word("if"), Sign(b'('), Word(test), Sign(b'(')]
+            | [Word("if"), Sign(b'('), Sign(b'!'), Word(test), Sign(b'(')]
+                if !test.starts_with('_')
+                    && !matches!(*test, "sizeof" | "alignof" | "typeof" | "typeof_unqual")
+                    && after.next() == Some(&Sign(b')'))
+                    && after.next() == Some(&Sign(b')')) => {}
+            _ => return None,
+        }
+        let prefix = &self.all[at.saturating_sub(MAX_HEAD)..head];
+        // Walk back over completed calls and blocks. Only an outer local
+        // declaration can supply the handle. A semicolon in a for clause
+        // does not start a new statement.
+        let mut expected = Vec::new();
+        let mut declared = false;
+        for (i, token) in prefix.iter().enumerate().rev() {
+            match token.kind {
+                Sign(b')') => expected.push(b'('),
+                Sign(b']') => expected.push(b'['),
+                Sign(b'}') => expected.push(b'{'),
+                Sign(b'{') if expected.is_empty() => {
+                    return (declared && simple_c_function(&prefix[..i], caller)).then_some(family);
+                }
+                Sign(open @ (b'(' | b'[' | b'{')) if expected.pop() != Some(open) => return None,
+                Word(name) if name == handle => {
+                    if declared
+                        || !expected.is_empty()
+                        || i < 2
+                        || !matches!(prefix[i - 2].kind, Sign(b'{' | b'}' | b';'))
+                        || prefix[i - 1].kind != Word("BCRYPT_ALG_HANDLE")
+                    {
+                        return None;
+                    }
+                    let mut rest = prefix[i + 1..].iter().map(|t| &t.kind);
+                    match rest.next() {
+                        Some(Sign(b';')) => {}
+                        Some(Sign(b'=')) if rest.take(2).eq([&Word("NULL"), &Sign(b';')]) => {}
+                        _ => return None,
+                    }
+                    declared = true;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// One public receiver and one unambiguous sequence, all in the
     /// same C function body. Reject every other use of the API names,
     /// including prototypes, local functions and macro definitions.
@@ -2615,34 +2797,13 @@ impl<'a> Reader<'a, '_> {
         let Some(&Word(receiver)) = kind(declare + 1) else {
             return Some(false);
         };
-        // Require a simple function declarator. With parenthesized names
-        // the general caller heuristic can give the return type instead.
         let Some(body) = self.all[..declare]
             .iter()
             .rposition(|t| t.kind == Sign(b'{'))
         else {
             return Some(false);
         };
-        let head = self.all[..body]
-            .rsplit(|t| matches!(t.kind, Sign(b';' | b'}') | End))
-            .next()
-            .unwrap_or_default();
-        let Some((close, signature)) = head.split_last() else {
-            return Some(false);
-        };
-        let Some(open) = signature.iter().position(|t| t.kind == Sign(b'(')) else {
-            return Some(false);
-        };
-        if open < 2
-            || close.kind != Sign(b')')
-            || signature[open - 1].kind != Word(caller)
-            || !signature[..open - 1]
-                .iter()
-                .all(|t| matches!(t.kind, Word(_) | Sign(b'*')))
-            || !signature[open + 1..]
-                .iter()
-                .all(|t| matches!(t.kind, Word(_) | Sign(b'*' | b',')))
-        {
+        if !simple_c_function(&self.all[..body], caller) {
             return Some(false);
         }
         for (call, count) in [(init, 1), (import, 3), (verify, 5)] {
