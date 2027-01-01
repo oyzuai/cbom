@@ -122,6 +122,7 @@ with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
 Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type.
+The compact spellings `Falcon512` and `Falcon1024` also need one of these settings.
 Signature lists are read entry by entry. The report gives a reason for an
 unsupported choice or a newer signature name in a group of examples or excluded
 choices. It records the setting's location and omits its value.

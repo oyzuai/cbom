@@ -114,9 +114,10 @@ fn choice(word: &str) -> bool {
 }
 
 pub(super) fn in_signature_context(shown: &str) -> bool {
-    if super::meaning::signature_list(shown) {
-        return true;
-    }
+    super::meaning::signature_list(shown) || explicit_signature_context(shown)
+}
+
+fn explicit_signature_context(shown: &str) -> bool {
     let mut parts = shown.rsplit(['.', '/', ':']);
     let leaf = parts.next().unwrap_or(shown);
     let name = low(leaf);
@@ -124,6 +125,7 @@ pub(super) fn in_signature_context(shown: &str) -> bool {
         name.as_str(),
         "signaturealgorithm"
             | "signaturealgorithms"
+            | "sigalgs"
             | "signaturescheme"
             | "signatureschemes"
             | "signingalgorithm"
@@ -179,16 +181,29 @@ fn bare_parameter(value: &str) -> bool {
         .any(|prefix| has_prefix(value, prefix))
 }
 
+fn compact_falcon(value: &str) -> Option<&str> {
+    let (family, size) = value.split_at_checked("Falcon".len())?;
+    (family.eq_ignore_ascii_case("Falcon") && matches!(size, "512" | "1024")).then_some(size)
+}
+
 /// A scalar with an unambiguous algorithm prefix needs interpretation even
 /// when its setting does not describe its purpose.
 pub(super) fn mentions(value: &str, context: impl FnOnce() -> String) -> bool {
     if let Some((name, rest)) = prefixed(value) {
         return !ambiguous(name) || is_parameter(name, rest) || in_signature_context(&context());
     }
+    if compact_falcon(value).is_some() {
+        return explicit_signature_context(&context());
+    }
     bare_parameter(value) && lookup(value, &context()).is_some()
 }
 
 pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> {
+    // A compact spelling can be a model name. Require a signature or key field.
+    if let Some(size) = compact_falcon(value) {
+        return explicit_signature_context(shown)
+            .then(|| named_parameter("Falcon", size).ok_or(()));
+    }
     let (name, rest) = prefixed(value).or_else(|| {
         // Bouncy Castle also spells these parameters without the family name.
         if !bare_parameter(value) {
