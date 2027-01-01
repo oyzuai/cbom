@@ -88,6 +88,12 @@ entry pairs a known hash name with a hexadecimal digest of the expected length.
 Other settings in the same file are still read.
 
 A setting that is turned on and has a version of TLS in its name allows that version.
+When a scalar setting name ends with the word `tls`, the value can also state a
+version, as in `upload_tls = TLSv1.3`. The reader accepts `TLSv1.3`, `TLS 1.3`,
+`TLS1.3`, `VersionTLS13`, `TLS_1_3` and `TLSV1_3` for TLS 1.0 through 1.3,
+and `TLSv1` for TLS 1.0. The entire value must be one of these spellings.
+The switch `upload_tls = 1` enables TLS without specifying a version.
+Cloud policy names are interpreted by the policy settings that select them.
 Where the program isn't known, a number other than `0` under a name for cryptography
 gives an unread reason, unless the name says that it is an amount, such as a time limit,
 a size or a port.

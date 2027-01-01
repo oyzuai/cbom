@@ -1233,6 +1233,78 @@ fn a_place_is_the_line_in_the_file() {
     }
 }
 
+#[test]
+fn tls_fields_take_complete_named_version_literals() {
+    for (minor, version) in [(0, "1.0"), (1, "1.1"), (2, "1.2"), (3, "1.3")] {
+        for value in [
+            format!("TLSv{version}"),
+            format!("TLS {version}"),
+            format!("TLS{version}"),
+            format!("VersionTLS1{minor}"),
+            format!("TLS_1_{minor}"),
+            format!("TLSV1_{minor}"),
+        ] {
+            let answer = scan("transfer.conf", &format!("retries=2\nupload_tls={value}\n"));
+            assert_eq!(names(&answer), ["TLS"], "{value}: {answer}");
+            assert_eq!(
+                answer["findings"]["cryptography"][0]["versions"],
+                serde_json::json!([version]),
+                "{value}: {answer}"
+            );
+            assert_eq!(places(&answer, "TLS"), [("upload_tls".into(), 2)]);
+        }
+    }
+    for field in ["tls", "uploadTLS", "upload-tls", "transfer.upload_tls"] {
+        let answer = scan("transfer.yaml", &format!("{field}: tlsv1.3\n"));
+        assert_eq!(names(&answer), ["TLS"], "{field}: {answer}");
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["versions"],
+            serde_json::json!(["1.3"])
+        );
+    }
+    let legacy = scan("transfer.conf", "upload_tls=TLSv1\n");
+    assert_eq!(names(&legacy), ["TLS"], "{legacy}");
+    assert_eq!(
+        legacy["findings"]["cryptography"][0]["versions"],
+        serde_json::json!(["1.0"])
+    );
+}
+
+#[test]
+fn tls_literals_leave_switches_and_policy_names_to_their_own_readers() {
+    for (field, value) in [
+        ("upload_tls", "TLSv1.2_20xx"),
+        ("upload_tls", "TLSv1.2_2099"),
+        ("upload_tls", "TLSv1.2_2021"),
+        ("upload_tls", "TLSv1.3 trailing text"),
+        ("upload_tls", "TLSv1.3 -Dexample.mode=manual"),
+        ("upload_tls", "TLSv1.2,TLSv1.3"),
+        ("upload_tls", "TLSv1.23"),
+        ("upload_tls", "1.23"),
+        ("upload_tls", "1.3"),
+        ("upload_tls", "13"),
+        ("upload_tls", "SSLv3"),
+        ("upload_tls_alt", "TLSv1.3"),
+        ("upload_tls1", "TLSv1.3"),
+        ("projecttls", "TLSv1.3"),
+        ("version_label", "TLSv1.3"),
+    ] {
+        let answer = scan("transfer.conf", &format!("{field}={value}\n"));
+        assert!(names(&answer).is_empty(), "{field}={value}: {answer}");
+    }
+    for value in ["1", "true"] {
+        let answer = scan("transfer.conf", &format!("upload_tls={value}\n"));
+        assert_eq!(names(&answer), ["TLS"], "{answer}");
+        assert!(answer["findings"]["cryptography"][0]["versions"].is_null());
+    }
+    let off = scan("transfer.conf", "upload_tls=0\n");
+    assert!(names(&off).is_empty(), "{off}");
+    let policy = scan("cloud.yaml", "MinimumProtocolVersion: TLSv1.2_2021\n");
+    let tls = &policy["findings"]["cryptography"][0];
+    assert_eq!(tls["name"], "TLS", "{policy}");
+    assert!(tls["suites"].to_string().contains("TLS_AES_128_GCM_SHA256"));
+}
+
 /// Each of these once made two functions call each other until the stack was full.
 #[test]
 fn a_version_that_is_written_apart_has_an_end() {
