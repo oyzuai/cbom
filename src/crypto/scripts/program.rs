@@ -1394,6 +1394,128 @@ impl<'a> Program<'a> {
         (found, others)
     }
 
+    /// The source of a PHP key option, including a simple local alias.
+    pub fn php_key_input(&self, from: u32, to: u32) -> Option<(u32, u32)> {
+        let unparenthesized = |mut from, mut to| {
+            while self.is_open(from, b"(") && self.next(from) == to {
+                self.budget.spend(1)?;
+                from += 1;
+                to -= 1;
+            }
+            Some((from, to))
+        };
+        let (from, to) = unparenthesized(from, to)?;
+        if from + 1 != to || self.kind(from) != Some(Kind::Variable) {
+            return Some((from, to));
+        }
+
+        let name = self.text(from);
+        let scope = self.scope(from);
+        let [Source::Value(start, end)] = self.names.get(&(Of::Function(scope), name))?.as_slice()
+        else {
+            return None;
+        };
+        let assignment = start.checked_sub(2)?;
+        if start >= end
+            || *end > from
+            || self.text(assignment) != name
+            || self.text(assignment + 1) != b"="
+        {
+            return None;
+        }
+        // A PHP reference can bind before the assignment and survive it.
+        let scope_start = self.function(scope).map_or(0, |function| function.start);
+        self.budget.spend((from - scope_start) as usize)?;
+        for at in scope_start..from {
+            if at != assignment
+                && self.kind(at) == Some(Kind::Variable)
+                && self.text(at) == name
+                && (at < *end || !self.php_key_selector_read(at, from))
+            {
+                return None;
+            }
+        }
+        unparenthesized(*start, *end)
+    }
+
+    /// Where a whole short or long PHP array literal keeps its entries.
+    pub fn php_key_array(&self, from: u32, to: u32) -> Option<(u32, u32)> {
+        let (open, bracket) = if self.text(from).eq_ignore_ascii_case(b"array") {
+            (from + 1, &b"("[..])
+        } else {
+            (from, &b"["[..])
+        };
+        if !self.is_open(open, bracket) || self.next(open) != to {
+            return None;
+        }
+        Some((open + 1, to - 1))
+    }
+
+    /// A plain field value in a literal passed to an earlier keygen call is read by value.
+    fn php_key_selector_read(&self, token: u32, limit: u32) -> bool {
+        if self.before(token) != b"=>" || !matches!(self.text(token + 1), b"," | b"]" | b")") {
+            return false;
+        }
+        let mut close = token + 1;
+        while close < limit && self.kind(close) != Some(Kind::Close) {
+            if self.budget.spend(1).is_none() {
+                return false;
+            }
+            close = self.next(close);
+        }
+        if close >= limit {
+            return false;
+        }
+        let open = self.pair(close);
+        let Some(array) = open.checked_sub(u32::from(self.is_open(open, b"("))) else {
+            return false;
+        };
+        let Some(call) = array.checked_sub(1) else {
+            return false;
+        };
+        let Some(name) = call.checked_sub(1) else {
+            return false;
+        };
+        self.is_open(call, b"(")
+            && self.pair(call) == close + 1
+            && self.kind(name) == Some(Kind::Name)
+            && self.budget.spend(self.text(name).len()).is_some()
+            && self
+                .whole(name, true)
+                .eq_ignore_ascii_case("openssl_pkey_new")
+            && self.php_key_array(array, close + 1) == Some((open + 1, close))
+            && self.php_key_option(open + 1, close, "private_key_type")
+                == Ok(Some((token, token + 1)))
+    }
+
+    /// A PHP key-generation option, if all keys that could set it were read.
+    pub fn php_key_option(&self, from: u32, to: u32, name: &str) -> Result<Option<(u32, u32)>, ()> {
+        let mut found = None;
+        for (from, to) in self.parts(from, to) {
+            if from == to || self.text(from) == b"..." {
+                return Err(());
+            }
+            let Some(sign) = self.pair_sign(from, to) else {
+                // An unkeyed element of a PHP array has a numeric key.
+                continue;
+            };
+            if self.next(from) != sign || sign + 1 >= to {
+                return Err(());
+            }
+            match self.fixed(from) {
+                Some(key) if key == name && found.is_some() => return Err(()),
+                Some(key) if key == name => found = Some((sign + 1, to)),
+                Some(_) => {}
+                None if self.kind(from) == Some(Kind::Number) => {}
+                None => return Err(()),
+            }
+        }
+        if self.budget.is_spent() {
+            return Err(());
+        }
+        Ok(found)
+    }
+
     /// A Ruby option given by a symbol key.
     pub fn ruby_symbol_option(&self, from: u32, to: u32, name: &str) -> (Option<(u32, u32)>, bool) {
         let (mut found, mut open) = (None, false);

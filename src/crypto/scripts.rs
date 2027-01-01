@@ -2163,43 +2163,86 @@ impl Reader<'_, '_> {
         function: Option<&'static str>,
         place: Occurrence,
     ) {
+        let program = self.program;
         let range = self.argument(given, found, skip);
-        let values = range.map(|(from, to)| self.program.value_of(from, to));
-        let is_new = function == Some("keygen");
-        let list = values.and_then(|values| {
-            values.known.into_iter().find_map(|value| match value {
-                Value::List(from, to) => Some((from, to)),
-                _ => None,
-            })
+        let values = range
+            .map(|(from, to)| program.value_of(from, to))
+            .unwrap_or_default();
+        let list = values.known.iter().find_map(|value| match value {
+            Value::List(from, to) => Some((*from, *to)),
+            _ => None,
         });
         let Some((from, to)) = list else {
             // The settings of OpenSSL say it.
             self.into.missed(self.path, SETTINGS);
             return;
         };
-        let option = |key: &str| self.program.option(from, to, key).0;
-        let (digest, bits) = (option("digest_alg"), option("private_key_bits"));
-        let (kind, curve) = (option("private_key_type"), option("curve_name"));
-        if is_new {
-            if curve.is_some() {
-                self.text(What::Curve, curve, None, function, place.clone());
-            } else {
-                let kind = kind.map(|(from, to)| self.program.value_of(from, to));
-                let named = kind
-                    .into_iter()
-                    .flat_map(|values| values.known)
-                    .find_map(|kind| {
-                        let Value::Name(name) = kind else { return None };
-                        ["RSA", "DSA", "DH", "EC"]
-                            .into_iter()
-                            .find(|kind| name.ends_with(&format!("_{kind}")))
-                    });
-                let what = What::Bits(named.unwrap_or("RSA"));
-                self.text(what, bits, Some(""), function, place.clone());
+        if function != Some("keygen") {
+            let digest = program.option(from, to, "digest_alg").0;
+            if digest.is_some() {
+                self.text(What::Digest, digest, None, function, place);
             }
+            return;
         }
-        if digest.is_some() && !is_new {
-            self.text(What::Digest, digest, None, function, place);
+
+        if values.open
+            || values.usual
+            || values.known.len() != 1
+            || range
+                .and_then(|(from, to)| program.php_key_input(from, to))
+                .and_then(|(from, to)| program.php_key_array(from, to))
+                != Some((from, to))
+        {
+            self.into.missed(self.path, CHOSEN);
+            return;
+        }
+        let (Ok(key_type), Ok(curve)) = (
+            program.php_key_option(from, to, "private_key_type"),
+            program.php_key_option(from, to, "curve_name"),
+        ) else {
+            self.into.missed(self.path, CHOSEN);
+            return;
+        };
+        let Some(kind) = key_type.map_or(Some("RSA"), |(from, to)| self.php_key_type(from, to))
+        else {
+            self.into.missed(self.path, CHOSEN);
+            return;
+        };
+        if curve.is_some() && (key_type.is_none() || kind == "EC") {
+            self.text(What::Curve, curve, None, function, place);
+        } else {
+            let bits = program.option(from, to, "private_key_bits").0;
+            self.text(What::Bits(kind), bits, Some(""), function, place);
+        }
+    }
+
+    fn php_key_type(&self, from: u32, to: u32) -> Option<&'static str> {
+        let program = self.program;
+        let (from, to) = program.php_key_input(from, to)?;
+        let token = from + u32::from(program.text(from) == b"\\");
+        if token + 1 != to || program.kind(token) != Some(Kind::Name) {
+            return None;
+        }
+        let values = program.value_of(from, to);
+        if values.open || values.usual || values.known.len() != 1 {
+            return None;
+        }
+        let Value::Name(name) = values.known.first()? else {
+            return None;
+        };
+        // An unqualified constant can fall back to the global constant in PHP.
+        let short = name.rsplit('\\').next()?;
+        let name = if program.text(token) == short.as_bytes() {
+            short
+        } else {
+            name
+        };
+        match name {
+            "OPENSSL_KEYTYPE_RSA" => Some("RSA"),
+            "OPENSSL_KEYTYPE_DSA" => Some("DSA"),
+            "OPENSSL_KEYTYPE_DH" => Some("DH"),
+            "OPENSSL_KEYTYPE_EC" => Some("EC"),
+            _ => None,
         }
     }
 
