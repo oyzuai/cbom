@@ -702,6 +702,14 @@ A command that the program runs, as in `exec("openssl …")` or between backtick
 the reader for shell scripts. Commands, files and code that the program only puts together
 when it runs are reported as not known, and so are calls into compiled C code.
 
+For PHP's `openssl_pkey_new`, a literal options array can establish the RSA default
+or identify an explicit key type, such as `OPENSSL_KEYTYPE_X25519`. The reader
+checks for shadowing imports within the same namespace block. It can follow a
+direct local assignment in the preceding statement, with literal sibling values
+when the selector is a variable. This reports the selection in source. X25519
+requires PHP 8.4 or later built with OpenSSL 3.0 or later. Runtime options,
+unresolved selectors and conflicting array entries leave the key type open.
+
 A phar is a PHP program with an archive behind it. The walk opens it like any other
 (`src/phar.rs`).
 

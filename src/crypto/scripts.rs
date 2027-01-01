@@ -925,6 +925,9 @@ impl Reader<'_, '_> {
         let program = self.program;
         let shape = &program.shape;
         match (class, program.language) {
+            ("", Language::Php) if name.eq_ignore_ascii_case("openssl_pkey_new") => {
+                program.php_openssl_keygen_shadowed(token)
+            }
             // Only one in a namespace is another than that of the language.
             ("", Language::Php) => {
                 program.has_function(name)
@@ -2163,9 +2166,12 @@ impl Reader<'_, '_> {
         function: Option<&'static str>,
         place: Occurrence,
     ) {
+        if function == Some("keygen") {
+            self.php_key_generation(found, skip, function, place);
+            return;
+        }
         let range = self.argument(given, found, skip);
         let values = range.map(|(from, to)| self.program.value_of(from, to));
-        let is_new = function == Some("keygen");
         let list = values.and_then(|values| {
             values.known.into_iter().find_map(|value| match value {
                 Value::List(from, to) => Some((from, to)),
@@ -2177,29 +2183,99 @@ impl Reader<'_, '_> {
             self.into.missed(self.path, SETTINGS);
             return;
         };
-        let option = |key: &str| self.program.option(from, to, key).0;
-        let (digest, bits) = (option("digest_alg"), option("private_key_bits"));
-        let (kind, curve) = (option("private_key_type"), option("curve_name"));
-        if is_new {
-            if curve.is_some() {
-                self.text(What::Curve, curve, None, function, place.clone());
-            } else {
-                let kind = kind.map(|(from, to)| self.program.value_of(from, to));
-                let named = kind
-                    .into_iter()
-                    .flat_map(|values| values.known)
-                    .find_map(|kind| {
-                        let Value::Name(name) = kind else { return None };
-                        ["RSA", "DSA", "DH", "EC"]
-                            .into_iter()
-                            .find(|kind| name.ends_with(&format!("_{kind}")))
-                    });
-                let what = What::Bits(named.unwrap_or("RSA"));
-                self.text(what, bits, Some(""), function, place.clone());
+        let digest = self.program.option(from, to, "digest_alg").0;
+        if digest.is_some() {
+            self.text(What::Digest, digest, None, function, place);
+        }
+    }
+
+    fn php_key_generation(
+        &mut self,
+        found: &Use,
+        skip: usize,
+        function: Option<&'static str>,
+        place: Occurrence,
+    ) {
+        let program = self.program;
+        let Some([(start, end)]) = found.arguments.get(skip..) else {
+            self.into.missed(self.path, SETTINGS);
+            return;
+        };
+        let (mut start, end) = (*start, *end);
+        if program.text(start) == b"options" && program.text(start + 1) == b":" {
+            start += 2;
+        }
+        let Some((start, end)) = program.php_key_option_source((start, end), found.token) else {
+            self.into.missed(self.path, SETTINGS);
+            return;
+        };
+        let open = if program.text(start).eq_ignore_ascii_case(b"array") {
+            start + 1
+        } else {
+            start
+        };
+        if !(program.is_open(open, if open == start { b"[" } else { b"(" })
+            && program.next(open) == end)
+        {
+            self.into.missed(self.path, SETTINGS);
+            return;
+        }
+
+        // A computed key, spread or algorithm-specific entry can override the
+        // generic options. Only a complete literal list establishes absence.
+        let mut keys = BTreeSet::new();
+        let (mut kind, mut bits, mut curve) = (None, None, None);
+        let mut literal_siblings = true;
+        for (from, to) in program.parts(open + 1, program.pair(open)) {
+            let sign = program.next(from);
+            let Some(key) = program
+                .fixed(from)
+                .filter(|_| sign + 1 < to && program.text(sign) == b"=>")
+                .filter(|key| keys.insert(*key))
+            else {
+                self.into.missed(self.path, CHOSEN);
+                return;
+            };
+            let value = sign + 1;
+            let range = Some((value, to));
+            if key != "private_key_type" {
+                let literal_text = (program.kind(value) == Some(Kind::Text)
+                    || program.text(value).starts_with(b"\""))
+                    && program.fixed(value).is_some();
+                literal_siblings &= program.next(value) == to
+                    && (literal_text || program.kind(value) == Some(Kind::Number));
+            }
+            match key {
+                "private_key_type" => kind = range,
+                "private_key_bits" => bits = range,
+                "curve_name" => curve = range,
+                "digest_alg" | "config" => {}
+                _ => {
+                    self.into.missed(self.path, CHOSEN);
+                    return;
+                }
             }
         }
-        if digest.is_some() && !is_new {
-            self.text(What::Digest, digest, None, function, place);
+        if program.budget.is_spent() {
+            self.into.missed(self.path, SPENT);
+            return;
+        }
+        let name = match kind {
+            None => Some("RSA"),
+            // Another value can invoke code that changes the selector by reference.
+            Some((from, _)) if !literal_siblings && program.kind(from) == Some(Kind::Variable) => {
+                None
+            }
+            Some(range) => program
+                .php_key_option_source(range, found.token)
+                .filter(|&(from, to)| from + 1 == to)
+                .and_then(|(from, _)| program.php_openssl_key_type(from)),
+        };
+        match name {
+            Some("X25519") => report(self.into, one("X25519"), function, place),
+            Some("EC") if curve.is_some() => self.text(What::Curve, curve, None, function, place),
+            Some(name) => self.text(What::Bits(name), bits, Some(""), function, place),
+            None => self.into.missed(self.path, CHOSEN),
         }
     }
 

@@ -94,6 +94,154 @@ fn php_is_read_as_php_reads_it() {
 }
 
 #[test]
+fn php_openssl_key_options_distinguish_absent_and_explicit_types() {
+    let scan_php = |text: &str| {
+        let text = format!("<?php\n{text}\n");
+        scan("key.php", text.as_bytes())
+    };
+    for (text, expected) in [
+        (
+            r"namespace A; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+            "X25519",
+        ),
+        (
+            r"\openssl_pkey_new(options: array('private_key_type' => \OPENSSL_KEYTYPE_X25519));",
+            "X25519",
+        ),
+        ("openssl_pkey_new([]);", "RSA"),
+        ("openssl_pkey_new(['private_key_bits' => 2048]);", "RSA-2048"),
+        (
+            "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);",
+            "RSA-2048",
+        ),
+        (
+            "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);",
+            "EC-P-256",
+        ),
+        (
+            "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC]);",
+            "EC",
+        ),
+        (
+            "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_DH]);",
+            "DH",
+        ),
+        (
+            "openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_DSA]);",
+            "DSA",
+        ),
+        (
+            "$options = ['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]; openssl_pkey_new($options);",
+            "RSA-2048",
+        ),
+        (
+            "$options = ['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']; $key = openssl_pkey_new($options);",
+            "EC-P-256",
+        ),
+        (
+            "$type = OPENSSL_KEYTYPE_RSA; openssl_pkey_new(['private_key_type' => $type, 'private_key_bits' => 4096]);",
+            "RSA-4096",
+        ),
+        (
+            "openssl_pkey_new(['curve_name' => 'prime256v1']);",
+            "RSA",
+        ),
+    ] {
+        let answer = scan_php(text);
+        assert_eq!(names(&answer), [expected], "{text}: {}", unread(&answer));
+    }
+
+    for options in [
+        "['private_key_type' => UNKNOWN_RSA]",
+        "['private_key_type' => $type]",
+        "['private_key_type' => $type, 'curve_name' => 'prime256v1']",
+        "['private_key_type' => 'OPENSSL_KEYTYPE_X25519']",
+        "['private_key_type' => openssl_keytype_x25519]",
+        "['private_key_type' => 0]",
+        "['private_key_type' => null]",
+        "['private_key_type' => OPENSSL_KEYTYPE_X25519 ?? OPENSSL_KEYTYPE_RSA]",
+        r"['private_key_type' => Vendor\OPENSSL_KEYTYPE_X25519]",
+        "['private_key_type' => Vendor::OPENSSL_KEYTYPE_X25519]",
+        "['private_key_type' => OPENSSL_KEYTYPE_X25519, 'private_key_type' => OPENSSL_KEYTYPE_RSA]",
+        "['private_key_type' => OPENSSL_KEYTYPE_X25519, 'ec' => ['curve_name' => 'prime256v1']]",
+        "['x25519' => []]",
+        "[$key => OPENSSL_KEYTYPE_X25519]",
+        "['private_key_type' => OPENSSL_KEYTYPE_X25519, ...$more]",
+        "['private_key_type' . $suffix => OPENSSL_KEYTYPE_X25519]",
+        "['private_key_bits' => 1024, 'private_key_bits' => 2048]",
+    ] {
+        let text = format!("openssl_pkey_new({options});");
+        let answer = scan_php(&text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+        assert!(unread(&answer).contains(CHOSEN), "{text}: {answer}");
+    }
+
+    for text in [
+        "namespace A; const OPENSSL_KEYTYPE_X25519 = 0; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use const Vendor\OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; USE CONST Vendor\{OTHER_TYPE AS OPENSSL_KEYTYPE_X25519}; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; USE CONST Vendor\OTHER_TYPE AS OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use Vendor\{Other, const OPENSSL_KEYTYPE_X25519}; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use Vendor\{Other, const FALLBACK as OPENSSL_KEYTYPE_RSA}; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA]);",
+        r"namespace A; use const Vendor\RSA as OPENSSL_KEYTYPE_RSA; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA]);",
+        r"namespace A; define('A\OPENSSL_KEYTYPE_X25519', 0); openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"const OPENSSL_KEYTYPE_X25519 = 0; openssl_pkey_new(['private_key_type' => \OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; \define('A\OPENSSL_KEYTYPE_X25519', 0); openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        "namespace A; function changeType(&$type) { $type = OPENSSL_KEYTYPE_RSA; return 'sha256'; } $type = OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['digest_alg' => changeType($type), 'private_key_type' => $type]);",
+    ] {
+        let answer = scan_php(text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+        assert!(unread(&answer).contains(CHOSEN), "{text}: {answer}");
+    }
+
+    for text in [
+        "openssl_pkey_new($options);",
+        "openssl_pkey_new();",
+        "openssl_pkey_new(null);",
+        "$options = []; $options['private_key_type'] = $type; openssl_pkey_new($options);",
+        "$options = []; mutate($options); openssl_pkey_new($options);",
+        "if ($condition) $options = []; openssl_pkey_new($options);",
+        "$options = []; $options = $runtime; openssl_pkey_new($options);",
+    ] {
+        let answer = scan_php(text);
+        assert!(names(&answer).is_empty(), "{text}: {answer}");
+        assert!(
+            unread(&answer).contains("uses cryptography that its settings choose"),
+            "{text}: {answer}"
+        );
+    }
+
+    for text in [
+        "other(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"Vendor\openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        "namespace A; function openssl_pkey_new($options) {} openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        "namespace A; function OPENSSL_PKEY_NEW($options) {} openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use Vendor\{Other, const FALLBACK, function make as OpenSSL_Pkey_New}; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; USE FUNCTION Vendor\{make AS OpenSSL_Pkey_New}; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; USE FUNCTION Vendor\make AS OpenSSL_Pkey_New; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+    ] {
+        assert!(names(&scan_php(text)).is_empty(), "{text}");
+    }
+
+    for text in [
+        r"namespace A; use Vendor\{Other, const OPENSSL_KEYTYPE_X25519, function openssl_pkey_new}; \openssl_pkey_new(['private_key_type' => \OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A { use Vendor\{Other, const OPENSSL_KEYTYPE_X25519}; } namespace B { openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }",
+        r"namespace A { use const Vendor\{OTHER_TYPE as OPENSSL_KEYTYPE_X25519}; } namespace B { openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }",
+        r"namespace A { use const Vendor\OTHER_TYPE as OPENSSL_KEYTYPE_X25519; } namespace B { openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }",
+        r"namespace A { use function Vendor\make as openssl_pkey_new; } namespace B { openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }",
+        r"namespace A; use Vendor\OTHER_TYPE as OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use const \OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        r"namespace A; use function \openssl_pkey_new; openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+        "namespace A; $type = OPENSSL_KEYTYPE_X25519; openssl_pkey_new(['digest_alg' => 'sha256', 'private_key_type' => $type]);",
+        "namespace A; openssl_pkey_new(['digest_alg' => choose_digest(), 'private_key_type' => OPENSSL_KEYTYPE_X25519]);",
+    ] {
+        let answer = scan_php(text);
+        assert_eq!(names(&answer), ["X25519"], "{text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{text}: {answer}");
+    }
+}
+
+#[test]
 fn ruby_is_read_as_ruby_reads_it() {
     let has = |text: &str, expected: &[&str]| has("a.rb", text, expected);
     has("Digest::MD5.hexdigest(a)", &["MD5"]);
