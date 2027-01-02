@@ -41,6 +41,7 @@ struct Scope {
     undo: usize,
     clients: usize,
     condition: Option<usize>,
+    namespace: Option<usize>,
 }
 
 #[derive(Default)]
@@ -57,7 +58,10 @@ pub(super) struct Names<'a> {
     head: bool,
     pub(super) clients: usize,
     pub(super) limited: bool,
-    pub(super) root_botan: Option<Value<'a>>,
+    // Zero identifies the file. A reopened namespace has the same
+    // parent and name, even after its first brace scope has expired.
+    namespaces: HashMap<(usize, &'a str), usize>,
+    botan: HashMap<usize, Binding<'a>>,
     pub(super) psa: bool,
     pub(super) bcrypt: bool,
     pub(super) ncrypt: bool,
@@ -212,7 +216,50 @@ impl<'a> Names<'a> {
             undo: self.undo.len(),
             clients: self.clients,
             condition,
+            namespace: None,
         });
+    }
+
+    fn namespace(&self) -> Option<usize> {
+        self.scopes.last().map_or(Some(0), |scope| scope.namespace)
+    }
+
+    pub(super) fn root_botan(&self) -> Option<Value<'a>> {
+        self.botan.get(&0).map(|b| b.value)
+    }
+
+    fn open_brace(&mut self, at: usize, other_clients: usize, budget: &Budget) -> Option<()> {
+        let parent = self.namespace();
+        self.push(self.pair(at).unwrap_or(self.tokens.len()), None);
+        if self.limited || at < 2 || self.kind(at - 2) != &Word("namespace") {
+            return Some(());
+        }
+        let (Some(parent), Word(name)) = (parent, *self.kind(at - 1)) else {
+            return Some(());
+        };
+        budget.spend(name.len() + 4)?;
+        let next = self.namespaces.len() + 1;
+        if next > MAX_SCOPES && !self.namespaces.contains_key(&(parent, name)) {
+            self.limited = true;
+            return Some(());
+        }
+        let id = *self.namespaces.entry((parent, name)).or_insert(next);
+        self.scopes.last_mut()?.namespace = Some(id);
+        if let Some(owner) = self.botan.get(&id).copied() {
+            self.bind(owner, other_clients);
+        }
+        Some(())
+    }
+
+    // A name declared by an unbraced body dies before the alternate
+    // branch or the condition of a do/while. A condition's own names stay.
+    fn body(&mut self, start: usize, budget: &Budget) {
+        self.head = true;
+        if matches!(self.kind(start), Word(name) if !STATEMENTS.contains(name)) {
+            if let Some(end) = self.after_statement(start, 0, budget) {
+                self.push(end, None);
+            }
+        }
     }
 
     fn restore(&mut self, at: usize) {
@@ -304,10 +351,11 @@ impl<'a> Names<'a> {
                 }
             }
             Sign(b'{') => {
-                self.push(self.pair(at).unwrap_or(self.tokens.len()), None);
+                self.open_brace(at, other_clients, budget)?;
                 self.head = true;
             }
-            Sign(b'}' | b';') | Word("else" | "do") => self.head = true,
+            Sign(b'}' | b';') => self.head = true,
+            Word("else" | "do") => self.body(at + 1, budget),
             Sign(b':')
                 if self.kind(at.wrapping_sub(1)) != &Sign(b':')
                     && self.kind(at + 1) != &Sign(b':') =>
@@ -330,7 +378,7 @@ impl<'a> Names<'a> {
                 }
             }
             Sign(b')') if self.scopes.last().is_some_and(|s| s.condition == Some(at)) => {
-                self.head = true
+                self.body(at + 1, budget)
             }
             Word(name) => {
                 budget.spend(4 + name.len())?;
@@ -401,8 +449,10 @@ impl<'a> Names<'a> {
                 self.clients += 1;
             }
         }
-        if name == "Botan" && self.scopes.is_empty() {
-            self.root_botan = Some(binding.value);
+        if name == "Botan" {
+            if let Some(namespace) = self.namespace() {
+                self.botan.insert(namespace, binding);
+            }
         }
         self.undo.push((name, self.current.insert(name, binding)));
     }
@@ -536,6 +586,27 @@ impl<'a> Names<'a> {
             return Some(());
         };
         if ty == "using" && self.kind(at + 2) != &Sign(b'=') {
+            let mut owner = at + 1;
+            while matches!(self.kind(owner), Word(_))
+                && self.kind(owner + 1) == &Sign(b':')
+                && self.kind(owner + 2) == &Sign(b':')
+            {
+                budget.spend(3)?;
+                owner += 3;
+            }
+            if owner > at + 1
+                && self.kind(owner) == &Word("QNetworkAccessManager")
+                && self.kind(owner + 1) == &Sign(b';')
+            {
+                self.pending.insert(
+                    owner,
+                    Binding {
+                        start,
+                        name: owner,
+                        value: Value::Other,
+                    },
+                );
+            }
             return Some(());
         }
         let origin = at;
@@ -544,7 +615,7 @@ impl<'a> Names<'a> {
             // A C tag is in a different name space. A C++ class or namespace
             // can, however, hide the library's owner.
             if matches!(self.kind(at), Word("Botan" | "QNetworkAccessManager"))
-                && matches!(self.kind(at + 1), Sign(b'{' | b'=' | b';'))
+                && matches!(self.kind(at + 1), Sign(b'{' | b'=' | b';' | b':'))
             {
                 self.pending.insert(
                     at,
@@ -596,7 +667,8 @@ impl<'a> Names<'a> {
                     break;
                 }
                 if self.kind(at) != &Sign(b')')
-                    || pointers == 0 && !matches!(self.kind(at + 1), Sign(b'=' | b';' | b'('))
+                    || pointers == 0
+                        && !matches!(self.kind(at + 1), Sign(b'=' | b';' | b'(' | b','))
                 {
                     break;
                 }

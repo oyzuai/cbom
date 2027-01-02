@@ -1,7 +1,12 @@
 //! Native source declarations and selection at the point of use.
 use super::{folder, fs, Command, Value};
 
-fn native_report(file: &str, source: &str, expected: &[(&str, &str, u64)], reason: Option<&str>) {
+fn native_report(
+    file: &str,
+    source: &str,
+    expected: &[(&str, &str, u64)],
+    reason: Option<&str>,
+) -> Value {
     let root = folder(file);
     fs::write(root.join(file), source).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
@@ -40,6 +45,7 @@ fn native_report(file: &str, source: &str, expected: &[(&str, &str, u64)], reaso
             "{source}\n{report}"
         );
     }
+    report
 }
 
 #[test]
@@ -320,6 +326,38 @@ fn native_cng_persisted_key_needs_a_default_provider() {
 }
 
 #[test]
+fn native_grouped_callables_shadow_targets_before_a_comma() {
+    native_report(
+        "callback.c",
+        "#include <psa/crypto.h>\ntypedef int (*callback)(void *, int);\n\
+         void derive(void) { psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;\n\
+         callback (psa_key_derivation_setup), other; psa_key_derivation_setup = custom;\n\
+         psa_key_derivation_setup(&op, PSA_ALG_HKDF(PSA_ALG_SHA_256)); }",
+        &[],
+        None,
+    );
+    let report = native_report(
+        "lookup.c",
+        "#include <openssl/evp.h>\n#define PICK(n) EVP_get_digestbyname(n)\n\
+         typedef int (*lookup)(const char *);\n\
+         void choose(void) { lookup (EVP_get_digestbyname), other; EVP_get_digestbyname = custom;\n\
+         PICK(\"sha384\"); }",
+        &[],
+        Some("when it runs"),
+    );
+    assert!(
+        report["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "SHA-384"
+                && row["line"] == 5
+                && row["evidence"] == "library-name"),
+        "{report}"
+    );
+}
+
+#[test]
 fn native_evp_forwards_after_a_read() {
     let source = "#include <openssl/evp.h>\n#define PICK(n) EVP_get_digestbyname(n)\n\
                   int same(void) { return EVP_get_digestbyname == picker; }\n\
@@ -347,6 +385,22 @@ fn native_evp_forwards_after_a_read() {
 
 #[test]
 fn native_qt_condition_bindings_end_with_the_statement() {
+    for owner in [
+        "using Custom::QNetworkAccessManager;",
+        "struct QNetworkAccessManager : Mock {};",
+    ] {
+        let source = format!(
+            "#include <QNetworkAccessManager>\nvoid run() {{ {owner} QNetworkAccessManager m; m.connectToHostEncrypted(host); }}"
+        );
+        native_report("scope.cpp", &source, &[], None);
+    }
+    native_report(
+        "scope.cpp",
+        "#include <QNetworkAccessManager>\nvoid run(QNetworkAccessManager &m) {\n\
+         if (flag) Mock m; else m.connectToHostEncrypted(host); }",
+        &[("TLS", "run", 3)],
+        None,
+    );
     let call = "m.connectToHostEncrypted(host);";
     for statement in [
         "if (Mock m = make()) CALL else CALL",
@@ -453,6 +507,19 @@ fn native_botan_construction_uses_the_top_level_owner() {
         "#ifdef OTHER\nnamespace Botan = mock;\n#endif\nvoid run() { Botan::SHA_256 digest; }",
         &[],
         Some("Botan"),
+    );
+    native_report(
+        "digest.cpp",
+        "#include <botan/sha2_32.h>\nnamespace app { namespace Botan { struct SHA_256 {}; } }\n\
+         namespace app { void f() { Botan::SHA_256 digest; } }\nvoid run() { Botan::SHA_256 digest; }",
+        &[("SHA-256", "run", 4)],
+        None,
+    );
+    native_report(
+        "digest.cpp",
+        "#include <botan/sha2_32.h>\nBotan::SHA_256 make_hash(int id);",
+        &[],
+        None,
     );
     for other in [
         "void run() { mock::Botan::SHA_256 digest; }",

@@ -1525,7 +1525,7 @@ impl<'a> Reader<'a, '_> {
                     return Some(());
                 }
                 let owner = if self.is_inside(at) {
-                    self.names.root_botan
+                    self.names.root_botan()
                 } else {
                     self.names.get(namespace).map(|b| b.value)
                 };
@@ -2216,7 +2216,7 @@ impl<'a> Reader<'a, '_> {
                     Some(Sign(b'(' | b'{')) => true,
                     Some(Word(_)) => match kind(open + 1) {
                         Some(Sign(b';' | b'{' | b'=' | b',')) => true,
-                        Some(Sign(b'(')) => kind(open + 2) != Some(&Sign(b')')),
+                        Some(Sign(b'(')) => !self.has_parameters(open + 1),
                         _ => false,
                     },
                     _ => false,

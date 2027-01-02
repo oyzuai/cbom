@@ -956,8 +956,9 @@ For PSA Crypto, Windows CNG, OpenSSL forwarding, Qt network managers
 and Botan constructors, the reader tracks visible declarations as it
 moves through the file. A local callable can hide a library function.
 A C tag, record member or label in an unrelated declaration cannot.
-A condition's names last through its statement and its `else`. A range
-variable takes effect after the range expression. The reader follows up to
+A condition's names last through its statement and its `else`. A name
+declared in an unbraced branch ends with that branch. A range variable
+takes effect after the range expression. The reader follows up to
 64 nested statements when locating the end of a condition and keeps up to
 10,000 active declarations. Uncertain preprocessing and exhausted limits
 leave relevant calls partially read.
@@ -986,8 +987,10 @@ on a local `QNetworkAccessManager` object, pointer or reference selects
 TLS even when the host is unknown. The reader follows up to 32 live
 clients. Requests such as `get(request)` still need a known address.
 Globals and arrays leave an address warning. The reader does not infer
-a manager through another object's members. A nested `Botan` namesake or
-an alias of another namespace does not establish a Botan constructor.
+a manager through another object's members or a locally imported namesake.
+Botan construction excludes function prototypes and aliases of another
+namespace. A nested `Botan` namesake still applies when its enclosing
+namespace is reopened in the same file.
 
 A direct `<openssl/evp.h>` or `<openssl/ssl.h>` include can establish a
 single one-argument macro forwarding to `EVP_get_digestbyname` or
