@@ -11159,6 +11159,28 @@ fn node_padding_needs_evidence_of_an_rsa_operation_or_a_padding_option() {
 }
 
 #[test]
+fn node_padding_remains_unresolved_on_changed_options_without_an_rsa_alias() {
+    for (file, operation, expected) in [
+        (
+            "changed.js",
+            "o.padding = other; c.sign('sha256', data, o);",
+            vec!["SHA-256"],
+        ),
+        (
+            "escaped.ts",
+            "replace(o); c.verify(null, data, o, proof);",
+            vec![],
+        ),
+    ] {
+        let program = format!("import * as c from 'node:crypto';\nconst o = {{key, padding:c.constants.RSA_PKCS1_PSS_PADDING}};\n{operation}");
+        let (found, gaps) = script(file, &program);
+        assert_eq!(found, expected, "{file}: {gaps}");
+        assert!(gaps.contains("signature padding"), "{file}: {gaps}");
+        assert!(gaps.contains("its kind is not told"), "{file}: {gaps}");
+    }
+}
+
+#[test]
 fn node_padding_needs_an_unchanged_operation_and_options() {
     let source = "const c = require('node:crypto'); const {constants} = require('node:crypto');";
     let call = "c.sign('RSA-SHA256', payload, {key,padding:(constants).RSA_PKCS1_PSS_PADDING});";

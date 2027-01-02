@@ -2619,7 +2619,7 @@ impl Reader<'_> {
         if end == start + 1 && p.kind(start) == Some(Kind::Text) {
             return SourceCall::Resolved(None);
         }
-        let Some(options) = p.signature_options(start, end) else {
+        let Some((options, changed)) = p.signature_options(start, end) else {
             // A bare key does not establish that the operation uses RSA.
             // Keep its existing key-kind gap without inventing a padding gap.
             return if rsa_alias {
@@ -2629,7 +2629,7 @@ impl Reader<'_> {
             };
         };
         let (padding, overridden) = p.tls_property(options, b"padding");
-        if overridden || has_spread(p, arguments, position) || self.budget.is_spent() {
+        if changed || overridden || has_spread(p, arguments, position) || self.budget.is_spent() {
             return SourceCall::Unresolved(UNKNOWN);
         }
         let Some((start, end)) = padding else {

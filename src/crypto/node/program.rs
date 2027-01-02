@@ -1741,9 +1741,11 @@ impl<'a> Program<'a> {
             })
     }
 
-    /// A direct local initialized to one object and unchanged until use.
-    pub fn signature_options(&self, start: u32, end: u32) -> Option<u32> {
+    /// A literal options object, and whether a write or escape can have
+    /// changed it. Even then, its padding is evidence of a relevant choice.
+    pub fn signature_options(&self, start: u32, end: u32) -> Option<(u32, bool)> {
         let (mut from, mut to) = self.without_groups(start, end);
+        let mut changed = false;
         if from + 1 == to && self.kind(from) == Some(Kind::Name) {
             let id = self.resolve(from)?;
             let [source] = self.names[id as usize].as_slice() else {
@@ -1752,16 +1754,13 @@ impl<'a> Program<'a> {
             let Base::Value(first, last) = source.base else {
                 return None;
             };
-            if last > from
-                || !source.path.is_empty()
-                || source.default.is_some()
-                || self.changed_at.get(&id).is_some_and(|at| *at < from)
-            {
+            if last > from || !source.path.is_empty() || source.default.is_some() {
                 return None;
             }
+            changed = self.changed_at.get(&id).is_some_and(|at| *at < from);
             (from, to) = self.without_groups(first, last);
         }
-        (self.is_open(from, b"{") && self.pair(from) + 1 == to).then_some(from)
+        (self.is_open(from, b"{") && self.pair(from) + 1 == to).then_some((from, changed))
     }
 
     /// Follow a directly created Sign or Verify, either chained or stored
