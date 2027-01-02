@@ -234,7 +234,7 @@ impl<'a> Names<'a> {
         if self.limited || at < 2 || self.kind(at - 2) != &Word("namespace") {
             return Some(());
         }
-        let (Some(parent), Word(name)) = (parent, *self.kind(at - 1)) else {
+        let (Some(parent), &Word(name)) = (parent, self.kind(at - 1)) else {
             return Some(());
         };
         budget.spend(name.len() + 4)?;
