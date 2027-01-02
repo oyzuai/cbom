@@ -2218,12 +2218,18 @@ impl Reader<'_, '_> {
         if self.program.language != Language::Php {
             return SourceCall::Unrelated;
         }
-        let Some(&[(mut open, end)]) = found.arguments.get(skip..) else {
+        let Some(&[(mut open, mut end)]) = found.arguments.get(skip..) else {
             return SourceCall::Unresolved(SETTINGS);
         };
         let program = self.program;
         if program.text(open) == b"options" && program.text(open + 1) == b":" {
             open += 2;
+        }
+        if program.kind(open) == Some(Kind::Variable) && open + 1 == end {
+            let Some(range) = program.php_adjacent_assignment(open, found.token) else {
+                return SourceCall::Unresolved(SETTINGS);
+            };
+            (open, end) = range;
         }
         let is_array =
             program.text(open).eq_ignore_ascii_case(b"array") && program.is_open(open + 1, b"(");

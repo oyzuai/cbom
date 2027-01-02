@@ -1001,9 +1001,8 @@ impl<'a> Program<'a> {
                     }
                 } else if !is_member
                     && self.is_open(index + 1, b"(")
-                    && (name.eq_ignore_ascii_case(b"\\define")
-                        || name.eq_ignore_ascii_case(b"define")
-                            && !self.php_owns_call("define", index))
+                    && self.whole(index, true).eq_ignore_ascii_case("define")
+                    && !self.php_owns_call("define", index)
                 {
                     if let Some((name, (start, end))) = self.php_definition(index) {
                         self.keep_php_constant(name.to_owned())?;
@@ -1914,6 +1913,46 @@ impl<'a> Program<'a> {
         })
     }
 
+    /// A simple assignment in the statement immediately before this call.
+    pub fn php_adjacent_assignment(&self, variable: u32, call: u32) -> Option<(u32, u32)> {
+        let start = if self.is_sign(call.checked_sub(1)?, b"=")
+            && self.kind(call.checked_sub(2)?) == Some(Kind::Variable)
+        {
+            call - 2
+        } else if self
+            .text(call.checked_sub(1)?)
+            .eq_ignore_ascii_case(b"return")
+        {
+            call - 1
+        } else {
+            call
+        };
+        let end = start.checked_sub(1)?;
+        if self.text(end) != b";" {
+            return None;
+        }
+        let last = end.checked_sub(1)?;
+        let mut value = last;
+        if self.kind(last) == Some(Kind::Close) {
+            value = self.pair(last);
+            if self.is_open(value, b"(")
+                && self
+                    .text(value.wrapping_sub(1))
+                    .eq_ignore_ascii_case(b"array")
+            {
+                value -= 1;
+            }
+        }
+        let assignment = value.checked_sub(2)?;
+        if self.text(assignment) != self.text(variable)
+            || !self.is_sign(assignment + 1, b"=")
+            || (assignment > 0 && !matches!(self.text(assignment - 1), b";" | b"{" | b"}"))
+        {
+            return None;
+        }
+        Some((value, end))
+    }
+
     /// The built-in constant itself, or a variable set to it in the adjacent
     /// statement. Earlier, conditional and computed assignments stay open.
     pub fn php_key_type(&self, (from, to): (u32, u32), call: u32) -> Option<&'static str> {
@@ -1922,27 +1961,11 @@ impl<'a> Program<'a> {
         }
         let mut constant = from;
         if self.kind(from) == Some(Kind::Variable) {
-            let start = if self.is_sign(call.checked_sub(1)?, b"=")
-                && self.kind(call.checked_sub(2)?) == Some(Kind::Variable)
-            {
-                call - 2
-            } else if self
-                .text(call.checked_sub(1)?)
-                .eq_ignore_ascii_case(b"return")
-            {
-                call - 1
-            } else {
-                call
-            };
-            let assignment = start.checked_sub(4)?;
-            if self.text(assignment) != self.text(from)
-                || !self.is_sign(assignment + 1, b"=")
-                || self.text(start - 1) != b";"
-                || (assignment > 0 && !matches!(self.text(assignment - 1), b";" | b"{" | b"}"))
-            {
+            let (value, end) = self.php_adjacent_assignment(from, call)?;
+            if value + 1 != end {
                 return None;
             }
-            constant = assignment + 2;
+            constant = value;
         }
         if self.kind(constant) != Some(Kind::Name) {
             return None;

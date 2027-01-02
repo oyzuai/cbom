@@ -150,6 +150,81 @@ namespace Two {
 }
 
 #[test]
+fn php_source_identity_keeps_an_adjacent_literal_options_array() {
+    for (case, array) in [
+        (
+            "adjacent",
+            "['private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048]",
+        ),
+        (
+            "array",
+            "array('private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048)",
+        ),
+    ] {
+        let code = format!("<?php\n$options = {array};\n$key = openssl_pkey_new($options);");
+        let answer = php_identity_report(case, &code);
+        assert_eq!(php_sites(&answer), [("DSA-2048", 3, "")], "{answer:?}");
+        assert_eq!(answer[0]["coverage"], "covered");
+    }
+}
+
+#[test]
+fn php_source_identity_withholds_options_after_a_possible_write() {
+    let answer = php_identity_report(
+        "mutated-options",
+        r#"<?php
+$options = ['private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048];
+mutate($options);
+$key = openssl_pkey_new($options);
+\md5('control');"#,
+    );
+    assert_eq!(php_sites(&answer), [("MD5", 5, "")], "{answer:?}");
+    assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+    assert!(
+        answer.iter().any(|record| record["unread"]
+            .as_str()
+            .is_some_and(|text| text.contains("its settings choose"))),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn php_source_identity_follows_the_imported_define_function() {
+    for (case, owner, function) in [
+        ("define-alias", "define", "register"),
+        ("define-direct", "define", "\\define"),
+        ("define-foreign", "Foreign\\define", "register"),
+    ] {
+        let code = format!(
+            r#"<?php
+namespace Example;
+use function {owner} as register;
+{function}('Example\OPENSSL_KEYTYPE_X25519', 0);
+openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+\md5('control');"#
+        );
+        let answer = php_identity_report(case, &code);
+        if case == "define-foreign" {
+            assert_eq!(
+                php_sites(&answer),
+                [("MD5", 6, ""), ("X25519", 5, "")],
+                "{answer:?}"
+            );
+            assert_eq!(answer[0]["coverage"], "covered", "{answer:?}");
+        } else {
+            assert_eq!(php_sites(&answer), [("MD5", 6, "")], "{answer:?}");
+            assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+            assert!(
+                answer.iter().any(|record| record["unread"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(CHOSEN))),
+                "{answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn php_source_identity_withholds_unproven_openssl_key_options() {
     for (case, setup, options) in [
         ("define", r#"\define('OPENSSL_KEYTYPE_X25519', 0);"#, "['private_key_type' => OPENSSL_KEYTYPE_X25519]"),

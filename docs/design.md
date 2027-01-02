@@ -217,7 +217,8 @@ it is, and has a reader for each:
   can't follow, the work parameters are open on the call.
   PHP keeps function, constant and class imports in their own namespace block,
   including grouped imports. An OpenSSL key generation call with a literal
-  options array can select a built-in key type such as `OPENSSL_KEYTYPE_X25519`
+  options array, passed directly or set in the preceding statement, can select
+  a built-in key type such as `OPENSSL_KEYTYPE_X25519`
   directly or through an adjacent assignment. RSA is the default when the
   options omit the key type. Computed keys, duplicate keys or a possible write
   to the selected variable can leave the choice open.
