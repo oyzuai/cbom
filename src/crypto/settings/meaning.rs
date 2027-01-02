@@ -1282,6 +1282,8 @@ impl Reader<'_, '_> {
             }
         } else if one.is_version() {
             return self.versions(one);
+        } else if let Some(version) = one.named_tls_literal() {
+            self.tls(one.of.shown, one.of.line).versions.insert(version);
         } else if one.is_protocol() {
             return self.protocol(one);
         } else if one.is_tls_end() {
@@ -1831,6 +1833,37 @@ impl One<'_, '_> {
             "clientauthtype" => self.tls,
             _ => false,
         }
+    }
+
+    fn named_tls_literal(&self) -> Option<&'static str> {
+        // Use the original scalar, before Java options are taken out of it.
+        let value = self.of.value.trim();
+        if value.len() > "VersionTLS13".len()
+            || !self.low.ends_with("tls")
+            || !super::signature_names::words(self.of.name)
+                .last()
+                .is_some_and(|word| word.eq_ignore_ascii_case("tls"))
+        {
+            return None;
+        }
+        let version = match value.to_ascii_lowercase().as_str() {
+            "tlsv1" | "tlsv1.0" | "tls 1.0" | "tls1.0" | "versiontls10" | "tls_1_0" | "tlsv1_0" => {
+                "1.0"
+            }
+            "tlsv1.1" | "tls 1.1" | "tls1.1" | "versiontls11" | "tls_1_1" | "tlsv1_1" => "1.1",
+            "tlsv1.2" | "tls 1.2" | "tls1.2" | "versiontls12" | "tls_1_2" | "tlsv1_2" => "1.2",
+            "tlsv1.3" | "tls 1.3" | "tls1.3" | "versiontls13" | "tls_1_3" | "tlsv1_3" => "1.3",
+            _ => return None,
+        };
+        let refuses = has_any(self.low, REFUSES)
+            || has_any(self.path, REFUSES)
+            || ignored(self.of.name, self.low)
+            || super::signature_names::words(self.of.shown).any(|word| {
+                ["not", "disallow", "disallowed", "banned"]
+                    .iter()
+                    .any(|negative| word.eq_ignore_ascii_case(negative))
+            });
+        (!refuses).then_some(version)
     }
 
     fn is_version(&self) -> bool {
