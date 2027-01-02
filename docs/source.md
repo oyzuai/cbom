@@ -107,6 +107,19 @@ A call to another library supplies no evidence for that rule. When the call is
 relevant but its choice cannot be determined, the report explains the gap.
 Other choices on the same line can still be known.
 
+### Node.js signatures
+
+In JavaScript and TypeScript, `crypto.sign` and `crypto.verify` can select
+PSS in their third argument. The reader checks the effective `padding` of
+an inline object and follows a direct import or a single literal CommonJS
+load. Parentheses around the options, constants object or value do not
+change this choice. A trailing comma after the module name is allowed.
+
+The digest stays at the call. A recognized PSS choice appears at the
+property. An unresolved explicit option, including a constant obtained
+from a replaced loader, leaves a gap instead of supplying a padding
+scheme. This rule does not evaluate functions that return options.
+
 ### Ruby TLS groups
 
 For a local initialized directly by `OpenSSL::SSL::SSLContext.new`, the

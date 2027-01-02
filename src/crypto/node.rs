@@ -20,8 +20,8 @@ use super::{
     marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
-    settings, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters, WorkValue,
-    LIBRARY, MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, SourceCall, TlsVersions, WorkParameters,
+    WorkValue, LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
@@ -1261,6 +1261,9 @@ impl Reader<'_> {
                     || text.starts_with("node:")
                     || self.program.is_helper(index - 2));
         if is_asked {
+            if before == b"(" && index > 1 && self.program.replaced_require(index - 2) {
+                return;
+            }
             let name = text.strip_prefix("node:").unwrap_or(text);
             let (module, _) = canonical(name.strip_suffix(".js").unwrap_or(name));
             // `require("a");` takes nothing from it, and only makes it run.
@@ -1601,7 +1604,6 @@ impl Reader<'_> {
                 let end = program.value_end(start);
                 let padding = program.text(end.saturating_sub(1));
                 let algorithm = match padding {
-                    b"RSA_PKCS1_PSS_PADDING" => "RSASSA-PSS",
                     b"RSA_PKCS1_OAEP_PADDING" => "RSAES-OAEP",
                     _ => return,
                 };
@@ -2555,103 +2557,68 @@ impl Reader<'_> {
         // `sign(null, …)` leaves the digest to the key too.
         let values = self.argument(asked, index).unwrap_or_default();
         let is_left = values.known.contains(&Value::Null);
-        let mut is_told = false;
-        let mut pss_padding = None;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
                 self.hit(algorithm.for_signature(), asked);
             }
         }
-        for text in texts(&values) {
-            if text.to_ascii_uppercase().starts_with("RSA-") {
-                is_told = true;
-                if let Some(algorithm) = named("RSASSA-PKCS1")
-                    .filter(|_| !*pss_padding.get_or_insert_with(|| self.note_pss_padding(asked)))
-                {
+        let is_told = texts(&values).any(|text| text.to_ascii_uppercase().starts_with("RSA-"));
+        match self.signature_padding(asked) {
+            SourceCall::Resolved(Some(key)) => {
+                if let Some(algorithm) = named("RSASSA-PSS") {
+                    self.add(algorithm, None, "RSA_PKCS1_PSS_PADDING".to_owned(), key);
+                }
+            }
+            SourceCall::Unresolved(reason) => {
+                self.missed.insert(reason.to_owned());
+            }
+            SourceCall::Resolved(None) | SourceCall::Unrelated if is_told => {
+                if let Some(algorithm) = named("RSASSA-PKCS1") {
                     self.hit(algorithm.for_signature(), asked);
                 }
             }
+            _ => {}
         }
         if !is_told {
             self.missed.insert(BY_KEY.to_owned());
         }
     }
 
-    fn note_pss_padding(&mut self, asked: &Asked) -> bool {
+    /// For one-shot signatures, the option wins over the digest alias. Its
+    /// occurrence belongs at the property, even when the call spans lines.
+    fn signature_padding(&self, asked: &Asked) -> SourceCall<Option<u32>> {
+        const UNKNOWN: &str = "sets signature padding that could not be read";
         if asked.is_open || !matches!(asked.symbol.as_str(), "crypto.sign" | "crypto.verify") {
-            return false;
+            return SourceCall::Unrelated;
         }
         let Some(arguments) = asked.arguments else {
-            return false;
+            return SourceCall::Unrelated;
         };
         let Some(&(start, end)) = arguments.get(2) else {
-            return false;
+            return SourceCall::Unrelated;
         };
-        let (options, end) = self.without_groups(start, end);
-        if self.program.text(options) != b"{"
-            || self.program.pair(options) + 1 != end
-            || has_spread(&self.program, arguments, 2)
-        {
-            return false;
+        let p = &self.program;
+        let (options, end) = p.without_groups(start, end);
+        if p.text(options) != b"{" || p.pair(options) + 1 != end {
+            return SourceCall::Unrelated;
         }
-        // Use the strict property reader so an escaped key or later spread can
-        // override the apparent padding, just as with TLS options.
-        let (padding, overridden) = self.program.tls_property(options, b"padding");
-        let Some((start, end)) = padding.filter(|_| !overridden) else {
-            return false;
+        let (padding, overridden) = p.tls_property(options, b"padding");
+        if overridden || has_spread(p, arguments, 2) || self.budget.is_spent() {
+            return SourceCall::Unresolved(UNKNOWN);
+        }
+        let Some((start, end)) = padding else {
+            return SourceCall::Resolved(None);
         };
-        // Keep the ordinary property spelling that key() uses for evidence.
         let key = start.saturating_sub(2);
-        let name = match self.program.kind(key) {
-            Some(Kind::Text) => self.program.quoted(key),
-            _ => self.program.text(key),
-        };
-        if name != b"padding"
-            || self.program.text(key + 1) != b":"
-            || !matches!(self.program.before(key), b"{" | b",")
-            || self.program.value_end(start) != end
-        {
-            return false;
+        let (start, end) = p.without_groups(start, end);
+        if p.text(key + 1) != b":" || end <= start || !p.node_constant(start, end) {
+            return SourceCall::Unresolved(UNKNOWN);
         }
-        let (constant, end) = self.without_groups(start, end);
-        if self.program.text(end.saturating_sub(1)) != b"RSA_PKCS1_PSS_PADDING" {
-            return false;
+        match p.text(end - 1) {
+            b"RSA_PKCS1_PSS_PADDING" => SourceCall::Resolved(Some(key)),
+            b"RSA_PKCS1_PADDING" => SourceCall::Resolved(None),
+            _ => SourceCall::Unresolved(UNKNOWN),
         }
-        let mut is_pss = false;
-        self.program.visit(constant, &mut |value| {
-            let padding = &value.callee;
-            is_pss |= value.arguments.is_none()
-                && value.last + 1 == end
-                && !padding.open
-                && padding.known.len() == 1
-                && padding.modules().any(|(module, path)| {
-                    module.as_ref() == "crypto"
-                        && path
-                            .iter()
-                            .map(|part| part.as_ref())
-                            .eq(["constants", "RSA_PKCS1_PSS_PADDING"])
-                });
-        });
-        // key() can report an ungrouped value, but sees a closing parenthesis
-        // for a grouped value. Record the same evidence at the property here.
-        if is_pss && constant != start {
-            let Some(algorithm) = named("RSASSA-PSS") else {
-                return false;
-            };
-            self.add(algorithm, None, "RSA_PKCS1_PSS_PADDING".to_owned(), key);
-        }
-        is_pss
-    }
-
-    fn without_groups(&self, mut start: u32, mut end: u32) -> (u32, u32) {
-        while self.program.text(start) == b"("
-            && self.program.pair(start) + 1 == end
-            && self.budget.spend(1).is_some()
-        {
-            start += 1;
-            end -= 1;
-        }
-        (start, end)
     }
 
     fn derived(&mut self, name: &str, index: usize, asked: &Asked) {

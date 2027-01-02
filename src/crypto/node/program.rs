@@ -267,6 +267,11 @@ pub(super) struct Program<'a> {
     /// What esbuild calls its own `require`, which can be any name.
     helper: Option<u32>,
     math_changed: bool,
+    /// First assignment to the loader supplied by CommonJS.
+    require_write: Option<u32>,
+    /// First member write or escape by binding, so later writes cannot
+    /// invalidate a constant already selected at an earlier call.
+    changed_at: HashMap<u32, u32>,
     /// Whether anything can give the generator of `Math`.
     draws: bool,
     /// The generator call that a function gives back, once it was looked for.
@@ -312,6 +317,8 @@ impl<'a> Program<'a> {
             hot: HashSet::new(),
             helper: None,
             math_changed: false,
+            require_write: None,
+            changed_at: HashMap::new(),
             draws: false,
             returned: RefCell::new(HashMap::new()),
         };
@@ -871,6 +878,8 @@ impl<'a> Program<'a> {
         for (index, source) in std::mem::take(&mut self.later) {
             if let Some(name) = self.resolve(index) {
                 self.names[name as usize].push(source);
+            } else if self.text(index) == b"require" {
+                self.require_write.get_or_insert(index);
             }
         }
         Some(())
@@ -960,6 +969,15 @@ impl<'a> Program<'a> {
                 continue;
             }
             let (end, last) = self.members(index)?;
+            if let Some(id) = name {
+                if !matches!(last, Last::Itself)
+                    && (self.given_by(end).is_some()
+                        || matches!(self.text(end), b"++" | b"--")
+                        || self.before(index) == b"delete")
+                {
+                    self.changed_at.entry(id).or_insert(index);
+                }
+            }
             let is_changed = match last {
                 Last::Computed => self.given_by(end).is_some(),
                 Last::Name(name) => {
@@ -996,6 +1014,11 @@ impl<'a> Program<'a> {
             }) else {
                 continue;
             };
+            if let Some(id) = name {
+                if !self.leaves_alone(callee) || number == 0 && is_assigning(self.text(callee)) {
+                    self.changed_at.entry(id).or_insert(index);
+                }
+            }
             if is_assigning(self.text(callee)) {
                 if number == 0 && !self.assigns(open)? {
                     loose.extend(name);
@@ -1560,6 +1583,90 @@ impl<'a> Program<'a> {
             scope = self.scopes[scope as usize].parent;
         }
         None
+    }
+
+    pub fn replaced_require(&self, at: u32) -> bool {
+        self.text(at) == b"require"
+            && (self.resolve(at).is_some()
+                || self.require_write.is_some_and(|write| write < at)
+                || self.budget.is_spent())
+    }
+
+    pub fn without_groups(&self, mut start: u32, mut end: u32) -> (u32, u32) {
+        while self.is_open(start, b"(")
+            && self.pair(start) + 1 == end
+            && self.budget.spend(1).is_some()
+        {
+            start += 1;
+            end -= 1;
+        }
+        (start, end)
+    }
+
+    /// The ordinary value reader also recognizes the browser global `crypto`,
+    /// and bundlers can supply their own loaders. Neither establishes a Node
+    /// constant. Require a direct binding and a chain of named members.
+    pub fn node_constant(&self, start: u32, end: u32) -> bool {
+        let (mut root, mut stop) = self.without_groups(start, end);
+        while stop > root + 2
+            && self.text(stop - 2) == b"."
+            && self.kind(stop - 1) == Some(Kind::Name)
+        {
+            if self.budget.spend(1).is_none() {
+                return false;
+            }
+            (root, stop) = self.without_groups(root, stop - 2);
+        }
+        if root + 1 != stop || self.kind(root) != Some(Kind::Name) {
+            return false;
+        }
+        let Some(id) = self.resolve(root) else {
+            return false;
+        };
+        let [source] = self.names[id as usize].as_slice() else {
+            return false;
+        };
+        if source.default.is_some() || self.changed_at.get(&id).is_some_and(|at| *at < root) {
+            return false;
+        }
+        match source.base {
+            Base::Import(_) => {}
+            Base::Value(from, to) if to <= root => {
+                let (loader, mut after) = self.without_groups(from, to);
+                if after >= loader + 2
+                    && self.text(after - 2) == b"."
+                    && self.text(after - 1) == b"constants"
+                {
+                    after -= 2;
+                }
+                if self.text(loader) != b"require"
+                    || self.replaced_require(loader)
+                    || !self.is_open(loader + 1, b"(")
+                    || self.pair(loader + 1) + 1 != after
+                {
+                    return false;
+                }
+                let args = self.parts(loader + 2, after - 1);
+                let &[(first, last)] = args.as_slice() else {
+                    return false;
+                };
+                let (first, last) = self.without_groups(first, last);
+                if first + 1 != last || self.kind(first) != Some(Kind::Text) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let value = self.value_of(start, end);
+        !self.budget.is_spent()
+            && !value.open
+            && value.known.len() == 1
+            && value.modules().any(|(module, path)| {
+                module.as_ref() == "crypto"
+                    && path.len() == 2
+                    && path[0].as_ref() == "constants"
+                    && path[1].as_bytes() == self.text(end - 1)
+            })
     }
 
     /// The declaration that a direct call can reach, if the name has no other value.
@@ -2226,6 +2333,9 @@ impl<'a> Program<'a> {
             }
         }
         if start == last && is_asking(name) {
+            if self.replaced_require(start) {
+                return Values::open();
+            }
             let Some((start, end)) = first else {
                 return Values::open();
             };
