@@ -2566,7 +2566,7 @@ impl Reader<'_> {
             }
         }
         let is_told = texts(&values).any(|text| text.to_ascii_uppercase().starts_with("RSA-"));
-        match self.signature_padding(asked) {
+        match self.signature_padding(asked, is_told) {
             SourceCall::Resolved(Some(key)) => {
                 if let Some(algorithm) = named("RSASSA-PSS") {
                     self.add(algorithm, None, "RSA_PKCS1_PSS_PADDING".to_owned(), key);
@@ -2589,7 +2589,7 @@ impl Reader<'_> {
 
     /// The effective key option wins over the digest alias. Its occurrence
     /// belongs at the property, even when the call spans lines.
-    fn signature_padding(&self, asked: &Asked) -> SourceCall<Option<u32>> {
+    fn signature_padding(&self, asked: &Asked, rsa_alias: bool) -> SourceCall<Option<u32>> {
         const UNKNOWN: &str = "sets signature padding that could not be read";
         let p = &self.program;
         let Some(mut arguments) = asked.arguments.filter(|_| !asked.is_open) else {
@@ -2620,7 +2620,13 @@ impl Reader<'_> {
             return SourceCall::Resolved(None);
         }
         let Some(options) = p.signature_options(start, end) else {
-            return SourceCall::Unresolved(UNKNOWN);
+            // A bare key does not establish that the operation uses RSA.
+            // Keep its existing key-kind gap without inventing a padding gap.
+            return if rsa_alias {
+                SourceCall::Unresolved(UNKNOWN)
+            } else {
+                SourceCall::Unrelated
+            };
         };
         let (padding, overridden) = p.tls_property(options, b"padding");
         if overridden || has_spread(p, arguments, position) || self.budget.is_spent() {

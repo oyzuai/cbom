@@ -11133,6 +11133,32 @@ fn node_rsa_pss_padding_leaves_other_signature_calls_intact() {
 }
 
 #[test]
+fn node_padding_needs_evidence_of_an_rsa_operation_or_a_padding_option() {
+    for (file, operation) in [
+        (
+            "identity.ts",
+            "sign(null, body, identity.tokenSigning.privateKey);",
+        ),
+        (
+            "attest.js",
+            "sign(null, record, pair.privateKey); verify(null, record, pair.publicKey, signature);",
+        ),
+    ] {
+        let text = format!("import {{sign, verify}} from 'node:crypto';\n{operation}");
+        let (names, gaps) = script(file, &text);
+        assert!(names.is_empty(), "{file}: {names:?}");
+        assert!(gaps.contains("its kind is not told"), "{file}: {gaps}");
+        assert!(!gaps.contains("signature padding"), "{file}: {gaps}");
+    }
+    let (names, gaps) = script(
+        "explicit.js",
+        "import {sign} from 'node:crypto'; sign(null, data, {key, padding: chosen});",
+    );
+    assert!(names.is_empty(), "{names:?}");
+    assert!(gaps.contains("signature padding"), "{gaps}");
+}
+
+#[test]
 fn node_padding_needs_an_unchanged_operation_and_options() {
     let source = "const c = require('node:crypto'); const {constants} = require('node:crypto');";
     let call = "c.sign('RSA-SHA256', payload, {key,padding:(constants).RSA_PKCS1_PSS_PADDING});";
