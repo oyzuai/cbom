@@ -17290,6 +17290,59 @@ fn native_allocated_clients_share_the_receiver_limit() {
 }
 
 #[test]
+fn qt_manager_encrypted_connections_respect_the_receiver_limit() {
+    let mut code = String::from("#include <QNetworkAccessManager>\nvoid f() {\n");
+    for n in 0..200 {
+        code.push_str(&format!("QNetworkAccessManager manager{n};\n"));
+    }
+    code.push_str("manager199.connectToHostEncrypted(host);\n}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn qt_manager_encrypted_connections_at_capacity_keep_independent_calls() {
+    let mut code = String::from("#include <QtNetwork>\n#include <QWebSocket>\nvoid f() {\n");
+    for n in 0..32 {
+        code.push_str(&format!("QNetworkAccessManager m{n};\n"));
+    }
+    code.push_str("m31.connectToHostEncrypted(host);\n");
+    let exact = scan(
+        "example.cpp",
+        format!("{code}}}").as_bytes(),
+        Limits::default(),
+    );
+    assert!(finds(&exact, "TLS"), "{exact}");
+    assert!(
+        !unread(&exact).contains("connects to an address"),
+        "{exact}"
+    );
+
+    code.push_str(
+        "{ QWebSocket m31; m31.connectToHostEncrypted(host);\n\
+         m0.connectToHostEncrypted(host); }\n\
+         m31.connectToHostEncrypted(host);\n}",
+    );
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+    let places = &answer["findings"]["cryptography"][0]["occurrences"];
+    let lines: Vec<_> = places
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [36, 38, 39], "{answer}");
+}
+
+#[test]
 fn native_client_options_need_clear_evidence() {
     let answer = scan(
         "example.cpp",
