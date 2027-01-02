@@ -945,6 +945,9 @@ impl<'a> Program<'a> {
             }
         }
         let mut loose = Vec::new();
+        let padding = self.words.contains_key(b"RSA_PKCS1_PSS_PADDING".as_slice())
+            || self.words.contains_key(b"RSA_PKCS1_PADDING".as_slice());
+        let mut changes = Vec::new();
         // A name that is loose makes these loose too.
         let mut with: HashMap<u32, Vec<u32>> = HashMap::new();
         // The brackets around a token, and how many commas were in each.
@@ -969,13 +972,9 @@ impl<'a> Program<'a> {
                 continue;
             }
             let (end, last) = self.members(index)?;
-            if let Some(id) = name {
-                if !matches!(last, Last::Itself)
-                    && (self.given_by(end).is_some()
-                        || matches!(self.text(end), b"++" | b"--")
-                        || self.before(index) == b"delete")
-                {
-                    self.changed_at.entry(id).or_insert(index);
+            if let Some(id) = name.filter(|_| padding) {
+                if self.may_change(index, end, &inside)? {
+                    changes.push((id, index));
                 }
             }
             let is_changed = match last {
@@ -1014,11 +1013,6 @@ impl<'a> Program<'a> {
             }) else {
                 continue;
             };
-            if let Some(id) = name {
-                if !self.leaves_alone(callee) || number == 0 && is_assigning(self.text(callee)) {
-                    self.changed_at.entry(id).or_insert(index);
-                }
-            }
             if is_assigning(self.text(callee)) {
                 if number == 0 && !self.assigns(open)? {
                     loose.extend(name);
@@ -1051,6 +1045,20 @@ impl<'a> Program<'a> {
                 }
             }
         }
+        // In source order, follow the same aliases as the ordinary object
+        // reader. Visit each binding once, even in cycles.
+        let mut affected = Vec::new();
+        for (name, at) in changes {
+            affected.push(name);
+            while let Some(id) = affected.pop() {
+                self.budget.spend(1)?;
+                if let std::collections::hash_map::Entry::Vacant(first) = self.changed_at.entry(id)
+                {
+                    first.insert(at);
+                    affected.extend(with.get(&id).into_iter().flatten());
+                }
+            }
+        }
         let mut all = HashSet::new();
         while let Some(name) = loose.pop() {
             if !all.insert(name) {
@@ -1073,6 +1081,36 @@ impl<'a> Program<'a> {
             *end = furthest;
         }
         Some(())
+    }
+
+    /// A grouped receiver can still be written through, or handed to
+    /// another function. Keep the enclosing call distinct from a group.
+    fn may_change(&self, index: u32, mut end: u32, mut inside: &[(u32, usize)]) -> Option<bool> {
+        let mut start = index;
+        while self.is_group(start, end, self.count()) {
+            start = self.pair(end);
+            end = self.members(end)?.0;
+            inside = inside.split_last()?.1;
+        }
+        let sign = self.text(end);
+        if matches!(self.before(start), b"delete" | b"++" | b"--")
+            || matches!(sign, b"++" | b"--" | b"of")
+            || sign.ends_with(b"=")
+                && !matches!(sign, b"==" | b"===" | b"!=" | b"!==" | b"<=" | b">=")
+        {
+            return Some(true);
+        }
+        if !matches!(self.before(start), b"(" | b",") || !matches!(sign, b"," | b")") {
+            return Some(false);
+        }
+        Some(inside.last().is_some_and(|&(open, number)| {
+            open > 0
+                && self.is_open(open, b"(")
+                && self.ends_value(open - 1)
+                && !is_control(self.text(open - 1))
+                && (!self.leaves_alone(open - 1)
+                    || number == 0 && is_assigning(self.text(open - 1)))
+        }))
     }
 
     /// Whether something else than what is written can be in it.

@@ -11210,6 +11210,12 @@ fn node_padding_requires_the_original_loader_and_constants() {
         "let {constants: opts} = require('crypto'); opts = other;",
         "import {constants as opts} from 'crypto'; opts.RSA_PKCS1_PSS_PADDING = 1;",
         "import {constants as opts} from 'crypto'; replace(opts);",
+        "import {constants as opts} from 'crypto'; replace((opts));",
+        "import {constants as opts} from 'crypto'; ((opts).RSA_PKCS1_PSS_PADDING) = 1;",
+        "import {constants as opts} from 'crypto'; ++opts.RSA_PKCS1_PSS_PADDING;",
+        "import {constants as opts} from 'crypto'; opts.RSA_PKCS1_PSS_PADDING *= 2;",
+        "import {constants as opts} from 'crypto'; const copy = opts; replace(copy);",
+        "import {constants as opts} from 'crypto'; const copy = opts; copy[key] = 1;",
     ] {
         let program = format!("import {{sign}} from 'node:crypto';\n{setup}\nsign('RSA-SHA256', bytes, {{key, padding: (opts).RSA_PKCS1_PSS_PADDING}});");
         let (found, gaps) = script("a.js", &program);
