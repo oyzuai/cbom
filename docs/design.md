@@ -215,6 +215,12 @@ it is, and has a reader for each:
   including named options and values followed in the same file. An omitted
   option uses the library default. When the array comes from code the reader
   can't follow, the work parameters are open on the call.
+  PHP keeps function, constant and class imports in their own namespace block,
+  including grouped imports. An OpenSSL key generation call with a literal
+  options array can select a built-in key type such as `OPENSSL_KEYTYPE_X25519`
+  directly or through an adjacent assignment. RSA is the default when the
+  options omit the key type. Computed keys, duplicate keys or a possible write
+  to the selected variable can leave the choice open.
   Ruby reads the positional count in OpenSSL's PKCS5 module and keyword
   work parameters in its KDF module, plus the cost of a bcrypt creation
   call. A spread that can supply a work parameter leaves it open.
@@ -931,8 +937,12 @@ from a file-level `const` import of `std` or a direct alias of its
 `crypto.sign` namespace. Both file-level constants may use the explicit
 `: type` annotation. The spelling and resolved path must agree. A
 conflicting binding, a bare reference to the root, or an escaped identifier
-anywhere in the file can leave the choice open. Type and method aliases for
-these operations are outside this rule. No Zig code is run.
+anywhere in the file can leave the choice open. A direct constant alias of a
+named HMAC type also works with `init`. A function parameter hides the alias
+through later parameters, the return type and the body. A capture hides the
+alias inside its block. The outer alias is visible again when the function or
+capture ends. Captures without a block can leave the choice open. No Zig code
+is run.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have

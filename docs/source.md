@@ -145,6 +145,12 @@ parameters, fields and what methods give back work alike in both.
 
 - The compiler puts constants where they are used, and so does this. The line is the one
   that the class file has as well.
+- For a Java field name, declarations in scope come first, then a single
+  static import, then a static wildcard. Repeating the same import keeps one
+  binding. Conflicting imports leave the choice open. The Android constant
+  `android.security.keystore.KeyProperties.KEY_ALGORITHM_ML_DSA_65`
+  selects ML-DSA-65 through this lookup, including through Kotlin import
+  aliases. A field on a user class gets its value from that class.
 - What a dependency's method gives back isn't known. A call on it can reach any method in
   the checkout with that name. If all of those are one method and others in place of it,
   its names are followed there. Otherwise what they are given is open.

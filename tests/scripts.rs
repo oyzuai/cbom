@@ -93,6 +93,132 @@ fn php_is_read_as_php_reads_it() {
     has("$a = \"{$b[md5(1)]}\";", &["MD5"]);
 }
 
+fn php_identity_report(case: &str, code: &str) -> Vec<Value> {
+    use std::{fs, path::Path, process::Command};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("php-identity-{case}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("choices.php"), code).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(&folder)
+        .args(["scan", "--format", "json", "--source", "choices.php"])
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    std::mem::take(report["records"].as_array_mut().unwrap())
+}
+
+#[test]
+fn php_source_identity_resolves_openssl_within_one_namespace_block() {
+    let answer = php_identity_report(
+        "scope",
+        r#"<?php
+namespace One {
+    UsE FuNcTiOn openssl_pkey_new AS make;
+    use CoNsT OPENSSL_KEYTYPE_X25519 AS KEY_KIND;
+    use Vendor\{CoNsT CBC as MODE, Clazz aS KEY_KIND, FuNcTiOn action As md5};
+    function first() {
+        make(['private_key_type' => KEY_KIND]);
+        $type = OPENSSL_KEYTYPE_X25519;
+        make(['private_key_type' => $type]);
+        md5('different function');
+    }
+}
+namespace Two {
+    function make($options) {}
+    function second() { make(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }
+    function control() { \openssl_pkey_new(['private_key_bits' => 2048]); }
+}
+"#,
+    );
+    assert_eq!(answer[0]["coverage"], "covered", "{answer:?}");
+    assert_eq!(
+        php_sites(&answer),
+        [
+            ("RSA-2048", 16, "Two\\control"),
+            ("X25519", 7, "One\\first"),
+            ("X25519", 9, "One\\first"),
+        ]
+    );
+}
+
+#[test]
+fn php_source_identity_withholds_unproven_openssl_key_options() {
+    for (case, setup, options) in [
+        ("define", r#"\define('OPENSSL_KEYTYPE_X25519', 0);"#, "['private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("define-named", r#"\define(value: 0, constant_name: 'OPENSSL_KEYTYPE_X25519');"#, "['private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("duplicate", "", "['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("mutation", "$type = OPENSSL_KEYTYPE_X25519;", "['private_key_type' => $type, 'digest_alg' => mutate($type)]"),
+        ("unpacked", "", "[...$options]"),
+        ("computed-key", "", "[$option => OPENSSL_KEYTYPE_X25519]"),
+        ("computed", "", "$options"),
+    ] {
+        let code = format!("<?php\n{setup}\nopenssl_pkey_new({options});\n\\md5('unchanged');");
+        let answer = php_identity_report(case, &code);
+        assert_eq!(php_sites(&answer), [("MD5", 4, "")], "{case}: {answer:?}");
+        assert_eq!(answer[0]["coverage"], "partial", "{case}: {answer:?}");
+        let reason = if case == "computed" { "its settings choose" } else { CHOSEN };
+        assert!(answer.iter().any(|record| record["unread"].as_str().is_some_and(|text| text.contains(reason))), "{case}: {answer:?}");
+    }
+}
+
+#[test]
+fn php_source_identity_keeps_grouped_constant_imports_separate() {
+    let answer = php_identity_report(
+        "group-constant",
+        r#"<?php
+namespace Grouped {
+    uSe Vendor\{CoNsT ForeignType aS OPENSSL_KEYTYPE_X25519, Service AS choice, FuNcTiOn action as choice};
+    function first() {
+        \openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+    }
+}
+namespace Next {
+    function second() {
+        \openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+    }
+}
+"#,
+    );
+    assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+    assert!(
+        answer.iter().any(|record| record["unread"]
+            .as_str()
+            .is_some_and(|text| text.contains(CHOSEN))),
+        "{answer:?}"
+    );
+    assert_eq!(
+        php_sites(&answer),
+        [("X25519", 10, "Next\\second")],
+        "{answer:?}"
+    );
+}
+
+fn php_sites(records: &[Value]) -> Vec<(&str, u64, &str)> {
+    let mut sites = Vec::new();
+    for record in records {
+        let Some(name) = record["name"].as_str() else {
+            continue;
+        };
+        assert_eq!(record["evidence"], "source", "{records:?}");
+        assert_eq!(record["location"], "choices.php", "{records:?}");
+        sites.push((
+            name,
+            record["line"].as_u64().unwrap(),
+            record["caller"].as_str().unwrap(),
+        ));
+    }
+    sites.sort_unstable();
+    sites
+}
+
 #[test]
 fn ruby_is_read_as_ruby_reads_it() {
     let has = |text: &str, expected: &[&str]| has("a.rb", text, expected);

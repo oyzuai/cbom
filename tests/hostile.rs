@@ -17765,7 +17765,16 @@ const Box = struct {{
 fn after() void {{ _ = Mac.init(key); }}"#
         );
         let answer = scan("short.zig", source.as_bytes(), Limits::default());
-        assert!(!finds(&answer, "HMAC"), "{answer}");
+        let sites = answer["findings"]["cryptography"][0]["occurrences"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["name"], "HMAC-SHA-256",
+            "{answer}"
+        );
+        assert_eq!(sites.len(), 2, "{answer}");
+        assert_eq!(sites[0]["line"], 4, "{answer}");
+        assert_eq!(sites[1]["line"], 6, "{answer}");
         assert_ne!(state(&answer), "covered", "{answer}");
     }
 }

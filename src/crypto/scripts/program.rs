@@ -201,6 +201,7 @@ pub(super) struct Program<'a> {
     /// Those that only the file itself can change.
     closed: HashSet<&'a [u8]>,
     by_name: HashMap<&'a [u8], Vec<u32>>,
+    php_constants: HashSet<String>,
     calls: HashMap<&'a [u8], Vec<u32>>,
     known: RefCell<Told<Name<'a>>>,
     asked: RefCell<Vec<Name<'a>>>,
@@ -231,6 +232,7 @@ impl<'a> Program<'a> {
             names: BTreeMap::new(),
             closed: HashSet::new(),
             by_name: HashMap::new(),
+            php_constants: HashSet::new(),
             calls: HashMap::new(),
             known: RefCell::default(),
             asked: RefCell::default(),
@@ -975,6 +977,13 @@ impl<'a> Program<'a> {
                         self.budget.spend(1)?;
                         let end = self.value_end(at + 2);
                         self.declare(Of::Constant, self.text(at), Source::Value(at + 2, end));
+                        if self.class(index).is_none() {
+                            let name = String::from_utf8_lossy(self.text(at));
+                            let name = self
+                                .php_namespace(index)
+                                .map_or_else(|| name.to_string(), |block| block.qualify(&name));
+                            self.keep_php_constant(name)?;
+                        }
                         if !self.is_sign(end, b",") {
                             break;
                         }
@@ -991,14 +1000,18 @@ impl<'a> Program<'a> {
                         );
                     }
                 } else if !is_member
-                    && name.eq_ignore_ascii_case(b"define")
                     && self.is_open(index + 1, b"(")
+                    && (name.eq_ignore_ascii_case(b"\\define")
+                        || name.eq_ignore_ascii_case(b"define")
+                            && !self.php_owns_call("define", index))
                 {
-                    let parts = self.parts(index + 2, self.pair(index + 1));
-                    if let ([_, (start, end), ..], Some(name)) = (&*parts, self.fixed(index + 2)) {
-                        // Its value, however it is written.
-                        let name = name.trim_ascii().as_bytes();
-                        self.declare(Of::Constant, name, Source::Value(*start, *end));
+                    if let Some((name, (start, end))) = self.php_definition(index) {
+                        self.keep_php_constant(name.to_owned())?;
+                        self.declare(
+                            Of::Constant,
+                            name.trim_ascii().as_bytes(),
+                            Source::Value(start, end),
+                        );
                     }
                 } else if let (true, Some(source)) = (self.is_own(index), source) {
                     self.declare(Of::Object, name, source);
@@ -1812,6 +1825,142 @@ impl<'a> Program<'a> {
         }
     }
 
+    fn php_namespace(&self, token: u32) -> Option<&shape::PhpNamespace> {
+        self.budget.spend(32)?;
+        self.shape.php_namespace(token)
+    }
+
+    pub fn php_owns_call(&self, name: &str, token: u32) -> bool {
+        let written = self.text(token);
+        if let Some(block) = self.php_namespace(token) {
+            if !block.name.is_empty()
+                && !written.contains(&b'\\')
+                && written.eq_ignore_ascii_case(name.as_bytes())
+                && !block
+                    .functions
+                    .contains_key(written.to_ascii_lowercase().as_slice())
+                && self.shape.php_function(&block.qualify(name))
+            {
+                return true;
+            }
+        }
+        self.shape.php_function(name)
+    }
+
+    fn keep_php_constant(&mut self, name: String) -> Option<()> {
+        self.budget.spend(64 + name.len())?;
+        self.php_constants.insert(name);
+        Some(())
+    }
+
+    /// The first two arguments of PHP's define, including reordered named arguments.
+    fn php_definition(&self, call: u32) -> Option<(&'a str, (u32, u32))> {
+        let mut arguments = [None, None];
+        for (position, (from, to)) in self
+            .parts(call + 2, self.pair(call + 1))
+            .into_iter()
+            .enumerate()
+        {
+            let (argument, from) = if self.is_sign(from + 1, b":") {
+                let which = match self.text(from) {
+                    b"constant_name" => 0,
+                    b"value" => 1,
+                    _ => continue,
+                };
+                (which, from + 2)
+            } else if position < arguments.len() {
+                (position, from)
+            } else {
+                continue;
+            };
+            if from >= to || arguments[argument].replace((from, to)).is_some() {
+                return None;
+            }
+        }
+        let [(from, to), value] = [arguments[0]?, arguments[1]?];
+        if self.next(from) != to || self.budget.is_spent() {
+            return None;
+        }
+        Some((self.fixed(from)?, value))
+    }
+
+    fn php_constant_name(&self, token: u32) -> Option<String> {
+        let written = std::str::from_utf8(self.text(token)).ok()?;
+        self.budget.spend(written.len())?;
+        if let Some(global) = written.strip_prefix('\\') {
+            return Some(global.to_owned());
+        }
+        let Some(block) = self.php_namespace(token) else {
+            return Some(written.to_owned());
+        };
+        if let Some((first, rest)) = written.split_once('\\') {
+            return Some(if first.eq_ignore_ascii_case("namespace") {
+                block.qualify(rest)
+            } else if let Some(base) = block.classes.get(first.to_ascii_lowercase().as_bytes()) {
+                format!("{base}\\{rest}")
+            } else {
+                block.qualify(written)
+            });
+        }
+        if let Some(import) = block.constants.get(written.as_bytes()) {
+            self.budget.spend(import.len())?;
+            return Some(import.clone());
+        }
+        let scoped = block.qualify(written);
+        Some(if self.php_constants.contains(&scoped) {
+            scoped
+        } else {
+            written.to_owned()
+        })
+    }
+
+    /// The built-in constant itself, or a variable set to it in the adjacent
+    /// statement. Earlier, conditional and computed assignments stay open.
+    pub fn php_key_type(&self, (from, to): (u32, u32), call: u32) -> Option<&'static str> {
+        if from + 1 != to {
+            return None;
+        }
+        let mut constant = from;
+        if self.kind(from) == Some(Kind::Variable) {
+            let start = if self.is_sign(call.checked_sub(1)?, b"=")
+                && self.kind(call.checked_sub(2)?) == Some(Kind::Variable)
+            {
+                call - 2
+            } else if self
+                .text(call.checked_sub(1)?)
+                .eq_ignore_ascii_case(b"return")
+            {
+                call - 1
+            } else {
+                call
+            };
+            let assignment = start.checked_sub(4)?;
+            if self.text(assignment) != self.text(from)
+                || !self.is_sign(assignment + 1, b"=")
+                || self.text(start - 1) != b";"
+                || (assignment > 0 && !matches!(self.text(assignment - 1), b";" | b"{" | b"}"))
+            {
+                return None;
+            }
+            constant = assignment + 2;
+        }
+        if self.kind(constant) != Some(Kind::Name) {
+            return None;
+        }
+        let name = self.php_constant_name(constant)?;
+        if self.php_constants.contains(&name) || self.budget.is_spent() {
+            return None;
+        }
+        match name.as_str() {
+            "OPENSSL_KEYTYPE_RSA" => Some("RSA"),
+            "OPENSSL_KEYTYPE_DSA" => Some("DSA"),
+            "OPENSSL_KEYTYPE_DH" => Some("DH"),
+            "OPENSSL_KEYTYPE_EC" => Some("EC"),
+            "OPENSSL_KEYTYPE_X25519" => Some("X25519"),
+            _ => None,
+        }
+    }
+
     /// The whole name of a class or function as PHP or Ruby takes it.
     fn whole(&self, index: u32, is_function: bool) -> String {
         let name = String::from_utf8_lossy(self.text(index)).into_owned();
@@ -1826,13 +1975,12 @@ impl<'a> Program<'a> {
             None => (&*name, None),
         };
         let small = first.to_ascii_lowercase();
-        let spaces = &self.shape.namespaces;
-        let space = spaces.partition_point(|(at, _)| *at <= index);
-        let space = space.checked_sub(1).map_or("", |space| &*spaces[space].1);
-        let imported = match is_function && rest.is_none() {
-            true => self.shape.functions_imported.get(small.as_bytes()),
-            false => self.shape.imports.get(small.as_bytes()),
-        };
+        let block = self.php_namespace(index);
+        let space = block.map_or("", |block| block.name.as_str());
+        let imported = block.and_then(|block| match is_function && rest.is_none() {
+            true => block.functions.get(small.as_bytes()),
+            false => block.classes.get(small.as_bytes()),
+        });
         let base = match (imported, rest) {
             (Some(whole), _) => whole.clone(),
             _ if first.eq_ignore_ascii_case("namespace") => {
@@ -2006,7 +2154,12 @@ impl<'a> Program<'a> {
                                         name = last.to_owned();
                                     }
                                 }
-                                let whole = Value::Name(self.whole(start, is_call));
+                                let value_name = if self.language == Language::Php && !is_call {
+                                    self.php_constant_name(start).unwrap_or_default()
+                                } else {
+                                    self.whole(start, is_call)
+                                };
+                                let whole = Value::Name(value_name);
                                 called = Some((Some(class), name, start));
                                 found.unwrap_or_else(|| Values::one(whole))
                             }
@@ -2615,17 +2768,13 @@ impl<'a> Program<'a> {
 
     fn php_global(&self, token: u32) -> bool {
         let written = self.text(token);
-        let space = self
-            .shape
-            .namespaces
-            .partition_point(|(at, _)| *at <= token);
-        space == 0
-            || self.shape.namespaces[space - 1].1.is_empty()
-            || matches!(written.first(), Some(b'\\' | b'$'))
-            || self
-                .shape
-                .functions_imported
-                .contains_key(written.to_ascii_lowercase().as_slice())
+        self.php_namespace(token).is_none_or(|block| {
+            block.name.is_empty()
+                || matches!(written.first(), Some(b'\\' | b'$'))
+                || block
+                    .functions
+                    .contains_key(written.to_ascii_lowercase().as_slice())
+        })
     }
 
     fn generator(

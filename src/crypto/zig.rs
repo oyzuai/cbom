@@ -4,7 +4,7 @@
 use super::{
     algorithms::{named, tls, Algorithm},
     native::{self, Meaning},
-    Cryptography, Evidence, File, Occurrence,
+    Cryptography, Evidence, File, Occurrence, SourceCall,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -177,9 +177,34 @@ fn word<'a>(all: &[Token<'a>], i: usize) -> &'a str {
     all.get(i).map_or("", |t| t.text)
 }
 
-type Aliases<'a> = Vec<HashMap<&'a str, String>>;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Origin {
+    #[default]
+    Other,
+    Standard,
+    Hmac,
+    Shadow,
+}
 
-fn path(all: &[Token], i: usize, aliases: &[HashMap<&str, String>]) -> Option<(String, usize)> {
+#[derive(Default)]
+struct Alias {
+    path: String,
+    origin: Origin,
+}
+
+impl AsRef<str> for Alias {
+    fn as_ref(&self) -> &str {
+        &self.path
+    }
+}
+
+type Aliases<'a> = Vec<HashMap<&'a str, Alias>>;
+
+fn path<T: AsRef<str>>(
+    all: &[Token],
+    i: usize,
+    aliases: &[HashMap<&str, T>],
+) -> Option<(String, usize)> {
     let first = word(all, i);
     let (mut name, mut end) = if first == "@import"
         && word(all, i + 1) == "("
@@ -188,11 +213,15 @@ fn path(all: &[Token], i: usize, aliases: &[HashMap<&str, String>]) -> Option<(S
     {
         ("std".to_owned(), i + 4)
     } else {
-        let value = aliases.iter().rev().find_map(|scope| scope.get(first))?;
+        let value = aliases
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(first))?
+            .as_ref();
         if value.is_empty() {
             return None;
         }
-        (value.clone(), i + 1)
+        (value.to_owned(), i + 1)
     };
     while word(all, end) == "." && !word(all, end + 1).is_empty() {
         let next = word(all, end + 1);
@@ -280,6 +309,18 @@ fn namespaces<'a>(
     Ok(Namespaces { roots, ambiguous })
 }
 
+fn hmac(ty: &str) -> Option<Algorithm> {
+    named(match ty {
+        "auth.hmac.HmacMd5" => "HMAC-MD5",
+        "auth.hmac.HmacSha1" => "HMAC-SHA-1",
+        "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
+        "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
+        "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
+        "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
+        _ => return None,
+    })
+}
+
 impl Namespaces<'_> {
     fn operation(&self, all: &[Token], i: usize) -> Option<(String, usize, Algorithm)> {
         if !matches!(word(all, i + 2), "crypto" | "mldsa" | "ecdsa")
@@ -293,15 +334,7 @@ impl Namespaces<'_> {
         }
         let (ty, method) = raw.strip_prefix("std.crypto.")?.rsplit_once('.')?;
         let algorithm = match method {
-            "create" | "init" => named(match ty {
-                "auth.hmac.HmacMd5" => "HMAC-MD5",
-                "auth.hmac.HmacSha1" => "HMAC-SHA-1",
-                "auth.hmac.sha2.HmacSha224" => "HMAC-SHA-224",
-                "auth.hmac.sha2.HmacSha256" => "HMAC-SHA-256",
-                "auth.hmac.sha2.HmacSha384" => "HMAC-SHA-384",
-                "auth.hmac.sha2.HmacSha512" => "HMAC-SHA-512",
-                _ => return None,
-            })?,
+            "create" | "init" => hmac(ty)?,
             "generate" | "generateDeterministic" => match ty.strip_suffix(".KeyPair")? {
                 "sign.mldsa.MLDSA44" => named("ML-DSA-44")?,
                 "sign.mldsa.MLDSA65" => named("ML-DSA-65")?,
@@ -358,7 +391,7 @@ fn bind<'a>(
 ) -> Result<(), &'static str> {
     let at = |j| word(all, j);
     let value = value(all, i);
-    let mut alias = String::new();
+    let mut alias = Alias::default();
     if at(value) == "@cImport" {
         let scope = all[value..]
             .iter()
@@ -367,16 +400,33 @@ fn bind<'a>(
             .count();
         file.budget.spend(scope).ok_or(LIMIT)?;
         if include(&all[value..value + scope]) {
-            alias = "C".to_owned();
+            alias.path = "C".to_owned();
         } else {
             *open = true;
         }
     } else if let Some((name, end)) = path(all, value, scopes) {
-        if at(end) == ";" && at(i) == "const" || name == "std.http.Client" {
-            alias = name;
+        if at(end) == ";" && at(i) == "const" {
+            let direct_std = at(value) == "@import";
+            if direct_std && name == "std" {
+                alias.origin = Origin::Standard;
+            } else if name.strip_prefix("std.crypto.").and_then(hmac).is_some()
+                && (direct_std
+                    || scopes
+                        .iter()
+                        .rev()
+                        .find_map(|scope| scope.get(at(value)))
+                        .is_some_and(|base| base.origin == Origin::Standard))
+            {
+                alias.origin = Origin::Hmac;
+            }
+            alias.path = name;
+        } else if name == "std.http.Client" {
+            alias.path = name;
         }
     }
-    file.budget.spend(alias.len() + 64).ok_or(LIMIT)?;
+    file.budget
+        .spend(alias.path.len() + scopes.len() + 64)
+        .ok_or(LIMIT)?;
     scopes.last_mut().unwrap().insert(at(i + 1), alias);
     Ok(())
 }
@@ -462,6 +512,184 @@ fn resolve<'a>(
     Ok(())
 }
 
+struct Function<'a> {
+    name: &'a str,
+    end: usize,
+    parameters: Vec<(usize, &'a str)>,
+}
+
+#[derive(Default)]
+struct ScopeStarts<'a> {
+    functions: HashMap<usize, Function<'a>>,
+    captures: HashMap<usize, Vec<&'a str>>,
+    unbraced: HashSet<&'a str>,
+}
+
+fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn captures<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    pairs: &[usize],
+    start: usize,
+    scopes: &mut ScopeStarts<'a>,
+) -> Result<(), &'static str> {
+    let Some(before) = start.checked_sub(1) else {
+        return Ok(());
+    };
+    let at = |i| word(all, i);
+    let begins = match at(before) {
+        ")" => matches!(at(pairs[before].saturating_sub(1)), "if" | "while" | "for"),
+        "else" | "catch" | "errdefer" => true,
+        ">" => before > 0 && at(before - 1) == "=",
+        _ => false,
+    };
+    if !begins {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    let mut i = start + 1;
+    loop {
+        i += usize::from(at(i) == "*");
+        let name = at(i);
+        if !identifier(name) {
+            return Ok(());
+        }
+        file.budget.spend(16 + name.len()).ok_or(LIMIT)?;
+        names.push(name);
+        i += 1;
+        match at(i) {
+            "|" => break,
+            "," => i += 1,
+            _ => return Ok(()),
+        }
+    }
+    if at(i + 1) == "{" {
+        scopes.captures.insert(i + 1, names);
+    } else {
+        scopes.unbraced.extend(names);
+    }
+    Ok(())
+}
+
+fn scope_starts<'a>(file: &File, all: &[Token<'a>]) -> Result<ScopeStarts<'a>, &'static str> {
+    file.budget.spend(12 * all.len()).ok_or(LIMIT)?;
+    let mut pairs = vec![0; all.len()];
+    let mut brackets = Vec::new();
+    for (i, token) in all.iter().enumerate() {
+        match token.text {
+            "(" | "[" | "{" => brackets.push(i),
+            ")" | "]" | "}" => {
+                let Some(open) = brackets.pop() else {
+                    return Err(DAMAGED);
+                };
+                if !matches!(
+                    (word(all, open), token.text),
+                    ("(", ")") | ("[", "]") | ("{", "}")
+                ) {
+                    return Err(DAMAGED);
+                }
+                pairs[open] = i;
+                pairs[i] = open;
+            }
+            _ => {}
+        }
+    }
+    if !brackets.is_empty() {
+        return Err(DAMAGED);
+    }
+
+    let mut scopes = ScopeStarts::default();
+    for (start, token) in all.iter().enumerate() {
+        if token.text == "|" {
+            captures(file, all, &pairs, start, &mut scopes)?;
+        }
+        let name = word(all, start + 1);
+        if token.text != "fn" || !identifier(name) || word(all, start + 2) != "(" {
+            continue;
+        }
+        file.budget.spend(64).ok_or(LIMIT)?;
+        let close = pairs[start + 2];
+        let mut i = start + 3;
+        let mut parameters = Vec::new();
+        let mut parameter = None;
+        while i <= close {
+            file.budget.spend(2).ok_or(LIMIT)?;
+            match word(all, i) {
+                ":" if i > start + 3 => parameter = Some(word(all, i - 1)),
+                "," | ")" => {
+                    if let Some(parameter) = parameter.take() {
+                        file.budget.spend(16 + parameter.len()).ok_or(LIMIT)?;
+                        parameters.push((i, parameter));
+                    }
+                }
+                _ => {}
+            }
+            i = i.max(pairs[i]) + 1;
+        }
+        // Parenthesized type expressions and error sets belong to the
+        // signature. Only the declaration's own body ends its scope.
+        let mut type_body = false;
+        let end = loop {
+            file.budget.spend(2).ok_or(LIMIT)?;
+            match word(all, i) {
+                "error" | "struct" | "union" | "enum" | "opaque" => type_body = true,
+                "{" if !type_body => break pairs[i] + 1,
+                "{" => type_body = false,
+                ";" => break i + 1,
+                "fn" if word(all, i + 1) != "(" && word(all, i + 2) == "(" => break i,
+                "" | "}" | "," => break i,
+                _ => {}
+            }
+            i = i.max(pairs[i]) + 1;
+        };
+        scopes.functions.insert(
+            start,
+            Function {
+                name,
+                end,
+                parameters,
+            },
+        );
+    }
+    Ok(scopes)
+}
+
+fn hmac_call(
+    all: &[Token],
+    start: usize,
+    scopes: &Aliases<'_>,
+    unclear: bool,
+) -> SourceCall<(String, Algorithm)> {
+    let at = |i| word(all, i);
+    if at(start + 1) != "." || at(start + 2) != "init" || at(start + 3) != "(" {
+        return SourceCall::Unrelated;
+    }
+    let mut bindings = scopes.iter().rev().filter_map(|scope| scope.get(at(start)));
+    let Some(alias) = bindings.next() else {
+        return SourceCall::Unrelated;
+    };
+    if alias.origin == Origin::Shadow && bindings.any(|older| older.origin == Origin::Hmac) {
+        return SourceCall::Unresolved(OPEN);
+    }
+    if alias.origin != Origin::Hmac {
+        return SourceCall::Unrelated;
+    }
+    if unclear {
+        return SourceCall::Unresolved(OPEN);
+    }
+    match alias.path.strip_prefix("std.crypto.").and_then(hmac) {
+        Some(algorithm) => SourceCall::Resolved((format!("{}.init", alias.path), algorithm)),
+        None => SourceCall::Unresolved(OPEN),
+    }
+}
+
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     file.budget.spend(file.bytes.len()).ok_or(LIMIT)?;
     let source = std::str::from_utf8(file.bytes).map_err(|_| DAMAGED)?;
@@ -471,6 +699,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let mut scopes = vec![HashMap::new()];
 
     let mut open = false;
+    let (mut starts, incomplete) = match scope_starts(file, &all) {
+        Ok(starts) => (starts, false),
+        Err(DAMAGED) => (ScopeStarts::default(), true),
+        Err(reason) => return Err(reason),
+    };
+    let mut active = Vec::<(Function<'_>, usize)>::new();
+    let escaped = all
+        .windows(2)
+        .any(|pair| pair[0].text == "@" && pair[1].text.starts_with('"'));
     let mut declarations = declarations(file, &all)?;
     let qualified = namespaces(file, &all, declarations.get(&0).map_or(&[], Vec::as_slice))?;
     let mut containers = vec![true];
@@ -479,6 +716,33 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget
             .spend(t.text.len() + scopes.len() + 32)
             .ok_or(LIMIT)?;
+        while active.last().is_some_and(|(function, _)| function.end <= i) {
+            active.pop();
+            scopes.pop();
+        }
+        if let Some(function) = starts.functions.remove(&i) {
+            if scopes.len() >= 64 {
+                return Err(LIMIT);
+            }
+            scopes.push(HashMap::new());
+            active.push((function, 0));
+        }
+        if let Some((function, parameter)) = active.last_mut() {
+            if let Some(&(_, name)) = function
+                .parameters
+                .get(*parameter)
+                .filter(|(at, _)| *at == i)
+            {
+                scopes.last_mut().unwrap().insert(
+                    name,
+                    Alias {
+                        origin: Origin::Shadow,
+                        ..Alias::default()
+                    },
+                );
+                *parameter += 1;
+            }
+        }
         match t.text {
             "{" => {
                 if scopes.len() >= 64 {
@@ -488,6 +752,20 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 let entries = declarations.remove(&(i + 1));
                 containers.push(entries.is_some());
                 resolve(file, &all, entries, &mut scopes, &mut open)?;
+                if let Some(names) = starts.captures.remove(&i) {
+                    scopes
+                        .last_mut()
+                        .unwrap()
+                        .extend(names.into_iter().map(|name| {
+                            (
+                                name,
+                                Alias {
+                                    origin: Origin::Shadow,
+                                    ..Alias::default()
+                                },
+                            )
+                        }));
+                }
             }
             "}" => {
                 if scopes.len() == 1 {
@@ -529,6 +807,29 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             caller: None,
             source: None,
         };
+        let unclear = escaped || incomplete || starts.unbraced.contains(t.text);
+        match hmac_call(&all, i, &scopes, unclear) {
+            SourceCall::Resolved((symbol, algorithm)) => {
+                let caller = active.last().map(|(function, _)| function.name);
+                file.budget
+                    .spend(64 + symbol.len() + caller.map_or(0, str::len))
+                    .ok_or(LIMIT)?;
+                into.found(
+                    algorithm,
+                    None,
+                    Occurrence {
+                        caller: caller.map(super::name),
+                        ..place(&symbol)
+                    },
+                );
+                continue;
+            }
+            SourceCall::Unresolved(_) => {
+                open = true;
+                continue;
+            }
+            SourceCall::Unrelated => {}
+        }
         let resolved = path(&all, i, &scopes);
         if let Some((raw, end, algorithm)) = qualified.operation(&all, i) {
             file.budget.spend(raw.len() + 64).ok_or(LIMIT)?;
@@ -610,7 +911,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
     }
-    if scopes.len() != 1 {
+    if scopes.len() != active.len() + 1 {
         return Err(DAMAGED);
     }
     if open {

@@ -23,7 +23,8 @@ use super::{
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
-    node, settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
+    node, settings, Cryptography, Evidence, File, Occurrence, SourceCall, WorkParameters,
+    WorkValue, LIBRARY,
 };
 use crate::{contains, phar, Look, SPENT};
 use code::{Kind, HOLE};
@@ -878,6 +879,12 @@ fn code(
     Ok(())
 }
 
+struct PhpKeyOptions {
+    kind: &'static str,
+    bits: Option<(u32, u32)>,
+    curve: Option<(u32, u32)>,
+}
+
 struct Reader<'a, 'b> {
     into: &'a mut Cryptography,
     file: &'a File<'a>,
@@ -940,16 +947,7 @@ impl Reader<'_, '_> {
         let program = self.program;
         let shape = &program.shape;
         match (class, program.language) {
-            // Only one in a namespace is another than that of the language.
-            ("", Language::Php) => {
-                program.has_function(name)
-                    && shape.functions.iter().any(|function| {
-                        program.budget.spend(1);
-                        function.name == name.as_bytes()
-                            && !function.full.contains("::")
-                            && function.full.contains('\\')
-                    })
-            }
+            ("", Language::Php) => program.php_owns_call(name, token),
             ("", _) => program.has_function(name),
             (class, Language::Ruby) => {
                 let first = class.split("::").next().unwrap_or(class);
@@ -2169,7 +2167,6 @@ impl Reader<'_, '_> {
         WorkValue::number(number)
     }
 
-    /// `['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']`
     fn key_options(
         &mut self,
         given: Given,
@@ -2178,44 +2175,104 @@ impl Reader<'_, '_> {
         function: Option<&'static str>,
         place: Occurrence,
     ) {
+        if function == Some("keygen") {
+            match self.php_key_options(found, skip) {
+                SourceCall::Resolved(options) => {
+                    if options.kind == "EC" && options.curve.is_some() {
+                        self.text(What::Curve, options.curve, None, function, place);
+                    } else {
+                        self.text(
+                            What::Bits(options.kind),
+                            options.bits,
+                            Some(""),
+                            function,
+                            place,
+                        );
+                    }
+                }
+                SourceCall::Unresolved(reason) => self.into.missed(self.path, reason),
+                SourceCall::Unrelated => {}
+            }
+            return;
+        }
         let range = self.argument(given, found, skip);
-        let values = range.map(|(from, to)| self.program.value_of(from, to));
-        let is_new = function == Some("keygen");
-        let list = values.and_then(|values| {
-            values.known.into_iter().find_map(|value| match value {
-                Value::List(from, to) => Some((from, to)),
-                _ => None,
-            })
+        let list = range.and_then(|(from, to)| {
+            self.program
+                .value_of(from, to)
+                .known
+                .into_iter()
+                .find_map(|value| match value {
+                    Value::List(from, to) => Some((from, to)),
+                    _ => None,
+                })
         });
         let Some((from, to)) = list else {
-            // The settings of OpenSSL say it.
             self.into.missed(self.path, SETTINGS);
             return;
         };
-        let option = |key: &str| self.program.option(from, to, key).0;
-        let (digest, bits) = (option("digest_alg"), option("private_key_bits"));
-        let (kind, curve) = (option("private_key_type"), option("curve_name"));
-        if is_new {
-            if curve.is_some() {
-                self.text(What::Curve, curve, None, function, place.clone());
-            } else {
-                let kind = kind.map(|(from, to)| self.program.value_of(from, to));
-                let named = kind
-                    .into_iter()
-                    .flat_map(|values| values.known)
-                    .find_map(|kind| {
-                        let Value::Name(name) = kind else { return None };
-                        ["RSA", "DSA", "DH", "EC"]
-                            .into_iter()
-                            .find(|kind| name.ends_with(&format!("_{kind}")))
-                    });
-                let what = What::Bits(named.unwrap_or("RSA"));
-                self.text(what, bits, Some(""), function, place.clone());
+        if let Some(digest) = self.program.option(from, to, "digest_alg").0 {
+            self.text(What::Digest, Some(digest), None, function, place);
+        }
+    }
+
+    fn php_key_options(&self, found: &Use, skip: usize) -> SourceCall<PhpKeyOptions> {
+        if self.program.language != Language::Php {
+            return SourceCall::Unrelated;
+        }
+        let Some(&[(mut open, end)]) = found.arguments.get(skip..) else {
+            return SourceCall::Unresolved(SETTINGS);
+        };
+        let program = self.program;
+        if program.text(open) == b"options" && program.text(open + 1) == b":" {
+            open += 2;
+        }
+        let is_array =
+            program.text(open).eq_ignore_ascii_case(b"array") && program.is_open(open + 1, b"(");
+        open += u32::from(is_array);
+        if (is_array || program.is_open(open, b"[")) && program.next(open) == end {
+            let mut options = BTreeMap::new();
+            let mut may_write = false;
+            for (from, to) in program.parts(open + 1, program.pair(open)) {
+                let pair = program.next(from);
+                let Some(key) = program
+                    .fixed(from)
+                    .filter(|_| program.text(pair) == b"=>" && pair + 1 < to)
+                else {
+                    return SourceCall::Unresolved(CHOSEN);
+                };
+                if program.budget.spend(32 + key.len()).is_none()
+                    || options.insert(key, (pair + 1, to)).is_some()
+                {
+                    return SourceCall::Unresolved(CHOSEN);
+                }
+                may_write |= pair + 2 != to
+                    || !matches!(
+                        program.kind(pair + 1),
+                        Some(Kind::Name | Kind::Number | Kind::Text | Kind::Variable)
+                    );
             }
+            if program.budget.is_spent() {
+                return SourceCall::Unresolved(CHOSEN);
+            }
+            let kind = match options.get("private_key_type") {
+                None => "RSA",
+                Some(&(from, to)) => {
+                    if may_write && program.kind(from) == Some(Kind::Variable) {
+                        return SourceCall::Unresolved(CHOSEN);
+                    }
+                    let Some(kind) = program.php_key_type((from, to), found.token) else {
+                        return SourceCall::Unresolved(CHOSEN);
+                    };
+                    kind
+                }
+            };
+            return SourceCall::Resolved(PhpKeyOptions {
+                kind,
+                bits: options.get("private_key_bits").copied(),
+                curve: options.get("curve_name").copied(),
+            });
         }
-        if digest.is_some() && !is_new {
-            self.text(What::Digest, digest, None, function, place);
-        }
+        SourceCall::Unresolved(SETTINGS)
     }
 
     /// `array_map("md5", $a)`
