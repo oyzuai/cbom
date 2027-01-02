@@ -316,6 +316,94 @@ impl<'a> Program<'a> {
         self.generator_reaches(values, function.body.0)
     }
 
+    /// The direct, sole constructor assignment behind this local use.
+    pub fn ruby_ssl_context_constructor(&self, index: u32) -> Option<u32> {
+        let binding = self.owner(self.scope(index), self.text(index))?;
+        let &[Source::Value(from, end)] = self.names.get(&binding)?.as_slice() else {
+            return None;
+        };
+        if end >= index
+            || self.before(from) != b"="
+            || from
+                .checked_sub(3)
+                .is_some_and(|before_local| !self.ruby_statement_separator(before_local))
+            || !self.ruby_statement_end(end)
+        {
+            return None;
+        }
+        let from = from + u32::from(self.text(from) == b"::");
+        let constructor: &[&[u8]] = &[
+            b"OpenSSL",
+            b"::",
+            b"SSL",
+            b"::",
+            b"SSLContext",
+            b".",
+            b"new",
+        ];
+        let after = from + constructor.len() as u32;
+        let no_arguments = after == end
+            || self.is_open(after, b"(") && self.pair(after) == after + 1 && after + 2 == end;
+        (no_arguments
+            && constructor
+                .iter()
+                .zip(from..)
+                .all(|(word, at)| *word == self.text(at))
+            && self.class(from) == self.class(index)
+            && self.ruby_ssl_context_unchanged(end, index))
+        .then_some(from)
+    }
+
+    fn ruby_ssl_context_unchanged(&self, mut at: u32, use_at: u32) -> bool {
+        // Only the local's own group settings can intervene. Bound the lookback
+        // independently of the file budget so repeated setters do constant work.
+        const MAX_SETUP_TOKENS: u32 = 256;
+        if use_at - at > MAX_SETUP_TOKENS {
+            return false;
+        }
+        let local = self.text(use_at);
+        while at < use_at {
+            if self.budget.spend(1).is_none() {
+                return false;
+            }
+            if self.ruby_statement_separator(at) {
+                at += 1;
+                continue;
+            }
+            if self.text(at) != local
+                || self.text(at + 1) != b"."
+                || self.text(at + 2) != b"ecdh_curves"
+            {
+                return false;
+            }
+            let after_member = at + 3;
+            at = if self.ruby_statement_end(after_member) {
+                after_member
+            } else if self.is_sign(after_member, b"=")
+                && self.ruby_quoted_statement_value(after_member + 1).is_some()
+            {
+                self.next(after_member + 1)
+            } else {
+                return false;
+            };
+        }
+        at == use_at
+    }
+
+    pub fn ruby_quoted_statement_value(&self, index: u32) -> Option<&'a str> {
+        self.fixed(index)
+            .filter(|_| matches!(self.text(index).first(), Some(b'\'' | b'"')))
+            .filter(|_| self.ruby_statement_end(self.next(index)))
+    }
+
+    fn ruby_statement_end(&self, index: u32) -> bool {
+        matches!(self.kind(index), None | Some(Kind::Close)) || self.ruby_statement_separator(index)
+    }
+
+    fn ruby_statement_separator(&self, index: u32) -> bool {
+        self.kind(index) == Some(Kind::End) || self.is_sign(index, b";")
+    }
+
     pub fn kind(&self, index: u32) -> Option<Kind> {
         Some(self.tokens.get(index as usize)?.kind)
     }

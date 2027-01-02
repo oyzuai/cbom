@@ -97,7 +97,7 @@ pub(super) fn is_openssl_command(name: &str) -> bool {
     name.eq_ignore_ascii_case("groups") || name.eq_ignore_ascii_case("curves")
 }
 
-fn openssl_group(name: &str) -> Option<&'static str> {
+pub(super) fn openssl_group(name: &str) -> Option<&'static str> {
     const NAMES: &str = "X25519 X448 X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024
         MLKEM512 MLKEM768 MLKEM1024 ffdhe2048 ffdhe3072 ffdhe4096 ffdhe6144 ffdhe8192
         brainpoolP256r1 brainpoolP384r1 brainpoolP512r1
