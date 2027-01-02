@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="930" height="304" viewBox="0 0 930 304"
+     role="img" aria-labelledby="title desc">
+  <title id="title">When a setting selects an algorithm</title>
+  <desc id="desc">The file reader keeps every key and its origin. The settings rules check
+    whether a field applies and has a single clear choice. A known choice has a location,
+    an irrelevant field adds nothing and an uncertain choice gets a reason.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path fill="#51667a" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <rect width="930" height="304" fill="#ffffff"/>
+  <g stroke="#51667a" fill="none" stroke-width="2.5" marker-end="url(#arrow)">
+    <path d="M244 152H290"/>
+    <path d="M548 152H582V56H615"/>
+    <path d="M548 152H615"/>
+    <path d="M582 152V248H615"/>
+  </g>
+  <g font-family="DejaVu Sans, sans-serif" font-size="17" fill="#192c3c">
+    <g id="file-reader">
+      <rect x="12" y="78" width="232" height="148" rx="10" fill="#f2f6fa" stroke="#8295a7"/>
+      <text x="30" y="112" font-size="20" font-weight="bold">File reader</text>
+      <text x="30" y="146">Keep the parent keys,</text>
+      <text x="30" y="171">line and origin, even</text>
+      <text x="30" y="196">for empty entries.</text>
+    </g>
+    <g id="setting-rules">
+      <rect x="294" y="78" width="254" height="148" rx="10" fill="#eaf3ff" stroke="#4f78ad"/>
+      <text x="312" y="112" font-size="20" font-weight="bold">Settings rules</text>
+      <text x="312" y="146">Apply specific rules first.</text>
+      <text x="312" y="171">Check the active path,</text>
+      <text x="312" y="196">duplicates and value.</text>
+    </g>
+    <g id="known">
+      <rect x="619" y="15" width="299" height="82" rx="10" fill="#e4f6f0" stroke="#458978"/>
+      <text x="637" y="48" font-size="19" font-weight="bold" fill="#125e4c">Known</text>
+      <text x="637" y="75">Record the choice at its line.</text>
+    </g>
+    <g id="irrelevant">
+      <rect x="619" y="111" width="299" height="82" rx="10" fill="#f2f6fa" stroke="#8295a7"/>
+      <text x="637" y="144" font-size="19" font-weight="bold">Irrelevant</text>
+      <text x="637" y="171">Leave the report unchanged.</text>
+    </g>
+    <g id="uncertain">
+      <rect x="619" y="207" width="299" height="82" rx="10" fill="#fff4e2" stroke="#ad7635"/>
+      <text x="637" y="240" font-size="19" font-weight="bold" fill="#85430c">Uncertain</text>
+      <text x="637" y="267">Explain what remains unread.</text>
+    </g>
+  </g>
+</svg>
