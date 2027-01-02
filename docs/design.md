@@ -982,6 +982,13 @@ and 256 forward for arguments. An intervening write or a handle passed
 by address can invalidate setup. Earlier declarations can still hide a
 name outside that window.
 
+For established selectors such as `BCRYPT_SHA256_ALGORITHM`, the reader
+also accepts a single visible object-like macro naming that constant.
+A direct established selector in a conditional build branch can still
+identify a source use. Coverage stays partial because the reader cannot
+tell whether the branch was compiled. These shortcuts do not establish
+ML-DSA or ML-KEM.
+
 With the Qt network manager header, a direct `connectToHostEncrypted`
 on a local `QNetworkAccessManager` object, pointer or reference selects
 TLS even when the host is unknown. The reader follows up to 32 live
