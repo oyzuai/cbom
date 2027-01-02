@@ -99,6 +99,26 @@ ends with `ships: yes` or `ships: not-found`, or with `ships: unknown` where the
 is only read in part, and the entry in `joined` of `cases.json`
 has the test compare them.
 
+## How a call selects an algorithm
+
+For the [source call rules](proposals/source-call-identity/README.md), the
+reader checks which declaration a name reaches before interpreting its value.
+A call to another library supplies no evidence for that rule. When the call is
+relevant but its choice cannot be determined, the report explains the gap.
+Other choices on the same line can still be known.
+
+### Ruby TLS groups
+
+For a local initialized directly by `OpenSSL::SSL::SSLContext.new`, the
+reader records a literal, colon-separated `ecdh_curves` list at the setter.
+These groups are offered for TLS. The list cannot establish which group
+a connection negotiated.
+
+The receiver must still be the local object. A new assignment, an escape to
+another call or a replacement constructor or setter can end that proof.
+The reader does not infer a receiver from a block parameter. A dynamic,
+escaped or partly unknown list on a known context leaves a coverage gap.
+
 ## How Java source is read
 
 ![Each file is parsed by itself. When all are known, names are told apart, and the names of algorithms are followed by the same program that follows them in classes](java-source.svg)

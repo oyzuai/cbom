@@ -108,6 +108,16 @@ fn shown(text: &str) -> String {
     }
 }
 
+/// A reader decides which declaration a candidate reaches before looking up
+/// its choice. Only a relevant call with missing proof costs coverage.
+#[must_use]
+enum SourceCall<T> {
+    /// The reader supplies the selected value and retains the use site.
+    Resolved(T),
+    Unrelated,
+    Unresolved(&'static str),
+}
+
 /// How sure a finding is that the program uses the algorithm.
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,

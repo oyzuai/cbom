@@ -2,6 +2,8 @@
 //! that the file gives it somewhere, and is *open* when it can have another that
 //! isn't in the file.
 
+pub(super) mod ruby_context;
+
 use super::{
     super::algorithms::{names_secret, test_name, GeneratorPart},
     code::{Code, Kind, Token, HOLE, NONE, PARTS},

@@ -826,6 +826,7 @@ fn code(
         has_clients: checks::has_clients(language, bytes),
     };
     reader.imports();
+    let mut contexts = program::ruby_context::Contexts::default();
     for index in 0..program.count() {
         if budget.spend(1).is_none() {
             break;
@@ -838,6 +839,20 @@ fn code(
         if program.reads_generators() {
             if let Some((api, call)) = program.named_generator(index) {
                 reader.generator(api, call);
+            }
+        }
+        if language == Language::Ruby {
+            use super::SourceCall;
+            use program::ruby_context::CONTEXT;
+            match contexts.read(&program, index, |root| reader.is_own(CONTEXT, "new", root)) {
+                SourceCall::Resolved(groups) => {
+                    let place = reader.place(index + 2, reader.symbol(CONTEXT, "ecdh_curves="));
+                    for group in groups {
+                        reader.into.found(group, Some("tls-offer"), place.clone());
+                    }
+                }
+                SourceCall::Unresolved(reason) => reader.into.missed(path, reason),
+                SourceCall::Unrelated => {}
             }
         }
         reader.word(index);

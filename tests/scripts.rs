@@ -119,6 +119,86 @@ fn ruby_is_read_as_ruby_reads_it() {
 }
 
 #[test]
+fn ruby_tls_groups_belong_to_the_local_context() {
+    let new = "ctx = OpenSSL::SSL::SSLContext.new";
+    for unrelated in [
+        "",
+        "class Other; def self.new; super; end; end",
+        "class << Other; def new; super; end; end",
+        "class Other; def ecdh_curves=(choices); end; end",
+    ] {
+        let text =
+            format!("require 'openssl'\n{unrelated}\n{new}\nctx.ecdh_curves = 'X448:X25519'\n");
+        let answer = scan("tls.rb", text.as_bytes());
+        assert_eq!(
+            names(&answer),
+            ["TLS", "X25519", "X448"],
+            "{text}: {answer}"
+        );
+        assert_eq!(state(&answer), "covered");
+        for group in &answer["findings"]["cryptography"].as_array().unwrap()[1..] {
+            let places = group["occurrences"].as_array().unwrap();
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0]["line"], 4);
+            assert_eq!(places[0]["symbol"], "OpenSSL::SSL::SSLContext.ecdh_curves=");
+        }
+    }
+    has(
+        "listener.rb",
+        "def listener\nctx = ::OpenSSL::SSL::SSLContext.new(); ctx.ecdh_curves = \"X448\"\nend",
+        &["TLS", "X448"],
+    );
+    has(
+        "listener.rb",
+        "prefs = Preferences.new\nprefs.ecdh_curves = 'X448'\n",
+        &[],
+    );
+    for value in [
+        "env",
+        "'X448:unknown'",
+        "'X448:'",
+        r"'X448\:X25519'",
+        "'X448' + more",
+        "settings()",
+    ] {
+        let text = format!("{new}\nctx.ecdh_curves = {value}\n");
+        says("tls.rb", &text, "TLS groups");
+        assert_eq!(names(&scan("tls.rb", text.as_bytes())), ["TLS"]);
+    }
+}
+
+#[test]
+fn ruby_tls_groups_stop_when_the_constructor_or_setter_changes() {
+    for before in [
+        "class << OpenSSL::SSL::SSLContext; def new; Preferences.new; end; end",
+        "def (OpenSSL::SSL::SSLContext).new; Preferences.new; end",
+        "def (::OpenSSL::SSL::SSLContext)::new; Preferences.new; end",
+        "OpenSSL::SSL::SSLContext = Preferences",
+        "class OpenSSL::SSL::SSLContext; def ecdh_curves=(groups); end; end",
+    ] {
+        let text=format!("require 'openssl'\n{before}\nctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n");
+        assert!(
+            !names(&scan("tls.rb", text.as_bytes())).contains(&"X448"),
+            "{text}"
+        );
+    }
+    for between in [
+        "ctx = Preferences.new",
+        "ctx, other = users",
+        "prepare(ctx)",
+        "def ctx.ecdh_curves=(groups); end",
+        "class << ctx; attr_writer :ecdh_curves; end",
+    ] {
+        let text =
+            format!("ctx = OpenSSL::SSL::SSLContext.new\n{between}\nctx.ecdh_curves = 'X448'\n");
+        assert!(
+            !names(&scan("tls.rb", text.as_bytes())).contains(&"X448"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn perl_is_read_as_perl_reads_it() {
     let has = |text: &str, expected: &[&str]| {
         has("a.pl", &format!("use strict;\n{text}"), expected);
