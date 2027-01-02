@@ -69,6 +69,48 @@ rejects `Falcon` in `ledger-svc` and `vaultkeeper`. Both documents passed
 [`oyzu-cbom validate`](output.md#validate-a-cyclonedx-file-offline) with the
 [family list shipped in 0.3.0](https://github.com/oyzuai/cbom/blob/v0.3.0/tests/schemas/cryptography-defs.schema.json#L275).
 
+## Source locations
+
+On January 2, 2027 (UTC), we ran an untimed, source-only replay of the 17 projects
+on Linux using Rust 1.99.1 at [6b52e169](https://github.com/oyzuai/cbom/commit/6b52e1697c028ac4c99ab3d98a0f508e8544f073).
+We built `target/debug/oyzu-cbom` with
+`CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --bin oyzu-cbom`.
+Proofstein gave file credit to 318 of 393 plants in 0.3.0 and 322 of 393 in the
+replay. Of the 323 planted direct calls, renamed imports, wrappers and settings,
+256 of the 266 file matches in 0.3.0 and 261 of the 270 in the replay also had
+exact line evidence. The other ten and nine, respectively, had compatible
+findings on a different line in an accepted file.
+
+| Kind of use | Planted | 0.3.0 file | 0.3.0 exact | 6b52e169 file | 6b52e169 exact |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct calls | 157 | 123 | 115 | 126 | 119 |
+| Renamed imports | 29 | 28 | 28 | 28 | 28 |
+| Wrappers | 19 | 1 | 0 | 1 | 0 |
+| Settings | 118 | 114 | 113 | 115 | 114 |
+| **Calls, imports, wrappers and settings** | **323** | **266** | **256** | **270** | **261** |
+| Keys and certificates | 50 | 49 | — | 49 | — |
+| Unused dependencies | 20 | 3 | — | 3 | — |
+
+In each run, 49 key and certificate matches reported only the file, and three
+matches were for unused dependencies. The one credited wrapper still had
+compatible occurrences only on the factory's lines 35 and 39, with the planted
+wrapper call on line 54. Flintlog's HMAC plant already had file credit from a
+compatible SHA-256 finding on line 13. The replay also reports HMAC-SHA-256 at
+the planted call on line 20, so it gains exact line evidence while retaining its
+file credit. [Beacon Relay wrapper](https://github.com/proofstein/proofstein/blob/1a2987c3fe881a9fe08981d1c25ed7af6f160ee0/corpus/go/beacon-relay/internal/seal/seal.go#L31-L54)
+· [Flintlog digest](https://github.com/proofstein/proofstein/blob/1a2987c3fe881a9fe08981d1c25ed7af6f160ee0/corpus/zig/flintlog/src/digest.zig#L13-L20)
+
+We count a credited plant once when a compatible report occurrence resolves to
+the same path and line as its primary site or an accepted alternative. Repeated
+occurrences do not increase the count. In each run, three plants had exact
+evidence only at an alternative and three had it at both. A split hybrid can
+earn file credit from its two halves without an exact match for the full hybrid.
+Neither run had such a case. Exact line evidence corroborates the reported
+location. Algorithm parameters, runtime behavior and precision require other
+evidence. Proofstein scored all 17 reports in both runs. Its pinned schema
+rejected Falcon in `ledger-svc` and `vaultkeeper` in 0.3.0, and additionally in
+`tinyattest` in the replay. [Check exact source lines](#check-exact-source-lines)
+
 ## Other tools, time and memory
 
 OQS Scanner with its helpers came closest on source. Its 313 and our 318
@@ -295,6 +337,63 @@ for (project, tool), parts in groups.items():
     (source / f"{project}__{tool}.json").write_text(json.dumps(document))
 PY
 python3 "$data/proofstein/score.py" --cboms "$data/source-documents" --out "$work/details"
+```
+
+### Check exact source lines
+
+Use the normalized documents and Proofstein results from the previous step.
+Run once per scanner build. This reads the file verdicts for layers 1–4 and
+lists the credited plants without a compatible occurrence on an expected line.
+
+```sh
+PYTHONPATH="$data/proofstein" python3 -B - "$data/source-documents" "$work/details/results.json" <<'PY'
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+from proofstein.cbom import parse_cbom
+from proofstein.matching import PathResolver, algorithms_compatible
+from score import load_projects, project_file_index
+
+documents, details = map(Path, sys.argv[1:])
+results = [r for r in json.loads(details.read_bytes())["results"] if r["tool"] == "oyzu-cbom"]
+assert len(results) == len({r["project"] for r in results}) == 17
+projects = load_projects()
+planted, credited, exact = Counter(), Counter(), Counter()
+elsewhere = []
+for result in results:
+    project = projects[result["project"]]
+    plants = {plant["id"]: plant for plant in project["assets"]}
+    resolve = PathResolver(project_file_index(project)).resolve
+    _, assets, error = parse_cbom((documents / result["source"]).read_bytes())
+    assert error is None, error
+    located = [(asset.names, {(resolve(o.file), o.line) for o in asset.occurrences if o.file})
+               for asset in assets if not asset.is_dependency]
+    for verdict in result["assets"]:
+        layer = verdict["layer"]
+        if layer not in (1, 2, 3, 4):
+            continue
+        planted[layer] += 1
+        if not verdict["detected"]:
+            continue
+        credited[layer] += 1
+        plant = plants[verdict["id"]]
+        sites = {(s["file"], int(s["line"])) for s in [plant, *(plant.get("accept_locations") or [])]}
+        if any(sites & places and any(algorithms_compatible(plant["algorithm"], n) for n in names)
+               for names, places in located):
+            exact[layer] += 1
+        else:
+            elsewhere.append((result["project"], plant["id"]))
+assert sum(planted.values()) == 323
+print("layer planted file exact")
+for layer in range(1, 5):
+    print(layer, planted[layer], credited[layer], exact[layer])
+print("total", *(sum(count.values()) for count in (planted, credited, exact)))
+print("project plant")
+for project, plant_id in sorted(elsewhere):
+    print(project, plant_id)
+PY
 ```
 
 ### Time the commands and check the controls
