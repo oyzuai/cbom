@@ -1,7 +1,7 @@
 //! The names visible at a use. A delimiter index lets declarations skip nested
 //! initializers and lets a condition own its whole statement, including an else.
 use super::{Budget, Kind, Kind::*, Token, MAX_SCOPES, STATEMENTS, STORAGE};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const OFF: u32 = 1 << 31;
 const MAYBE: u32 = 1 << 30;
@@ -36,6 +36,13 @@ pub(super) struct Binding<'a> {
     pub(super) value: Value<'a>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Macro<'a> {
+    CngConstant(&'a str),
+    Undefined,
+    Other,
+}
+
 struct Scope {
     end: usize,
     undo: usize,
@@ -53,7 +60,7 @@ pub(super) struct Names<'a> {
     scopes: Vec<Scope>,
     current: HashMap<&'a str, Binding<'a>>,
     undo: Vec<(&'a str, Option<Binding<'a>>)>,
-    macros: HashSet<&'a str>,
+    macros: HashMap<&'a str, Macro<'a>>,
     pending: HashMap<usize, Binding<'a>>,
     head: bool,
     pub(super) clients: usize,
@@ -177,7 +184,41 @@ impl<'a> Names<'a> {
     }
 
     pub(super) fn replaced(&self, name: &str) -> bool {
-        self.macros.contains(name)
+        self.macros.contains_key(name)
+    }
+
+    // Only an exact object-like definition can supply an existing
+    // standard selector. Check the replacement at the use, not the define.
+    pub(super) fn cng_alias(&self, name: &str) -> Option<&'a str> {
+        let Macro::CngConstant(target) = *self.macros.get(name)? else {
+            return None;
+        };
+        (!self.current.contains_key(name) && !self.hidden(target)).then_some(target)
+    }
+
+    fn definition(&self, at: usize, name: &str, directive: &str) -> Macro<'a> {
+        if self.uncertain(at) {
+            return Macro::Other;
+        }
+        if directive == "undef" {
+            return Macro::Undefined;
+        }
+        let (Word(target), End) = (self.kind(at + 2), self.kind(at + 3)) else {
+            return Macro::Other;
+        };
+        if target.len() > 64
+            || !target.starts_with("BCRYPT_")
+            || !target.ends_with("_ALGORITHM")
+            || matches!(*target, "BCRYPT_MLDSA_ALGORITHM" | "BCRYPT_MLKEM_ALGORITHM")
+        {
+            return Macro::Other;
+        }
+        let alias = Macro::CngConstant(target);
+        match self.macros.get(name) {
+            None | Some(Macro::Undefined) => alias,
+            Some(old) if *old == alias => alias,
+            _ => Macro::Other,
+        }
     }
 
     pub(super) fn hidden(&self, name: &str) -> bool {
@@ -345,7 +386,8 @@ impl<'a> Names<'a> {
                         if self.macros.len() == MAX_SCOPES {
                             self.limited = true;
                         } else {
-                            self.macros.insert(name);
+                            let definition = self.definition(at, name, word);
+                            self.macros.insert(name, definition);
                         }
                     }
                 }

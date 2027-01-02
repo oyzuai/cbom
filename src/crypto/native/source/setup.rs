@@ -108,18 +108,19 @@ impl<'a> Names<'a> {
             _ => {
                 let name = word(selector).ok_or(CNG)?;
                 if self.replaced(name) {
-                    return Err(CNG);
-                }
-                match self.get(name) {
-                    Some(binding) if at.saturating_sub(binding.start) > MAX_HEAD => {
-                        return Err(WINDOW)
+                    Constant(self.cng_alias(name).ok_or(CNG)?)
+                } else {
+                    match self.get(name) {
+                        Some(binding) if at.saturating_sub(binding.start) > MAX_HEAD => {
+                            return Err(WINDOW)
+                        }
+                        Some(binding) => match binding.value {
+                            Value::Selection(value, _) => value,
+                            _ => return Err(CNG),
+                        },
+                        None if name.starts_with("BCRYPT_") => Constant(name),
+                        None => return Err(CNG),
                     }
-                    Some(binding) => match binding.value {
-                        Value::Selection(value, _) => value,
-                        _ => return Err(CNG),
-                    },
-                    None if name.starts_with("BCRYPT_") => Constant(name),
-                    None => return Err(CNG),
                 }
             }
         };
@@ -131,6 +132,9 @@ impl<'a> Names<'a> {
             Constant(name) => return constant(name).into_iter().next().ok_or(CNG),
             Literal(text) => return windows(text).into_iter().next().ok_or(CNG),
         };
+        if self.uncertain(at) {
+            return Err(CNG);
+        }
         match args {
             [handle, _, provider, flags]
                 if opens && self.bcrypt && self.null(provider) && zero(flags) =>
@@ -216,7 +220,8 @@ impl Reader<'_, '_> {
         {
             Unrelated
         } else if caller.is_none()
-            || self.names.uncertain(at)
+            || self.names.limited
+            || psa && self.names.uncertain(at)
             || self.names.hidden(word)
             || psa && !self.names.psa
         {
@@ -225,7 +230,7 @@ impl Reader<'_, '_> {
             if end - at > MAX_HEAD {
                 Unresolved(WINDOW)
             } else {
-                self.file.budget.spend(end - at + 32)?;
+                self.file.budget.spend(end - at + 96)?;
                 let args = self.setup_arguments(at, end);
                 let choice = if psa {
                     self.names.psa(at, &args)
@@ -241,6 +246,12 @@ impl Reader<'_, '_> {
         } else {
             Unresolved(reason)
         };
+        // A fixed, established selector is still visible inside a build
+        // guard. Whether that branch is compiled remains unknown.
+        if !psa && self.names.uncertain(at) && matches!(decision, Resolved(_)) {
+            self.reasons
+                .insert("has a CNG call in conditionally compiled code");
+        }
         if !psa && matches!(decision, Unresolved(_)) {
             self.chooses = true;
         }

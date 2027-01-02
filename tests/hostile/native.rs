@@ -158,6 +158,66 @@ fn native_psa_setup_window_counts_tokens_on_both_sides() {
 }
 
 #[test]
+fn native_cng_keeps_established_provider_selectors() {
+    let digest = format!(
+        "{}#include \"deskvault.h\"\n\n#define DV_ID_PROVIDER BCRYPT_SHA256_ALGORITHM\n\n\
+         int dv_item_id(const unsigned char *item, size_t item_len, unsigned char *out)\n{{\n\
+         BCRYPT_ALG_HANDLE provider = NULL;\nint rc = DV_ERR;\n\n\
+         if (!dv_cng_ok(BCryptOpenAlgorithmProvider(&provider, DV_ID_PROVIDER, NULL, 0)))\n\
+         return DV_ERR;\n\nBCryptHash(provider, NULL, 0, item, item_len, out, DV_ID_BYTES); }}",
+        "\n".repeat(7)
+    );
+    native_report(
+        "digest.c",
+        &digest,
+        &[("SHA-256", "dv_item_id", 17)],
+        Some("when it runs"),
+    );
+
+    let agreement = format!(
+        "{}#ifdef _WIN32\n\n#include <windows.h>\n#include <bcrypt.h>\n{}\
+         int ta_win_agree_prekey(void)\n{{\nBCRYPT_ALG_HANDLE alg = NULL;\n{}\
+         status = BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDH_P256_ALGORITHM, NULL, 0);\n\
+         }}\n#endif",
+        "\n".repeat(11),
+        "\n".repeat(8),
+        "\n".repeat(6)
+    );
+    native_report(
+        "win_cng.c",
+        &agreement,
+        &[("ECDH-P-256", "ta_win_agree_prekey", 33)],
+        Some("conditional"),
+    );
+    native_report(
+        "win_cng.c",
+        &agreement.replace("BCRYPT_ECDH_P256_ALGORITHM", "BCRYPT_MLKEM_ALGORITHM"),
+        &[],
+        Some("CNG"),
+    );
+}
+
+#[test]
+fn native_cng_macro_choice_must_still_be_visible() {
+    let header = "#include <bcrypt.h>\n#define PICK BCRYPT_SHA256_ALGORITHM";
+    let call = "BCryptOpenAlgorithmProvider(&h, PICK, NULL, 0);";
+    for change in [
+        "#undef PICK",
+        "#define PICK runtime",
+        "#ifdef OTHER\n#undef PICK\n#endif",
+        "#undef PICK\n#define PICK BCRYPT_MLDSA_ALGORITHM",
+        "#define BCRYPT_SHA256_ALGORITHM BCRYPT_MLKEM_ALGORITHM",
+        "LPCWSTR BCRYPT_SHA256_ALGORITHM = runtime;",
+    ] {
+        let source =
+            format!("{header}\n{change}\nvoid select(void) {{ BCRYPT_ALG_HANDLE h; {call} }}");
+        native_report("macros.c", &source, &[], Some("CNG"));
+    }
+    let source = format!("{header}\n#if 0\n#undef PICK\n#endif\nvoid select(void) {{ BCRYPT_ALG_HANDLE h; {call} }}\n#undef PICK");
+    native_report("macros.c", &source, &[("SHA-256", "select", 6)], None);
+}
+
+#[test]
 fn native_cng_reads_the_selector_at_the_call() {
     let head = "#include <bcrypt.h>\nvoid choose(void) { BCRYPT_ALG_HANDLE h = 0;";
     let call = "BCryptOpenAlgorithmProvider(&h, BCRYPT_MLDSA_ALGORITHM, NULL, 0);";
