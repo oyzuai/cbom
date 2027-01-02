@@ -11064,7 +11064,11 @@ check('RSA-SHA256', payload, ((({key, padding: (((opts.RSA_PKCS1_PSS_PADDING)))}
 crypto.sign('RSA-SHA256', payload, {key, padding: (crypto.constants.RSA_PKCS1_PSS_PADDING)});
 crypto.verify('RSA-SHA256', payload, {key, padding: opts.RSA_PKCS1_PADDING}, proof);
 crypto.verify('RSA-SHA256', payload, ({key, padding: (opts.RSA_PKCS1_PSS_PADDING), padding: opts.RSA_PKCS1_PADDING}), proof);
-const unrelated = {padding: (opts.RSA_PKCS1_PSS_PADDING)};";
+const unrelated = {padding: (opts.RSA_PKCS1_PSS_PADDING)};
+crypto.sign('RSA-SHA256', payload, {key, padding: (opts).RSA_PKCS1_PSS_PADDING});
+check('RSA-SHA256', payload, ((({key, padding: ((((opts))).RSA_PKCS1_PSS_PADDING)}))), proof);
+crypto.sign('RSA-SHA256', payload, {key, padding: ((crypto.constants)).RSA_PKCS1_PSS_PADDING});
+crypto.verify('RSA-SHA256', payload, ({key, padding: (((crypto).constants).RSA_PKCS1_PSS_PADDING)}), proof);";
     let answer = scan("a.mjs", program.as_bytes(), Limits::default());
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     let places = |name| {
@@ -11090,11 +11094,16 @@ const unrelated = {padding: (opts.RSA_PKCS1_PSS_PADDING)};";
             (7, "crypto.sign"),
             (8, "crypto.verify"),
             (9, "crypto.verify"),
+            (11, "crypto.sign"),
+            (12, "crypto.verify"),
+            (13, "crypto.sign"),
+            (14, "crypto.verify"),
         ])
     );
     assert_eq!(
         places("RSASSA-PSS"),
         (3..=7)
+            .chain(11..=14)
             .map(|line| (line, "RSA_PKCS1_PSS_PADDING"))
             .collect()
     );
@@ -11122,11 +11131,44 @@ fn node_rsa_pss_padding_leaves_other_signature_calls_intact() {
         format!("crypto.sign('RSA-SHA256', payload, {{key, ...options, padding: {pkcs1}}});"),
         format!("crypto.verify('RSA-SHA256', payload, {{key, padding: {pss}, padding: {pkcs1}}}, proof);"),
         format!("crypto.verify('RSA-SHA256', payload, {{key, padding: {pss}, '\\u0070adding': {pkcs1}}}, proof);"),
+        format!("crypto.verify('RSA-SHA256', payload, ({{key, padding: ((crypto.constants).RSA_PKCS1_PSS_PADDING), padding: {pkcs1}}}), proof);"),
         format!("crypto.createSign('RSA-SHA256').sign({{key, padding: {pkcs1}}}); crypto.createVerify('RSA-SHA256').verify({{key, padding: {pkcs1}}}, proof);"),
     ] {
         let (found, _) = script("a.mjs", &format!("{imported}{code}"));
         assert!(found.iter().any(|name| name == "RSASSA-PKCS1"), "{code}: {found:?}");
         assert!(found.iter().any(|name| name == "SHA-256"), "{code}: {found:?}");
+    }
+}
+
+#[test]
+fn node_rsa_pss_padding_requires_a_definite_grouped_receiver() {
+    let imports = "import {constants as opts, sign} from 'node:crypto';\n";
+    for code in [
+        "sign('RSA-SHA256', payload, {key, padding: ((0, opts).RSA_PKCS1_PSS_PADDING)});",
+        "function f(opts) { sign('RSA-SHA256', payload, {key, padding: ((opts).RSA_PKCS1_PSS_PADDING)}); }",
+    ] {
+        let (found, _) = script("a.mjs", &format!("{imports}{code}"));
+        assert!(found.iter().any(|name| name == "SHA-256"), "{code}: {found:?}");
+        assert!(!found.iter().any(|name| name == "RSASSA-PSS"), "{code}: {found:?}");
+    }
+}
+
+#[test]
+fn node_rsa_pss_padding_requires_a_node_binding_for_a_grouped_receiver() {
+    let imports = "import {constants, verify} from 'node:crypto';\n";
+    let global =
+        "globalThis.crypto.constants = {RSA_PKCS1_PSS_PADDING: constants.RSA_PKCS1_PADDING};\n";
+    let call = |receiver| {
+        format!("verify('RSA-SHA256', bytes, {{key, padding: (({receiver}).RSA_PKCS1_PSS_PADDING)}}, signature);")
+    };
+    for program in [
+        format!("{imports}{global}{}", call("crypto.constants")),
+        format!("{imports}{global}const opts = crypto.constants;\n{}", call("opts")),
+        format!("{imports}function require(name) {{ return {{constants: {{RSA_PKCS1_PSS_PADDING: constants.RSA_PKCS1_PADDING}}}}; }}\nconst {{constants: opts}} = require('node:crypto');\n{}", call("opts")),
+        format!("{imports}import {{constants as opts}} from 'vendor-crypto';\n{}", call("opts")),
+    ] {
+        let (found, _) = script("a.mjs", &program);
+        assert_eq!(found, ["RSASSA-PKCS1", "SHA-256"], "{program}");
     }
 }
 

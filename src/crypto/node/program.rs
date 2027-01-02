@@ -1562,6 +1562,45 @@ impl<'a> Program<'a> {
         None
     }
 
+    /// Prove a direct Node crypto binding without treating the global as a module.
+    pub(super) fn is_node_crypto_binding(&self, index: u32) -> bool {
+        let Some(id) = self.resolve(index) else {
+            return false;
+        };
+        let [source] = self.names[id as usize].as_slice() else {
+            return false;
+        };
+        if source.default.is_some() {
+            return false;
+        }
+        let text = match source.base {
+            Base::Import(text) => text,
+            Base::Value(start, end) => {
+                let after_call = start + 4;
+                let direct = end == after_call
+                    || end == after_call + 2
+                        && self.text(after_call) == b"."
+                        && self.text(after_call + 1) == b"constants";
+                if !direct
+                    || self.text(start) != b"require"
+                    || !self.is_open(start + 1, b"(")
+                    || self.pair(start + 1) != start + 3
+                    || self.kind(start + 2) != Some(Kind::Text)
+                    || self.resolve(start).is_some()
+                    || self.budget.is_spent()
+                {
+                    return false;
+                }
+                start + 2
+            }
+            _ => return false,
+        };
+        matches!(
+            self.decoded(self.quoted(text)).as_deref(),
+            Some("crypto" | "node:crypto")
+        )
+    }
+
     /// The declaration that a direct call can reach, if the name has no other value.
     pub fn function_binding(&self, index: u32) -> Option<u32> {
         if self.kind(index) != Some(Kind::Name) || self.is_member(index) {

@@ -2617,12 +2617,8 @@ impl Reader<'_> {
         if self.program.text(end.saturating_sub(1)) != b"RSA_PKCS1_PSS_PADDING" {
             return false;
         }
-        let mut is_pss = false;
-        self.program.visit(constant, &mut |value| {
-            let padding = &value.callee;
-            is_pss |= value.arguments.is_none()
-                && value.last + 1 == end
-                && !padding.open
+        let is_node_pss = |padding: &Values| {
+            !padding.open
                 && padding.known.len() == 1
                 && padding.modules().any(|(module, path)| {
                     module.as_ref() == "crypto"
@@ -2630,8 +2626,23 @@ impl Reader<'_> {
                             .iter()
                             .map(|part| part.as_ref())
                             .eq(["constants", "RSA_PKCS1_PSS_PADDING"])
-                });
-        });
+                })
+        };
+        let is_pss = if self.program.text(constant) == b"(" {
+            // value_of() also recognizes the unbound global crypto. Require an
+            // actual module binding before resolving a grouped receiver.
+            self.dotted_name_root(constant, end)
+                .is_some_and(|root| self.program.is_node_crypto_binding(root))
+                && is_node_pss(&self.program.value_of(constant, end))
+        } else {
+            let mut is_pss = false;
+            self.program.visit(constant, &mut |value| {
+                is_pss |= value.arguments.is_none()
+                    && value.last + 1 == end
+                    && is_node_pss(&value.callee);
+            });
+            is_pss
+        };
         // key() can report an ungrouped value, but sees a closing parenthesis
         // for a grouped value. Record the same evidence at the property here.
         if is_pss && constant != start {
@@ -2652,6 +2663,24 @@ impl Reader<'_> {
             end -= 1;
         }
         (start, end)
+    }
+
+    /// The root name of a dot-member chain, allowing complete groups around a receiver.
+    fn dotted_name_root(&self, mut start: u32, mut end: u32) -> Option<u32> {
+        loop {
+            (start, end) = self.without_groups(start, end);
+            if end == start + 1 {
+                return (self.program.kind(start) == Some(Kind::Name)).then_some(start);
+            }
+            if end <= start + 2
+                || self.program.text(end - 2) != b"."
+                || self.program.kind(end - 1) != Some(Kind::Name)
+                || self.budget.spend(1).is_none()
+            {
+                return None;
+            }
+            end -= 2;
+        }
     }
 
     fn derived(&mut self, name: &str, index: usize, asked: &Asked) {
