@@ -2629,9 +2629,11 @@ impl Reader<'_> {
                 })
         };
         let is_pss = if self.program.text(constant) == b"(" {
-            // visit() starts at a reference, so resolve a grouped receiver as
-            // a value only after ruling out calls and compound expressions.
-            self.is_dotted_name(constant, end) && is_node_pss(&self.program.value_of(constant, end))
+            // value_of() also recognizes the unbound global crypto. Require an
+            // actual module binding before resolving a grouped receiver.
+            self.dotted_name_root(constant, end)
+                .is_some_and(|root| self.program.is_node_crypto_binding(root))
+                && is_node_pss(&self.program.value_of(constant, end))
         } else {
             let mut is_pss = false;
             self.program.visit(constant, &mut |value| {
@@ -2663,19 +2665,19 @@ impl Reader<'_> {
         (start, end)
     }
 
-    /// A name with dot members, with complete groups allowed around any receiver.
-    fn is_dotted_name(&self, mut start: u32, mut end: u32) -> bool {
+    /// The root name of a dot-member chain, allowing complete groups around a receiver.
+    fn dotted_name_root(&self, mut start: u32, mut end: u32) -> Option<u32> {
         loop {
             (start, end) = self.without_groups(start, end);
             if end == start + 1 {
-                return self.program.kind(start) == Some(Kind::Name);
+                return (self.program.kind(start) == Some(Kind::Name)).then_some(start);
             }
             if end <= start + 2
                 || self.program.text(end - 2) != b"."
                 || self.program.kind(end - 1) != Some(Kind::Name)
                 || self.budget.spend(1).is_none()
             {
-                return false;
+                return None;
             }
             end -= 2;
         }

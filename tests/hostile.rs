@@ -11154,6 +11154,25 @@ fn node_rsa_pss_padding_requires_a_definite_grouped_receiver() {
 }
 
 #[test]
+fn node_rsa_pss_padding_requires_a_node_binding_for_a_grouped_receiver() {
+    let imports = "import {constants, verify} from 'node:crypto';\n";
+    let global =
+        "globalThis.crypto.constants = {RSA_PKCS1_PSS_PADDING: constants.RSA_PKCS1_PADDING};\n";
+    let call = |receiver| {
+        format!("verify('RSA-SHA256', bytes, {{key, padding: (({receiver}).RSA_PKCS1_PSS_PADDING)}}, signature);")
+    };
+    for program in [
+        format!("{imports}{global}{}", call("crypto.constants")),
+        format!("{imports}{global}const opts = crypto.constants;\n{}", call("opts")),
+        format!("{imports}function require(name) {{ return {{constants: {{RSA_PKCS1_PSS_PADDING: constants.RSA_PKCS1_PADDING}}}}; }}\nconst {{constants: opts}} = require('node:crypto');\n{}", call("opts")),
+        format!("{imports}import {{constants as opts}} from 'vendor-crypto';\n{}", call("opts")),
+    ] {
+        let (found, _) = script("a.mjs", &program);
+        assert_eq!(found, ["RSASSA-PKCS1", "SHA-256"], "{program}");
+    }
+}
+
+#[test]
 fn names_in_scripts_are_followed_to_what_they_stand_for() {
     for (code, expected) in [
         // Every way to get to the module.
