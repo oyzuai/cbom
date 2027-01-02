@@ -1071,6 +1071,7 @@ impl Reader<'_, '_> {
             return self.used(&found);
         }
         self.connects(found);
+        self.ruby_tls_groups(found);
         let Some((class, row)) = self.row(found) else {
             // `kong.md5(a)`
             let is_shared = self.program.language == Language::Lua
@@ -1152,6 +1153,61 @@ impl Reader<'_, '_> {
             return;
         }
         told(self.into, by_name, name, row.3, place);
+    }
+
+    fn ruby_tls_groups(&mut self, found: &Use) {
+        const CONTEXT: &str = "OpenSSL::SSL::SSLContext";
+        let program = self.program;
+        if program.language != Language::Ruby
+            || found.class.as_deref() != Some(CONTEXT)
+            || !found.is_made
+            || found.name != "ecdh_curves"
+            || found.last != found.token + 2
+            || program.text(found.token + 1) != b"."
+            || program.text(found.last) != b"ecdh_curves"
+            || program.text(found.last + 1) != b"="
+        {
+            return;
+        }
+        let Some(constructor) = program.ruby_ssl_context_constructor(found.token) else {
+            return;
+        };
+        if self.is_own(CONTEXT, "new", constructor)
+            || program.shape.has_class(Language::Ruby, CONTEXT)
+        {
+            return;
+        }
+        let receiver = program.value_of(found.token, found.token + 1);
+        if receiver.open
+            || receiver.known.len() != 1
+            || !matches!(receiver.known.first(), Some(Value::Object(class)) if class == CONTEXT)
+        {
+            return;
+        }
+
+        let rhs = found.last + 2;
+        let groups = program
+            .ruby_quoted_statement_value(rhs)
+            .filter(|text| {
+                program
+                    .budget
+                    .spend(text.len().saturating_mul(17))
+                    .is_some()
+            })
+            .and_then(|text| {
+                text.split(':')
+                    .map(settings::openssl_agreement)
+                    .collect::<Option<BTreeSet<_>>>()
+            });
+        let Some(groups) = groups else {
+            return self
+                .into
+                .missed(self.path, "sets TLS groups that could not be read");
+        };
+        let place = self.place(found.last, self.symbol(CONTEXT, "ecdh_curves="));
+        for group in groups {
+            self.into.found(group, Some("tls-offer"), place.clone());
+        }
     }
 
     /// Something that opens a connection to an address, or that isn't known.

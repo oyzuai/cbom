@@ -9,9 +9,9 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::io::Write;
 #[cfg(unix)]
-use std::{fs, path::Path, process::Command, time::Instant};
+use std::time::Instant;
+use std::{fs, io::Write, path::Path, process::Command};
 
 fn scan(name: &str, bytes: &[u8]) -> Value {
     let mut detector = Cryptography::new([]);
@@ -116,6 +116,150 @@ fn ruby_is_read_as_ruby_reads_it() {
     ] {
         has(text, &[]);
     }
+}
+
+#[test]
+fn ruby_ssl_context_groups_are_read_at_the_setter() {
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ruby-tls-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("listener.rb"),
+        "require 'openssl'\n\
+         ctx = OpenSSL::SSL::SSLContext.new\n\
+         ctx.ecdh_curves = 'X448:X25519'\n\
+         ctx.ecdh_curves\n\
+         ctx.ecdh_curves = 'X25519MLKEM768'\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(&folder)
+        .args(["scan", "--source", "listener.rb", "--format", "cyclonedx"])
+        .output();
+    fs::remove_dir_all(folder).unwrap();
+    let run = run.unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let components = report["components"].as_array().unwrap();
+    for (name, line, symbol) in [
+        ("TLS", 2, "OpenSSL::SSL::SSLContext.new"),
+        ("X448", 3, "OpenSSL::SSL::SSLContext.ecdh_curves="),
+        ("X25519", 3, "OpenSSL::SSL::SSLContext.ecdh_curves="),
+        (
+            "X25519 + ML-KEM-768",
+            5,
+            "OpenSSL::SSL::SSLContext.ecdh_curves=",
+        ),
+    ] {
+        let component = components
+            .iter()
+            .find(|component| component["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in {report}"));
+        let places = component["evidence"]["occurrences"].as_array().unwrap();
+        assert_eq!(places.len(), 1, "{name}: {places:?}");
+        assert_eq!(places[0]["location"], "listener.rb");
+        assert_eq!(places[0]["line"], line);
+        assert_eq!(places[0]["symbol"], symbol);
+        assert_eq!(places[0]["additionalContext"], "source");
+        if name != "TLS" {
+            assert!(component["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|property| {
+                    property["name"] == "oyzu-cbom:occurrence-use"
+                        && property["value"]
+                            .as_str()
+                            .unwrap()
+                            .contains("\"tls-offer\"")
+                }));
+        }
+    }
+    assert_eq!(report["compositions"][0]["aggregate"], "complete");
+}
+
+#[test]
+fn ruby_ssl_context_groups_require_an_explicit_list_and_receiver() {
+    for rhs in [
+        "ENV.fetch('TLS_GROUPS')",
+        "'X448:'",
+        "'X448:INVALID'",
+        "'X448:?X25519'",
+        "'X448', 'X25519'",
+        "'X448:X25519' + suffix",
+        ":X448",
+        "`X448`",
+    ] {
+        let text = format!("ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = {rhs}\n");
+        says("a.rb", &text, "sets TLS groups that could not be read");
+        assert_eq!(names(&scan("a.rb", text.as_bytes())), ["TLS"], "{text}");
+    }
+    for (text, expected) in [
+        ("ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves\n", &["TLS"][..]),
+        ("ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves == 'X448'\n", &["TLS"]),
+        ("OpenSSL::SSL::SSLContext.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("ctx = OpenSSL::SSL::SSLContext.unrelated_factory\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("ctx.ecdh_curves = 'X448'\nctx = OpenSSL::SSL::SSLContext.new\n", &["TLS"]),
+        ("ctx = OpenSSL::SSL::SSLContext.new, SomePreferences.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("other, ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("*ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("ctx ||= OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("ctx = OpenSSL::SSL::SSLContext.new\nctx = SomePreferences.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+        ("OpenSSL::SSL::SSLContext.new.tap do |ctx|\n ctx.ecdh_curves = 'X448'\nend\n", &["TLS"]),
+        ("OpenSSL::SSL::SSLContext.new\ndef set_groups(ctx)\n ctx.ecdh_curves = 'X448'\nend\n", &["TLS"]),
+        ("prefs = SomePreferences.new\nprefs.ecdh_curves = 'X448'\n", &[]),
+        ("module Local\n module OpenSSL\n  module SSL\n   class SSLContext; end\n  end\n end\n ctx = OpenSSL::SSL::SSLContext.new\n ctx.ecdh_curves = 'X448'\nend\n", &[]),
+        ("require 'openssl'\nclass OpenSSL::SSL::SSLContext\n def ecdh_curves=(value); end\nend\nctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n", &["TLS"]),
+    ] {
+        has("a.rb", text, expected);
+    }
+    for separator in ["\n", "; "] {
+        has(
+            "a.rb",
+            &format!(
+                "ctx = ::OpenSSL::SSL::SSLContext.new(){separator}ctx.ecdh_curves = \"X448\"\n"
+            ),
+            &["TLS", "X448"],
+        );
+    }
+}
+
+#[test]
+fn ruby_ssl_context_groups_require_an_unchanged_receiver() {
+    let cases = [
+        (
+            "singleton method",
+            "def ctx.ecdh_curves=(names)\n @profile = names\nend\n",
+        ),
+        (
+            "singleton class",
+            "class << ctx\n attr_writer :ecdh_curves\nend\n",
+        ),
+        ("parallel assignment", "ctx, fallback = settings_for_user\n"),
+        ("other call", "prepare_context(ctx)\n"),
+    ];
+    let unexpected: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(case, change)| {
+            let text = format!(
+                "require 'openssl'\nctx = OpenSSL::SSL::SSLContext.new\n{change}ctx.ecdh_curves = 'X448'\n"
+            );
+            (names(&scan("a.rb", text.as_bytes())) != ["TLS"]).then_some(case)
+        })
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "unexpected findings after {unexpected:?}"
+    );
+
+    let text = b"ctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = settings_for_user\nctx.ecdh_curves = 'X448'\n";
+    let answer = scan("a.rb", text);
+    assert_eq!(names(&answer), ["TLS"]);
+    assert!(unread(&answer).contains("sets TLS groups that could not be read"));
 }
 
 #[test]

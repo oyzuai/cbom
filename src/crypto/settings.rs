@@ -47,13 +47,20 @@ pub(super) mod xml;
 pub(super) use xml::{web_implicit_usings, WebImportFile, DEPENDENCY_INJECTION, WEB_USINGS};
 mod yaml;
 
-use super::{algorithms::size, material, Cryptography, File};
+use super::{
+    algorithms::{size, Algorithm},
+    material, Cryptography, File,
+};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
 pub(super) use caddy::CertificateFiles;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
+
+pub(super) fn openssl_agreement(name: &str) -> Option<Algorithm> {
+    tls_groups::openssl_group(name).and_then(tls_groups::agreement)
+}
 
 /// The languages that settings and scripts are written in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
