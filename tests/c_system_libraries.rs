@@ -527,17 +527,48 @@ void dynamic(const char *name) {{ LOOKUP(name); }}"#
     assert_eq!(calls.len(), 1, "{answer}");
     assert_eq!(calls[0]["caller"], "after", "{answer}");
     for other in [
+        "int same(void) { return EVP_get_digestbyname == other; }",
+        "int same(void) { return other == EVP_get_digestbyname; }",
+        "void elsewhere(void) { lookup other, EVP_get_digestbyname; }",
+        "struct Fields { lookup EVP_get_digestbyname; };",
+        "#if 0\n#define EVP_get_digestbyname custom\n#endif",
+        "#if 0\nlookup EVP_get_digestbyname;\n#endif",
+    ] {
+        let text = format!("{header}\n{forward}\n{other}\nvoid f(void) {{ {call}; }}");
+        let answer = scan("visible.c", &text);
+        let calls = sites(&answer);
+        assert_eq!(calls.len(), 1, "{text}: {answer}");
+        assert_eq!(calls[0]["caller"], "f");
+        assert_eq!(calls[0]["line"], text.lines().count());
+        assert_eq!(calls[0]["symbol"], "EVP_get_digestbyname");
+        assert!(has(&answer, "SHA-384"));
+        assert_eq!(answer["detectors"][0]["state"], "partial");
+        assert!(answer["findings"]["cryptography"]
+            .to_string()
+            .contains("library-name"));
+    }
+    for statement in [
+        "#if 0\nlookup EVP_get_digestbyname;\n#endif",
+        "{ lookup EVP_get_digestbyname; }",
+        "if (EVP_get_digestbyname == picker) {}",
+        "(void)(EVP_get_digestbyname == picker);",
+    ] {
+        let text = format!("{header}\n{forward}\nvoid choose(void) {{\n{statement}\n{call}; }}");
+        let answer = scan("block.c", &text);
+        let calls = sites(&answer);
+        assert_eq!(calls.len(), 1, "{text}: {answer}");
+        assert_eq!(calls[0]["caller"], "choose");
+        assert_eq!(calls[0]["line"], text.lines().count());
+        assert!(has(&answer, "SHA-384"));
+    }
+    for other in [
         forward,
         "#define PICK custom",
         "#undef PICK",
         "#define EVP_get_digestbyname custom\n#undef EVP_get_digestbyname",
         "#undef EVP_get_digestbyname",
-        "#if 0\n#define EVP_get_digestbyname custom\n#endif",
         "#define CAT(a,b) a ## b",
-        "int same(void) { return EVP_get_digestbyname == other; }",
-        "int same(void) { return other == EVP_get_digestbyname; }",
         "static int EVP_get_digestbyname(const char *n) { return 0; }",
-        "void f(void) { lookup other, EVP_get_digestbyname; }",
     ] {
         let text = format!("{header}\n{forward}\n{other}\nvoid f(void) {{ {call}; }}");
         let answer = scan("conflict.c", &text);
@@ -556,6 +587,13 @@ void dynamic(const char *name) {{ LOOKUP(name); }}"#
         (forward, "#define PICK(n) EVP_get_cipherbyname(n)"),
         ("choose(void)", "(choose)(void)"),
         ("choose(void)", "(choose(void))"),
+        ("return", "lookup other, EVP_get_digestbyname; return"),
+        (
+            "return",
+            "lookup other, (EVP_get_digestbyname) = custom; return",
+        ),
+        ("return", "void (*EVP_get_digestbyname)(void); return"),
+        ("choose(void)", "choose(lookup EVP_get_digestbyname)"),
         ("return", "lookup (EVP_get_digestbyname) = custom; return"),
         ("return", "return api."),
         ("return", "return api->"),

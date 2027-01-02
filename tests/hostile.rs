@@ -113,6 +113,8 @@ fn merge_rejects_oversized_and_deep_documents() {
 
 mod limit;
 mod made;
+#[path = "hostile/native.rs"]
+mod native;
 #[path = "hostile/policy.rs"]
 mod policy;
 #[path = "hostile/portable.rs"]
@@ -11131,6 +11133,203 @@ fn node_rsa_pss_padding_leaves_other_signature_calls_intact() {
 }
 
 #[test]
+fn node_padding_needs_evidence_of_an_rsa_operation_or_a_padding_option() {
+    for (file, operation) in [
+        (
+            "identity.ts",
+            "sign(null, body, identity.tokenSigning.privateKey);",
+        ),
+        (
+            "attest.js",
+            "sign(null, record, pair.privateKey); verify(null, record, pair.publicKey, signature);",
+        ),
+    ] {
+        let text = format!("import {{sign, verify}} from 'node:crypto';\n{operation}");
+        let (names, gaps) = script(file, &text);
+        assert!(names.is_empty(), "{file}: {names:?}");
+        assert!(gaps.contains("its kind is not told"), "{file}: {gaps}");
+        assert!(!gaps.contains("signature padding"), "{file}: {gaps}");
+    }
+    let (names, gaps) = script(
+        "explicit.js",
+        "import {sign} from 'node:crypto'; sign(null, data, {key, padding: chosen});",
+    );
+    assert!(names.is_empty(), "{names:?}");
+    assert!(gaps.contains("signature padding"), "{gaps}");
+}
+
+#[test]
+fn node_padding_remains_unresolved_on_changed_options_without_an_rsa_alias() {
+    for (file, operation, expected) in [
+        (
+            "changed.js",
+            "o.padding = other; c.sign('sha256', data, o);",
+            vec!["SHA-256"],
+        ),
+        (
+            "escaped.ts",
+            "replace(o); c.verify(null, data, o, proof);",
+            vec![],
+        ),
+    ] {
+        let program = format!("import * as c from 'node:crypto';\nconst o = {{key, padding:c.constants.RSA_PKCS1_PSS_PADDING}};\n{operation}");
+        let (found, gaps) = script(file, &program);
+        assert_eq!(found, expected, "{file}: {gaps}");
+        assert!(gaps.contains("signature padding"), "{file}: {gaps}");
+        assert!(gaps.contains("its kind is not told"), "{file}: {gaps}");
+    }
+}
+
+#[test]
+fn node_padding_needs_an_unchanged_operation_and_options() {
+    let source = "const c = require('node:crypto'); const {constants} = require('node:crypto');";
+    let call = "c.sign('RSA-SHA256', payload, {key,padding:(constants).RSA_PKCS1_PSS_PADDING});";
+    let (found, _) = script("changed.cjs", &format!("{source} c.sign=()=>0; {call}"));
+    assert!(found.is_empty(), "{found:?}");
+    let options = "const options = { key, padding:c.constants.RSA_PKCS1_PSS_PADDING };";
+    let call = "c.sign('RSA-SHA256', payload, options);";
+    let (found, _) = script("opts.cjs", &format!("{source} {options} {call}"));
+    assert_eq!(found, ["RSASSA-PSS", "SHA-256"]);
+    for mutation in ["replace(options);", "options.padding = other;"] {
+        let (found, gaps) = script("opts.cjs", &format!("{source} {options} {mutation} {call}"));
+        assert_eq!(found, ["SHA-256"], "{mutation}");
+        assert!(gaps.contains("signature padding"), "{mutation}: {gaps}");
+    }
+}
+
+#[test]
+fn node_padding_at_the_streaming_signature_overrides_the_digest_alias() {
+    for operation in [
+        "createSign('RSA-SHA256').sign(options);",
+        "createVerify('RSA-SHA256').update(bytes).verify(options, proof);",
+        "const s = createSign('RSA-SHA256'); s.update(bytes); s.sign(options);",
+        "const v = createVerify('RSA-SHA256'); v.verify(options, proof);",
+    ] {
+        let call = operation.replace(
+            "options",
+            "{key, padding:(constants).RSA_PKCS1_PSS_PADDING}",
+        );
+        let source =
+            format!("const {{createSign, createVerify, constants}} = require('crypto');\n{call}");
+        let (names, _) = script("stream.cjs", &source);
+        assert_eq!(names, ["RSASSA-PSS", "SHA-256"], "{operation}");
+    }
+}
+
+#[test]
+fn node_padding_follows_the_bound_constants_object_through_groups() {
+    for (file, imports, receiver) in [
+        (
+            "a.ts",
+            "import {constants as opts, sign} from 'node:crypto';",
+            "opts",
+        ),
+        (
+            "a.mjs",
+            "import * as c from 'crypto'; const {sign} = c;",
+            "(c).constants",
+        ),
+        (
+            "a.cjs",
+            "const {sign, constants: opts} = require('crypto',);",
+            "opts",
+        ),
+        (
+            "a.cjs",
+            "const {sign, constants: opts} = require(('node:crypto'));",
+            "opts",
+        ),
+        (
+            "a.cjs",
+            "const {sign} = require('crypto'); const opts = (require('node:crypto').constants);",
+            "opts",
+        ),
+    ] {
+        for value in [
+            format!("({receiver}).RSA_PKCS1_PSS_PADDING"),
+            format!("(((({receiver}))).RSA_PKCS1_PSS_PADDING)"),
+        ] {
+            let program = format!("{imports}\nfunction issue() {{\n sign('RSA-SHA256', bytes, {{key,\n padding: {value}}});\n}}");
+            let answer = scan(file, program.as_bytes(), Limits::default());
+            let findings = answer["findings"]["cryptography"].as_array().unwrap();
+            assert_eq!(
+                answer["detectors"][0]["state"], "covered",
+                "{program}: {answer}"
+            );
+            let places: Vec<_> = findings
+                .iter()
+                .flat_map(|finding| {
+                    finding["occurrences"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(move |place| {
+                            assert_eq!(place["caller"], "issue");
+                            assert_eq!(place["evidence"], "own-call");
+                            (
+                                finding["name"].as_str().unwrap(),
+                                place["line"].as_u64().unwrap(),
+                                place["symbol"].as_str().unwrap(),
+                            )
+                        })
+                })
+                .collect();
+            assert_eq!(
+                places,
+                [
+                    ("RSASSA-PSS", 4, "RSA_PKCS1_PSS_PADDING"),
+                    ("SHA-256", 3, "crypto.sign")
+                ],
+                "{program}: {answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn node_padding_requires_the_original_loader_and_constants() {
+    for setup in [
+        "require = other; const {constants: opts} = require('node:crypto');",
+        "((require)) = other; const {constants: opts} = require('node:crypto');",
+        "function require() { return other; } const opts = require('crypto').constants;",
+        "const opts = crypto.constants;",
+        "const {constants: opts} = require('other');",
+        "let {constants: opts} = require('crypto'); opts = other;",
+        "import {constants as opts} from 'crypto'; opts.RSA_PKCS1_PSS_PADDING = 1;",
+        "import {constants as opts} from 'crypto'; replace(opts);",
+        "import {constants as opts} from 'crypto'; replace((opts));",
+        "import {constants as opts} from 'crypto'; ((opts).RSA_PKCS1_PSS_PADDING) = 1;",
+        "import {constants as opts} from 'crypto'; ++opts.RSA_PKCS1_PSS_PADDING;",
+        "import {constants as opts} from 'crypto'; opts.RSA_PKCS1_PSS_PADDING *= 2;",
+        "import {constants as opts} from 'crypto'; const copy = opts; replace(copy);",
+        "import {constants as opts} from 'crypto'; const copy = opts; copy[key] = 1;",
+    ] {
+        let program = format!("import {{sign}} from 'node:crypto';\n{setup}\nsign('RSA-SHA256', bytes, {{key, padding: (opts).RSA_PKCS1_PSS_PADDING}});");
+        let (found, gaps) = script("a.js", &program);
+        assert_eq!(found, ["SHA-256"], "{program}");
+        assert!(gaps.contains("signature padding"), "{program}: {gaps}");
+    }
+}
+
+#[test]
+fn node_padding_checks_the_operation_before_the_constant() {
+    let (found, _) = script(
+        "a.cjs",
+        "function require() { return {sign() {}, constants: { RSA_PKCS1_PSS_PADDING: 1 }}; }
+const {sign, constants} = require('node:crypto');
+sign('RSA-SHA256', payload, {key, padding: (constants).RSA_PKCS1_PSS_PADDING});",
+    );
+    assert!(found.is_empty(), "{found:?}");
+    let (found, _) = script(
+        "a.mjs",
+        "import {constants as opts, sign} from 'node:crypto';
+sign('RSA-SHA256', payload, {key, padding: (opts).RSA_PKCS1_PSS_PADDING});
+opts.RSA_PKCS1_PSS_PADDING = 1;",
+    );
+    assert_eq!(found, ["RSASSA-PSS", "SHA-256"]);
+}
+
+#[test]
 fn names_in_scripts_are_followed_to_what_they_stand_for() {
     for (code, expected) in [
         // Every way to get to the module.
@@ -17653,7 +17852,16 @@ const Box = struct {{
 fn after() void {{ _ = Mac.init(key); }}"#
         );
         let answer = scan("short.zig", source.as_bytes(), Limits::default());
-        assert!(!finds(&answer, "HMAC"), "{answer}");
+        let sites = answer["findings"]["cryptography"][0]["occurrences"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["name"], "HMAC-SHA-256",
+            "{answer}"
+        );
+        assert_eq!(sites.len(), 2, "{answer}");
+        assert_eq!(sites[0]["line"], 4, "{answer}");
+        assert_eq!(sites[1]["line"], 6, "{answer}");
         assert_ne!(state(&answer), "covered", "{answer}");
     }
 }

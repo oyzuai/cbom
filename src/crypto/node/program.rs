@@ -267,6 +267,12 @@ pub(super) struct Program<'a> {
     /// What esbuild calls its own `require`, which can be any name.
     helper: Option<u32>,
     math_changed: bool,
+    /// First assignment to the loader supplied by CommonJS.
+    require_write: Option<u32>,
+    /// First member write or escape by binding, so later writes cannot
+    /// invalidate a constant already selected at an earlier call.
+    changed_at: HashMap<u32, u32>,
+    signature_writes: HashMap<(u32, &'a [u8]), u32>,
     /// Whether anything can give the generator of `Math`.
     draws: bool,
     /// The generator call that a function gives back, once it was looked for.
@@ -312,6 +318,9 @@ impl<'a> Program<'a> {
             hot: HashSet::new(),
             helper: None,
             math_changed: false,
+            require_write: None,
+            changed_at: HashMap::new(),
+            signature_writes: HashMap::new(),
             draws: false,
             returned: RefCell::new(HashMap::new()),
         };
@@ -871,6 +880,8 @@ impl<'a> Program<'a> {
         for (index, source) in std::mem::take(&mut self.later) {
             if let Some(name) = self.resolve(index) {
                 self.names[name as usize].push(source);
+            } else if self.text(index) == b"require" {
+                self.require_write.get_or_insert(index);
             }
         }
         Some(())
@@ -936,6 +947,10 @@ impl<'a> Program<'a> {
             }
         }
         let mut loose = Vec::new();
+        let padding = self.words.contains_key(b"padding".as_slice())
+            || self.words.contains_key(b"RSA_PKCS1_PSS_PADDING".as_slice())
+            || self.words.contains_key(b"RSA_PKCS1_PADDING".as_slice());
+        let mut changes = Vec::new();
         // A name that is loose makes these loose too.
         let mut with: HashMap<u32, Vec<u32>> = HashMap::new();
         // The brackets around a token, and how many commas were in each.
@@ -960,6 +975,21 @@ impl<'a> Program<'a> {
                 continue;
             }
             let (end, last) = self.members(index)?;
+            if let Some(id) = name {
+                if let Last::Name(member) = last {
+                    let method = self.member_name(member);
+                    if matches!(
+                        method,
+                        b"sign" | b"verify" | b"createSign" | b"createVerify"
+                    ) && self.given_by(end).is_some()
+                    {
+                        self.signature_writes.entry((id, method)).or_insert(index);
+                    }
+                }
+                if padding && self.may_change(index, end, &inside)? {
+                    changes.push((id, index));
+                }
+            }
             let is_changed = match last {
                 Last::Computed => self.given_by(end).is_some(),
                 Last::Name(name) => {
@@ -1028,6 +1058,20 @@ impl<'a> Program<'a> {
                 }
             }
         }
+        // In source order, follow the same aliases as the ordinary object
+        // reader. Visit each binding once, even in cycles.
+        let mut affected = Vec::new();
+        for (name, at) in changes {
+            affected.push(name);
+            while let Some(id) = affected.pop() {
+                self.budget.spend(1)?;
+                if let std::collections::hash_map::Entry::Vacant(first) = self.changed_at.entry(id)
+                {
+                    first.insert(at);
+                    affected.extend(with.get(&id).into_iter().flatten());
+                }
+            }
+        }
         let mut all = HashSet::new();
         while let Some(name) = loose.pop() {
             if !all.insert(name) {
@@ -1050,6 +1094,36 @@ impl<'a> Program<'a> {
             *end = furthest;
         }
         Some(())
+    }
+
+    /// A grouped receiver can still be written through, or handed to
+    /// another function. Keep the enclosing call distinct from a group.
+    fn may_change(&self, index: u32, mut end: u32, mut inside: &[(u32, usize)]) -> Option<bool> {
+        let mut start = index;
+        while self.is_group(start, end, self.count()) {
+            start = self.pair(end);
+            end = self.members(end)?.0;
+            inside = inside.split_last()?.1;
+        }
+        let sign = self.text(end);
+        if matches!(self.before(start), b"delete" | b"++" | b"--")
+            || matches!(sign, b"++" | b"--" | b"of")
+            || sign.ends_with(b"=")
+                && !matches!(sign, b"==" | b"===" | b"!=" | b"!==" | b"<=" | b">=")
+        {
+            return Some(true);
+        }
+        if !matches!(self.before(start), b"(" | b",") || !matches!(sign, b"," | b")") {
+            return Some(false);
+        }
+        Some(inside.last().is_some_and(|&(open, number)| {
+            open > 0
+                && self.is_open(open, b"(")
+                && self.ends_value(open - 1)
+                && !is_control(self.text(open - 1))
+                && (!self.leaves_alone(open - 1)
+                    || number == 0 && is_assigning(self.text(open - 1)))
+        }))
     }
 
     /// Whether something else than what is written can be in it.
@@ -1352,6 +1426,18 @@ impl<'a> Program<'a> {
         if self.declared.contains(&index) {
             return Some(());
         }
+        if self.text(index) == b"require" && sign == b")" {
+            let (mut start, mut end) = (index, index + 1);
+            while self.is_group(start, end, self.count()) {
+                self.budget.spend(1)?;
+                start = self.pair(end);
+                end += 1;
+            }
+            if self.given_by(end).is_some() {
+                self.later.push((index, OPEN));
+                return Some(());
+            }
+        }
         let is_each = matches!(sign, b"of" | b"in") && self.before(index) == b"(";
         let base = match self.given_by(index + 1) {
             Some(Base::Open) if sign == b"+=" => Base::Append(index + 2, self.value_end(index + 2)),
@@ -1560,6 +1646,166 @@ impl<'a> Program<'a> {
             scope = self.scopes[scope as usize].parent;
         }
         None
+    }
+
+    pub fn replaced_require(&self, at: u32) -> bool {
+        self.text(at) == b"require"
+            && (self.resolve(at).is_some()
+                || self.require_write.is_some_and(|write| write < at)
+                || self.budget.is_spent())
+    }
+
+    pub fn without_groups(&self, mut start: u32, mut end: u32) -> (u32, u32) {
+        while self.is_open(start, b"(")
+            && self.pair(start) + 1 == end
+            && self.budget.spend(1).is_some()
+        {
+            start += 1;
+            end -= 1;
+        }
+        (start, end)
+    }
+
+    /// The ordinary value reader also recognizes the browser global `crypto`,
+    /// and bundlers can supply their own loaders. Neither establishes a Node
+    /// constant. Require a direct binding and a chain of named members.
+    pub fn node_constant(&self, start: u32, end: u32) -> bool {
+        let (mut root, mut stop) = self.without_groups(start, end);
+        while stop > root + 2
+            && self.text(stop - 2) == b"."
+            && self.kind(stop - 1) == Some(Kind::Name)
+        {
+            if self.budget.spend(1).is_none() {
+                return false;
+            }
+            (root, stop) = self.without_groups(root, stop - 2);
+        }
+        if root + 1 != stop || self.kind(root) != Some(Kind::Name) {
+            return false;
+        }
+        let Some(id) = self.resolve(root) else {
+            return false;
+        };
+        let [source] = self.names[id as usize].as_slice() else {
+            return false;
+        };
+        if source.default.is_some() || self.changed_at.get(&id).is_some_and(|at| *at < root) {
+            return false;
+        }
+        match source.base {
+            Base::Import(_) => {}
+            Base::Value(from, to) if to <= root => {
+                let (loader, mut after) = self.without_groups(from, to);
+                if after >= loader + 2
+                    && self.text(after - 2) == b"."
+                    && self.text(after - 1) == b"constants"
+                {
+                    after -= 2;
+                }
+                if self.text(loader) != b"require"
+                    || self.replaced_require(loader)
+                    || !self.is_open(loader + 1, b"(")
+                    || self.pair(loader + 1) + 1 != after
+                {
+                    return false;
+                }
+                let args = self.parts(loader + 2, after - 1);
+                let &[(first, last)] = args.as_slice() else {
+                    return false;
+                };
+                let (first, last) = self.without_groups(first, last);
+                if first + 1 != last || self.kind(first) != Some(Kind::Text) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let value = self.value_of(start, end);
+        !self.budget.is_spent()
+            && !value.open
+            && value.known.len() == 1
+            && value.modules().any(|(module, path)| {
+                module.as_ref() == "crypto"
+                    && path.len() == 2
+                    && path[0].as_ref() == "constants"
+                    && path[1].as_bytes() == self.text(end - 1)
+            })
+    }
+
+    pub fn replaced_signature(&self, root: u32, last: u32) -> bool {
+        root != last
+            && self.resolve(root).is_some_and(|id| {
+                self.signature_writes
+                    .get(&(id, self.member_name(last)))
+                    .is_some_and(|at| *at < root)
+            })
+    }
+
+    /// A literal options object, and whether a write or escape can have
+    /// changed it. Even then, its padding is evidence of a relevant choice.
+    pub fn signature_options(&self, start: u32, end: u32) -> Option<(u32, bool)> {
+        let (mut from, mut to) = self.without_groups(start, end);
+        let mut changed = false;
+        if from + 1 == to && self.kind(from) == Some(Kind::Name) {
+            let id = self.resolve(from)?;
+            let [source] = self.names[id as usize].as_slice() else {
+                return None;
+            };
+            let Base::Value(first, last) = source.base else {
+                return None;
+            };
+            if last > from || !source.path.is_empty() || source.default.is_some() {
+                return None;
+            }
+            changed = self.changed_at.get(&id).is_some_and(|at| *at < from);
+            (from, to) = self.without_groups(first, last);
+        }
+        (self.is_open(from, b"{") && self.pair(from) + 1 == to).then_some((from, changed))
+    }
+
+    /// Follow a directly created Sign or Verify, either chained or stored
+    /// in a single local. Only updates to the stream can precede its use.
+    pub fn signature_arguments(
+        &self,
+        start: u32,
+        last: u32,
+        method: &[u8],
+    ) -> Option<Vec<(u32, u32)>> {
+        if !self.is_open(last + 1, b"(") {
+            return None;
+        }
+        let after = self.next(last + 1);
+        let mut at = after;
+        let mut uses = [].iter();
+        if start >= 2 && self.text(start - 1) == b"=" && self.declared.contains(&(start - 2)) {
+            let binding = self.resolve(start - 2)?;
+            let [source] = self.names[binding as usize].as_slice() else {
+                return None;
+            };
+            if matches!(source.base, Base::Value(from, to) if from == start && to == after)
+                && source.path.is_empty()
+            {
+                uses = self.uses.get(&binding)?.iter();
+                at = *uses.next()? + 1;
+            }
+        }
+        loop {
+            self.budget.spend(1)?;
+            if at < after || self.text(at) != b"." || !self.is_open(at + 2, b"(") {
+                return None;
+            }
+            let name = self.text(at + 1);
+            if name == method {
+                return Some(self.parts(at + 3, self.pair(at + 2)));
+            }
+            if !matches!(name, b"update" | b"end") {
+                return None;
+            }
+            at = self.next(at + 2);
+            if self.text(at) != b"." {
+                at = *uses.next()? + 1;
+            }
+        }
     }
 
     /// The declaration that a direct call can reach, if the name has no other value.
@@ -2226,6 +2472,9 @@ impl<'a> Program<'a> {
             }
         }
         if start == last && is_asking(name) {
+            if self.replaced_require(start) {
+                return Values::open();
+            }
             let Some((start, end)) = first else {
                 return Values::open();
             };

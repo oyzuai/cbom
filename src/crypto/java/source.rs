@@ -24,7 +24,7 @@ use crate::{
         checks::{Checks, MAYBE},
         derivations,
         rust::algorithm,
-        Cryptography, Evidence, Occurrence, MORE_PLACES,
+        Cryptography, Evidence, Occurrence, SourceCall, MORE_PLACES,
     },
     Budget, File, SPENT,
 };
@@ -142,6 +142,13 @@ enum Kind {
 /// A field, method or class by its file and its number there.
 type At = (usize, u32);
 
+/// The declaration of a field selected at the point of use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldBinding {
+    Source(At),
+    Android(&'static str),
+}
+
 /// What a call can reach.
 enum Target {
     /// Source candidates and a possible inherited platform owner.
@@ -189,6 +196,8 @@ struct Known {
     fields: Vec<Option<At>>,
     /// Constants of the platform, which compilers write out.
     texts: HashMap<Id, Name>,
+    /// Import conflicts must not fall back to another field or library.
+    unresolved_fields: HashSet<Id>,
 }
 
 struct Follower<'a> {
@@ -560,11 +569,18 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("KEY_ALGORITHM_HMAC_SHA256", "HmacSHA256"),
     ("KEY_ALGORITHM_HMAC_SHA384", "HmacSHA384"),
     ("KEY_ALGORITHM_HMAC_SHA512", "HmacSHA512"),
+    ("KEY_ALGORITHM_ML_DSA_65", "ML-DSA-65"),
     ("KEY_ALGORITHM_RSA", "RSA"),
     ("KEY_ALGORITHM_XDH", "XDH"),
     ("SIGNATURE_PADDING_RSA_PKCS1", "PKCS1"),
     ("SIGNATURE_PADDING_RSA_PSS", "PSS"),
 ];
+
+fn android_constant(name: &str) -> Option<&'static str> {
+    CONSTANTS
+        .iter()
+        .find_map(|&(member, value)| (member == name).then_some(value))
+}
 
 fn is_builder(owner: &str) -> bool {
     matches!(owner, "java/lang/StringBuilder" | "java/lang/StringBuffer")
@@ -1581,12 +1597,15 @@ impl<'a> Follower<'a> {
                 }
                 self.inferred(program, file, variable.values.first().copied(), depth)
             }
-            Node::Name(name) => {
-                let Some(field) = self.named(program, at, name) else {
-                    return Kind::Unknown;
-                };
-                self.kind_of_field(program, field, depth)
-            }
+            Node::Name(name) => match self.named(program, at, name) {
+                SourceCall::Resolved(FieldBinding::Source(field)) => {
+                    self.kind_of_field(program, field, depth)
+                }
+                SourceCall::Resolved(FieldBinding::Android(_)) => {
+                    Kind::Of(program.number(TEXT_CLASS), 0)
+                }
+                _ => Kind::Unknown,
+            },
             Node::Call(call) => {
                 let about = &unit.calls[call as usize];
                 if let Some(made) = about.made {
@@ -1661,10 +1680,10 @@ impl<'a> Follower<'a> {
                         known.possible_kinds.insert(id, possible.clone());
                     }
                 }
-                self.know_one(program, &known, at, id, *node)
+                self.know_one(program, &mut known, at, id, *node)
             };
             if field.is_none() {
-                if let Some(text) = self.platform(program, &known, at, *node) {
+                if let Some(text) = self.platform(program, &known, *node) {
                     known.texts.insert(id, text);
                 }
             }
@@ -1674,31 +1693,28 @@ impl<'a> Follower<'a> {
         self.known.push(known);
     }
 
-    /// What a constant of the platform says, which is not in the checkout.
-    fn platform(&self, program: &mut Program, known: &Known, at: At, node: Node) -> Option<Name> {
-        let (Node::Name(name) | Node::Field(_, name)) = node else {
+    /// The value of a qualified Android field once its owner is known.
+    fn platform(&self, program: &mut Program, known: &Known, node: Node) -> Option<Name> {
+        let Node::Field(on, name) = node else {
             return None;
         };
-        let own = program.name(name);
-        let (_, text) = *CONSTANTS.iter().find(|(constant, _)| *constant == own)?;
-        let is_there = match node {
-            Node::Field(on, _) => match known.kinds[on as usize] {
-                Kind::Class(class) => program.name(class) == KEY_PROPERTIES,
-                _ => false,
-            },
-            _ => {
-                let classes = self.imported(program, at.0, name);
-                let mut classes = classes.into_iter();
-                classes.any(|(class, _)| program.name(class) == KEY_PROPERTIES)
-            }
+        let Kind::Class(class) = known.kinds[on as usize] else {
+            return None;
         };
-        is_there.then(|| program.number(text))
+        self.android_owner(program, class)
+            .then(|| android_constant(program.name(name)))
+            .flatten()
+            .map(|text| program.number(text))
+    }
+
+    fn android_owner(&self, program: &Program, class: Name) -> bool {
+        program.name(class) == KEY_PROPERTIES && !self.all.classes.contains_key(&class)
     }
 
     fn know_one(
         &self,
         program: &mut Program,
-        known: &Known,
+        known: &mut Known,
         at: At,
         id: Id,
         node: Node,
@@ -1775,8 +1791,19 @@ impl<'a> Follower<'a> {
                         }
                     }
                 }
-                if let Some(field) = self.named(program, at, name) {
-                    return of_field(program, field);
+                match self.named(program, at, name) {
+                    SourceCall::Resolved(FieldBinding::Source(field)) => {
+                        return of_field(program, field);
+                    }
+                    SourceCall::Resolved(FieldBinding::Android(text)) => {
+                        known.texts.insert(id, program.number(text));
+                        return (Kind::Of(program.number(TEXT_CLASS), 0), None);
+                    }
+                    SourceCall::Unresolved(_) => {
+                        known.unresolved_fields.insert(id);
+                        return (Kind::Unknown, None);
+                    }
+                    SourceCall::Unrelated => {}
                 }
                 match self.resolve(program, at, name) {
                     Some(path) => Kind::Class(path),
@@ -2028,19 +2055,85 @@ impl<'a> Follower<'a> {
         found.next().copied()
     }
 
-    /// The field that a name alone stands for in a class.
-    fn named(&self, program: &mut Program, at: At, name: Name) -> Option<At> {
+    /// A lexical field wins first. Java then tries direct static imports as
+    /// one group, before looking at any wildcard, including platform fields.
+    fn named(&self, program: &mut Program, at: At, name: Name) -> SourceCall<FieldBinding> {
         for class in self.all.around(at) {
             if let Some(field) = self.field(class.path, name) {
-                return Some(field);
+                return SourceCall::Resolved(FieldBinding::Source(field));
             }
         }
-        for (class, name) in self.imported(program, at.0, name) {
-            if let Some(field) = self.field(class, name) {
-                return Some(field);
+        if self.unit(at.0).is_kotlin {
+            // Keep package-level properties and receiver lookup in Kotlin.
+            let imports = self.imported(program, at.0, name);
+            if let Some(field) = imports
+                .iter()
+                .find_map(|&(class, member)| self.field(class, member))
+            {
+                return SourceCall::Resolved(FieldBinding::Source(field));
             }
+            let mut android = imports
+                .into_iter()
+                .filter(|&(class, _)| self.android_owner(program, class));
+            return android
+                .find_map(|(_, member)| android_constant(program.name(member)))
+                .map_or(SourceCall::Unrelated, |text| {
+                    SourceCall::Resolved(FieldBinding::Android(text))
+                });
         }
-        None
+
+        let imports = self.imports(program, at.0);
+        let named = imports.named.get(&name).map_or(&[][..], Vec::as_slice);
+        if self
+            .budget
+            .spend(4 + 8 * (named.len() + imports.whole.len()))
+            .is_none()
+        {
+            return SourceCall::Unresolved(SPENT);
+        }
+        let mut named = named.iter().filter(|(_, is_member)| *is_member);
+        if let Some((first, _)) = named.next() {
+            if named.any(|(other, _)| (other.class, other.own) != (first.class, first.own)) {
+                return SourceCall::Unresolved(super::CHOSEN);
+            }
+            let member = first.own.unwrap_or(name);
+            if self.android_owner(program, first.class) {
+                // The import names the declaration even if its value is absent
+                // from the reader. A wildcard cannot supply that value.
+                return android_constant(program.name(member))
+                    .map_or(SourceCall::Unresolved(super::CHOSEN), |text| {
+                        SourceCall::Resolved(FieldBinding::Android(text))
+                    });
+            }
+            return self
+                .field(first.class, member)
+                .map_or(SourceCall::Unrelated, |field| {
+                    SourceCall::Resolved(FieldBinding::Source(field))
+                });
+        }
+
+        let candidate = |class, name| {
+            self.field(class, name)
+                .map(FieldBinding::Source)
+                .or_else(|| {
+                    if self.android_owner(program, class) {
+                        android_constant(program.name(name)).map(FieldBinding::Android)
+                    } else {
+                        None
+                    }
+                })
+        };
+        let mut fields = imports
+            .whole
+            .iter()
+            .filter_map(|one| candidate(one.class, name));
+        match fields.next() {
+            Some(first) if fields.any(|other| first != other) => {
+                SourceCall::Unresolved(super::CHOSEN)
+            }
+            Some(first) => SourceCall::Resolved(first),
+            None => SourceCall::Unrelated,
+        }
     }
 
     /// What a file imports, by the names that it has there.
@@ -4758,7 +4851,9 @@ impl<'a> Follower<'a> {
         self.budget.spend(2)?;
         let known = &self.known[file];
         // Local fields and imported or qualified types already have a binding.
-        if known.fields[id as usize].is_some() || matches!(known.kinds[id as usize], Kind::Class(_))
+        if known.fields[id as usize].is_some()
+            || known.unresolved_fields.contains(&id)
+            || matches!(known.kinds[id as usize], Kind::Class(_))
         {
             return None;
         }

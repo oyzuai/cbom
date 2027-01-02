@@ -149,6 +149,42 @@ fn cpp_client_addresses() {
 }
 
 #[test]
+fn native_qt_manager_requires_the_visible_receiver() {
+    let header = "#include <QNetworkAccessManager>\n";
+    check(
+        "manager.cpp",
+        header,
+        &[
+            ("void f(){ QNetworkAccessManager m; m.connectToHostEncrypted(host); }", TLS),
+            ("void f(QNetworkAccessManager &m){ m.connectToHostEncrypted(host); }", TLS),
+            ("void f(QNetworkAccessManager * const m){ m->connectToHostEncrypted(host); }", TLS),
+            ("void f(){ QNetworkAccessManager first, * const m = &first; m->connectToHostEncrypted(host); }", TLS),
+            ("void f(){ QNetworkAccessManager first, &m = first; m.connectToHostEncrypted(host); }", TLS),
+            ("void f(){ QNetworkAccessManager m; label: m.connectToHostEncrypted(host); }", TLS),
+            ("void f(){ QNetworkAccessManager m; if (x < m.port()) m.connectToHostEncrypted(host); }", TLS),
+            ("void f(){ Custom::QNetworkAccessManager m; m.connectToHostEncrypted(host); }", NOTHING),
+            ("void f(){ QNetworkAccessManager m; { Mock m; m.connectToHostEncrypted(host); } }", NOTHING),
+            ("void f(){ QNetworkAccessManager m; obj.m.connectToHostEncrypted(host); }", NOTHING),
+            ("void f(){ QNetworkAccessManager m; obj->m.connectToHostEncrypted(host); }", NOTHING),
+            ("void f(){ QNetworkAccessManager m; { Mock m; m.get(request); } }", NOTHING),
+            ("void f(){ QNetworkAccessManager m; obj.m.get(request); }", NOTHING),
+            ("void f(){ QNetworkAccessManager m[2]; m[0].get(request); }", OPEN),
+            ("QNetworkAccessManager m; void f(){ m.get(request); }", OPEN),
+            ("void f(){ QNetworkAccessManager m[2]; m[1].connectToHostEncrypted(host); }", OPEN),
+            ("QNetworkAccessManager m; void f(){ m.connectToHostEncrypted(host); }", OPEN),
+        ],
+    );
+    check(
+        "manager.cpp",
+        "",
+        &[(
+            "void f(){ QNetworkAccessManager m; m.connectToHostEncrypted(host); }",
+            NOTHING,
+        )],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 388"
+     width="900" height="388" role="img" aria-labelledby="title description"
+     font-family="DejaVu Sans, sans-serif" text-anchor="middle">
+  <title id="title">How a source call reaches the report</title>
+  <desc id="description">A language reader resolves declarations and values in untrusted source.
+    A library rule checks the operation and its choice. Each candidate can produce a finding,
+    a coverage reason for an unresolved choice, or no action for an unrelated name.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#51677c"/>
+    </marker>
+    <style>
+      text { fill: #142d45; font-size: 16px }
+      .head { font-weight: bold; font-size: 18px }
+      .detail { fill: #486075; font-size: 15px }
+      .label { fill: #486075; font-size: 13px; letter-spacing: 1.3px; font-weight: bold }
+      .flow { fill: none; stroke: #51677c; stroke-width: 2; marker-end: url(#arrow) }
+      .card { fill: #fff; stroke: #879caf; stroke-width: 1.4 }
+    </style>
+  </defs>
+
+  <rect width="900" height="388" fill="#f4f7fa" rx="10"/>
+  <text x="24" y="30" text-anchor="start" class="label">READ THE SOURCE WITHIN THE WORK BUDGET</text>
+  <g id="input">
+    <rect class="card" x="24" y="46" width="202" height="94" rx="7"/>
+    <text x="125" y="77" class="head">Source files</text>
+    <text x="125" y="103">Untrusted text</text>
+    <text x="125" y="124" class="detail">Never executed</text>
+  </g>
+  <path class="flow" d="M226 93H270"/>
+  <g id="language">
+    <rect class="card" x="274" y="46" width="278" height="94" rx="7"/>
+    <text x="413" y="77" class="head">Language reader</text>
+    <text x="413" y="103">Resolve names and values</text>
+    <text x="413" y="124" class="detail">At this point in the code</text>
+  </g>
+  <path class="flow" d="M552 93H596"/>
+  <g id="operation">
+    <rect class="card" x="600" y="46" width="276" height="94" rx="7"/>
+    <text x="738" y="77" class="head">Library rule</text>
+    <text x="738" y="103">Check the operation</text>
+    <text x="738" y="124" class="detail">Which option makes the choice?</text>
+  </g>
+  <path class="flow" d="M738 140V158Q738 166 730 166H597Q589 166 589 174V183"/>
+  <g id="result">
+    <rect x="280" y="186" width="340" height="44" rx="7" fill="#203e5b"/>
+    <text x="450" y="214" class="head" style="fill:#fff">One result per candidate</text>
+  </g>
+  <g id="routes">
+    <path class="flow" d="M450 230V248H158V272"/>
+    <path class="flow" d="M450 230V272"/>
+    <path class="flow" d="M450 248H742V272"/>
+  </g>
+  <g id="resolved">
+    <rect x="24" y="276" width="268" height="90" rx="7" fill="#e0f4ed" stroke="#489581"/>
+    <text x="158" y="304" class="head" style="fill:#12604c">Resolved</text>
+    <text x="158" y="330">Record the choice</text>
+    <text x="158" y="351" class="detail">At the line of the call</text>
+  </g>
+  <g id="unresolved">
+    <rect x="316" y="276" width="268" height="90" rx="7" fill="#fff2d7" stroke="#b9842a"/>
+    <text x="450" y="304" class="head" style="fill:#834a06">Unresolved</text>
+    <text x="450" y="330">Explain the gap</text>
+    <text x="450" y="351" class="detail">Keep coverage partial</text>
+  </g>
+  <g id="unrelated">
+    <rect x="608" y="276" width="268" height="90" rx="7" fill="#e6ecf2" stroke="#879caf"/>
+    <text x="742" y="304" class="head">Unrelated</text>
+    <text x="742" y="330">Skip this candidate</text>
+    <text x="742" y="351" class="detail">Leave other results intact</text>
+  </g>
+</svg>

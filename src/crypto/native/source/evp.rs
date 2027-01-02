@@ -1,11 +1,12 @@
 //! Add a call site for a literal passed through a simple EVP macro.
 //! The ordinary reading of definitions and library names still runs.
-use super::{openssl_header, place, spelled, Evidence, Kind::*, Reader, Token};
+use super::{openssl_header, spelled, Kind::*, Reader, SourceCall, Token, LATER};
 
 pub(super) struct Forward<'a> {
     name: &'a str,
     selector: &'a str,
     defined: usize,
+    until: usize,
 }
 
 fn selector(word: &str) -> bool {
@@ -40,13 +41,21 @@ pub(super) fn forward<'a>(reader: &Reader<'a, '_>) -> Option<Forward<'a>> {
     }
     let mut header = false;
     let mut wrapper = None;
-    let mut seen = false;
+
     let word = |i: usize| match reader.all.get(i)?.kind {
         Word(name) if name.len() <= 96 => Some(name),
         _ => None,
     };
     for (i, token) in reader.all.iter().enumerate() {
+        if reader.names.inactive(i) {
+            continue;
+        }
         match token.kind {
+            Directive("if")
+                if matches!(reader.all.get(i + 1)?.kind, Number(0 | 1))
+                    && reader.all.get(i + 2)?.kind == End => {}
+            Directive("else" | "endif") => {}
+            Directive("elif" | "elifdef" | "elifndef") if reader.names.inactive(i + 1) => {}
             Directive("include") => {
                 if openssl_header(&reader.all[i + 1..]) {
                     if let Some(name @ "openssl") = word(i + 2) {
@@ -82,16 +91,14 @@ pub(super) fn forward<'a>(reader: &Reader<'a, '_>) -> Option<Forward<'a>> {
                     name,
                     selector: target,
                     defined: i,
+                    until: reader.all.len(),
                 });
             }
-            // Includes and one forwarding definition are the entire
-            // supported directive set. Reject even a possible replacement.
-            Directive(_) => return None,
-            Word(name) if selector(name) => {
-                if seen {
-                    return None;
-                }
-                seen = true;
+            // A replacement or an unsupported directive ends the
+            // forward here. It cannot undo an earlier use.
+            Directive(_) => {
+                wrapper.as_mut()?.until = i;
+                break;
             }
             _ => {}
         }
@@ -99,42 +106,61 @@ pub(super) fn forward<'a>(reader: &Reader<'a, '_>) -> Option<Forward<'a>> {
     wrapper
 }
 
-// The shared statement head resets at every semicolon, including the
-// ones in a for clause. Check the bounded prefix from the function brace
-// so only a semicolon at statement level can precede the call.
-fn statement_level(prefix: &[Token]) -> bool {
-    let mut expected = Vec::new();
-    for token in prefix {
-        match token.kind {
-            Sign(b'(') => expected.push(b')'),
-            Sign(b'[') => expected.push(b']'),
-            Sign(end @ (b')' | b']')) if expected.pop() != Some(end) => return false,
-            Sign(b'}') | Directive(_) => return false,
-            _ => {}
+// A semicolon inside a for clause cannot begin a statement. Jump over
+// whole expressions and completed blocks, never into their interiors.
+fn statement_level(reader: &Reader, mut pos: usize, at: usize) -> bool {
+    let mut boundary = true;
+    let mut returned = false;
+    while pos < at {
+        match reader.all[pos].kind {
+            Directive(_) => {
+                while pos < at && reader.all[pos].kind != End {
+                    pos += 1;
+                }
+            }
+            _ if reader.names.inactive(pos) => {}
+            Sign(b'(' | b'[' | b'{') => {
+                let Some(close) = reader.names.pair(pos).filter(|end| *end < at) else {
+                    return false;
+                };
+                pos = close;
+                boundary = reader.all[pos].kind == Sign(b'}');
+                returned = false;
+            }
+            Sign(b')' | b']' | b'}') => return false,
+            ref kind => {
+                returned = boundary && *kind == Word("return");
+                boundary = *kind == Sign(b';');
+            }
         }
+        pos += 1;
     }
-    expected.is_empty()
+    boundary || returned
 }
 
 impl Forward<'_> {
-    pub(super) fn record(
-        &self,
-        reader: &mut Reader,
-        head: usize,
-        at: usize,
-        caller: &str,
-    ) -> Option<()> {
+    pub(super) fn record(&self, reader: &mut Reader, at: usize, caller: &str) -> Option<()> {
         let Word(name) = reader.all[at].kind else {
             return Some(());
         };
         if name != self.name
             || at <= self.defined
+            || at >= self.until
+            || reader.names.inactive(at)
             || reader.cpp_depth != 1
-            || !(head == at || head + 1 == at && reader.all[head].kind == Word("return"))
         {
             return Some(());
         }
         reader.file.budget.spend(1024)?;
+        if reader.names.hidden(self.selector) || reader.names.uncertain(at) {
+            let decision = if reader.names.uncertain(at) {
+                SourceCall::Unresolved(LATER)
+            } else {
+                SourceCall::Unrelated
+            };
+            reader.record_call(decision, at, self.selector, Some(caller));
+            return Some(());
+        }
         let kind = |offset| reader.all.get(at + offset).map(|t: &Token| &t.kind);
         let (Some(Sign(b'(')), Some(Text(text)), Some(Sign(b')')), Some(Sign(b';'))) =
             (kind(1), kind(2), kind(3), kind(4))
@@ -152,17 +178,17 @@ impl Forward<'_> {
 
         // Require the straightforward function name immediately before
         // its only parameter list. Do not infer a caller from a return type.
-        let prefix = &reader.all[at.saturating_sub(128)..at];
-        let Some(body) = prefix.iter().rposition(|t| t.kind == Sign(b'{')) else {
+        let start = at.saturating_sub(128);
+        let Some(body) = (start..at).rev().find(|i| {
+            reader.all[*i].kind == Sign(b'{')
+                && reader.names.pair(*i).is_some_and(|close| close > at)
+        }) else {
             return Some(());
         };
-        if head == 0
-            || !matches!(reader.all[head - 1].kind, Sign(b'{' | b';'))
-            || !statement_level(&prefix[body + 1..])
-        {
+        if !statement_level(reader, body + 1, at) {
             return Some(());
         }
-        let signature = prefix[..body]
+        let signature = reader.all[start..body]
             .rsplit(|t| matches!(t.kind, Sign(b';' | b'}') | End))
             .next()
             .unwrap_or_default();
@@ -192,14 +218,12 @@ impl Forward<'_> {
                 ),
             };
             if compatible {
-                let site = place(
-                    reader.file,
-                    Evidence::Source,
-                    reader.all[at].line,
+                reader.record_call(
+                    SourceCall::Resolved((algorithm, action)),
+                    at,
                     self.selector,
                     Some(caller),
                 );
-                reader.into.found(algorithm, action, site);
             }
         }
         Some(())

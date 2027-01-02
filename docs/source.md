@@ -99,6 +99,47 @@ ends with `ships: yes` or `ships: not-found`, or with `ships: unknown` where the
 is only read in part, and the entry in `joined` of `cases.json`
 has the test compare them.
 
+## How a call selects an algorithm
+
+For the [source call rules](proposals/source-call-identity/README.md), the
+reader checks which declaration a name reaches before interpreting its value.
+A call to another library supplies no evidence for that rule. When the call is
+relevant but its choice cannot be determined, the report explains the gap.
+Other choices on the same line can still be known.
+
+### Node.js signatures
+
+In JavaScript and TypeScript, `crypto.sign` and `crypto.verify` can select
+PSS in their third argument. The reader checks the effective `padding` of
+an inline object or a local initialized with one unchanged object. The
+reader follows a direct import or a single literal CommonJS load.
+Parentheses around the options, constants object or value do not change
+this choice. A trailing comma after the module name is allowed.
+
+For streaming signatures, the reader also follows a direct `createSign`
+or `createVerify` to its matching method, through updates or a single local.
+The digest stays at the call. A recognized PSS choice appears at the
+property. An unresolved explicit option, including a constant obtained
+from a replaced loader, leaves a gap instead of supplying a padding
+scheme. A bare key with an unknown kind already has a coverage gap.
+The reader needs an RSA digest alias or an explicit option before
+reporting unknown signature padding. It does not evaluate functions
+that return options.
+
+### Ruby TLS groups
+
+For a local initialized directly by `OpenSSL::SSL::SSLContext.new`, the
+reader records a literal, colon-separated `ecdh_curves` list at the setter.
+These groups are offered for TLS. The list cannot establish which group
+a connection negotiated.
+
+The receiver must still be the local object. A new assignment, an escape to
+another call or a replacement constructor or setter can end that proof.
+A context created in just one branch cannot establish the receiver after
+that branch ends.
+The reader does not infer a receiver from a block parameter. A dynamic,
+escaped or partly unknown list on a known context leaves a coverage gap.
+
 ## How Java source is read
 
 ![Each file is parsed by itself. When all are known, names are told apart, and the names of algorithms are followed by the same program that follows them in classes](java-source.svg)
@@ -112,6 +153,12 @@ parameters, fields and what methods give back work alike in both.
 
 - The compiler puts constants where they are used, and so does this. The line is the one
   that the class file has as well.
+- For a Java field name, declarations in scope come first, then a single
+  static import, then a static wildcard. Repeating the same import keeps one
+  binding. Conflicting imports leave the choice open. The Android constant
+  `android.security.keystore.KeyProperties.KEY_ALGORITHM_ML_DSA_65`
+  selects ML-DSA-65 through this lookup, including through Kotlin import
+  aliases. A field on a user class gets its value from that class.
 - What a dependency's method gives back isn't known. A call on it can reach any method in
   the checkout with that name. If all of those are one method and others in place of it,
   its names are followed there. Otherwise what they are given is open.

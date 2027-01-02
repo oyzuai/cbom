@@ -45,19 +45,60 @@ pub(super) struct Class {
 pub(super) struct Shape<'a> {
     pub functions: Vec<Function<'a>>,
     pub classes: Vec<Class>,
-    /// Names of PHP that stand for others, in small letters.
-    pub imports: HashMap<Vec<u8>, String>,
-    /// The same for functions, which can have the names of classes.
-    pub functions_imported: HashMap<Vec<u8>, String>,
-    /// Where each namespace of PHP begins.
-    pub namespaces: Vec<(u32, String)>,
+    /// A conditional Ruby assignment cannot establish a context after
+    /// this branch ends or a sibling branch starts.
+    pub ruby_assignment_ends: HashMap<u32, u32>,
+    php_namespaces: Vec<PhpNamespace>,
+    php_functions: HashSet<String>,
     /// The names of all classes, as they are compared.
     names: HashSet<String>,
     /// Modules that the file asks for, and where.
     pub modules: Vec<(u32, String)>,
 }
 
+pub(super) struct PhpNamespace {
+    start: u32,
+    end: u32,
+    pub name: String,
+    pub classes: HashMap<Vec<u8>, String>,
+    pub functions: HashMap<Vec<u8>, String>,
+    pub constants: HashMap<Vec<u8>, String>,
+}
+
+impl PhpNamespace {
+    fn new(start: u32, end: u32, name: String) -> Self {
+        Self {
+            start,
+            end,
+            name,
+            classes: HashMap::new(),
+            functions: HashMap::new(),
+            constants: HashMap::new(),
+        }
+    }
+
+    pub fn qualify(&self, member: &str) -> String {
+        if self.name.is_empty() {
+            member.to_owned()
+        } else {
+            format!("{}\\{member}", self.name)
+        }
+    }
+}
+
 impl Shape<'_> {
+    pub fn php_namespace(&self, token: u32) -> Option<&PhpNamespace> {
+        let count = self
+            .php_namespaces
+            .partition_point(|block| block.start <= token);
+        let block = self.php_namespaces.get(count.checked_sub(1)?)?;
+        (token < block.end).then_some(block)
+    }
+
+    pub fn php_function(&self, name: &str) -> bool {
+        self.php_functions.contains(&name.to_ascii_lowercase())
+    }
+
     /// Whether the file has a class by this whole name.
     pub fn has_class(&self, language: Language, name: &str) -> bool {
         self.names.contains(&*compared(language, name))
@@ -136,27 +177,42 @@ impl Around {
 
 fn php<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {
     let mut around = Around(Vec::new());
-    let mut space = String::new();
+    shape
+        .php_namespaces
+        .push(PhpNamespace::new(0, NONE, String::new()));
+    let mut space = 0;
     for index in 0..program.count() {
         program.budget.spend(1)?;
         if program.kind(index) != Some(Kind::Name) || program.is_member(index) {
             continue;
         }
+        if index >= shape.php_namespaces[space].end {
+            space = 0;
+        }
         let class = around.at(index).map(str::to_owned);
-        let inside = |name: &str| match &*space {
-            "" => name.to_owned(),
-            space => format!("{space}\\{name}"),
-        };
+        let inside = |name: &str| shape.php_namespaces[space].qualify(name);
         match &*program.text(index).to_ascii_lowercase() {
             b"namespace" => {
-                space = match program.kind(index + 1) {
-                    Some(Kind::Name) => text(program.text(index + 1)),
-                    _ => String::new(),
+                let has_name = program.kind(index + 1) == Some(Kind::Name);
+                let after = index + 1 + u32::from(has_name);
+                let end = match program.text(after) {
+                    b"{" => program.pair(after),
+                    b";" if has_name => NONE,
+                    _ => continue,
                 };
-                shape.namespaces.push((index, space.clone()));
+                let name = if has_name {
+                    text(program.text(index + 1))
+                } else {
+                    String::new()
+                };
+                program.budget.spend(64 + name.len())?;
+                space = shape.php_namespaces.len();
+                shape
+                    .php_namespaces
+                    .push(PhpNamespace::new(index, end, name));
             }
             b"use" if class.is_none() && program.text(index.wrapping_sub(1)) != b")" => {
-                imports(program, index + 1, shape)?;
+                imports(program, index + 1, &mut shape.php_namespaces[space])?;
             }
             b"class" | b"interface" | b"trait" | b"enum" => {
                 let has_name = program.kind(index + 1) == Some(Kind::Name)
@@ -226,6 +282,10 @@ fn php<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {
                     (Some(class), name) => format!("{class}::{}", text(name)),
                     (None, name) => inside(&text(name)),
                 };
+                if class.is_none() && !full.is_empty() {
+                    program.budget.spend(32 + full.len())?;
+                    shape.php_functions.insert(full.to_ascii_lowercase());
+                }
                 shape.functions.push(Function {
                     full,
                     name,
@@ -243,45 +303,63 @@ fn php<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {
     Some(())
 }
 
-/// `use A\B;`, `use A\B as C;`, `use A\{B, C as D};`, `use function a\b;`
-fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
-    let mut at = start;
-    let mut is_function = program.text(at) == b"function";
-    if matches!(program.text(at), b"function" | b"const") {
-        at += 1;
+#[derive(Clone, Copy)]
+enum ImportKind {
+    Class,
+    Function,
+    Constant,
+}
+
+impl ImportKind {
+    fn at(program: &Program, token: u32) -> Option<Self> {
+        let word = program.text(token);
+        if word.eq_ignore_ascii_case(b"function") {
+            Some(Self::Function)
+        } else if word.eq_ignore_ascii_case(b"const") {
+            Some(Self::Constant)
+        } else {
+            None
+        }
     }
-    let all_functions = is_function;
-    let mut before = String::new();
+}
+
+/// `use A\B;`, `use function a\b;` and mixed groups.
+fn imports(program: &Program, start: u32, block: &mut PhpNamespace) -> Option<()> {
+    let (group, mut at) =
+        ImportKind::at(program, start).map_or((None, start), |kind| (Some(kind), start + 1));
+    let mut prefix = String::new();
     while program.kind(at) == Some(Kind::Name) {
-        program.budget.spend(1)?;
-        let name = short(&format!("{before}{}", text(program.text(at))));
-        // `A\` before a bracket ends with a sign of its own.
-        if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") {
-            before = format!("{name}\\");
+        let given = ImportKind::at(program, at).filter(|_| !prefix.is_empty() && group.is_none());
+        let kind = group.or(given).unwrap_or(ImportKind::Class);
+        at += u32::from(given.is_some());
+        let name = short(&format!("{prefix}{}", text(program.text(at))));
+        program.budget.spend(32 + name.len())?;
+        if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") && prefix.is_empty() {
+            prefix = format!("{name}\\");
             at += 3;
-            is_function = all_functions || program.text(at) == b"function";
-            at += u32::from(matches!(program.text(at), b"function" | b"const"));
             continue;
         }
         let name = name.trim_start_matches('\\').to_owned();
-        let mut short = name.rsplit('\\').next().unwrap_or(&name).to_owned();
+        let mut alias = name.rsplit('\\').next().unwrap_or(&name).to_owned();
         at += 1;
         if program.text(at).eq_ignore_ascii_case(b"as") {
-            short = text(program.text(at + 1));
+            alias = text(program.text(at + 1));
             at += 2;
         }
-        let short = short.to_ascii_lowercase().into_bytes();
-        let all = match is_function {
-            true => &mut shape.functions_imported,
-            false => &mut shape.imports,
+        program.budget.spend(32 + alias.len())?;
+        let imports = match kind {
+            ImportKind::Class => &mut block.classes,
+            ImportKind::Function => &mut block.functions,
+            ImportKind::Constant => &mut block.constants,
         };
-        all.entry(short).or_insert(name);
+        if !matches!(kind, ImportKind::Constant) {
+            alias.make_ascii_lowercase();
+        }
+        imports.entry(alias.into_bytes()).or_insert(name);
         if program.text(at) != b"," {
             break;
         }
         at += 1;
-        is_function = all_functions || program.text(at) == b"function";
-        at += u32::from(is_function && !all_functions);
     }
     Some(())
 }
@@ -354,6 +432,7 @@ enum Block {
 
 fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut conditional = Vec::new();
     // Behind the word `private`, by the class it is in.
     let mut private_from = NONE;
     for index in 0..program.count() {
@@ -371,6 +450,24 @@ fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> 
             && !(program.text(index + 1) == b":" && !program.is_spaced(index + 1));
         if !is_word {
             continue;
+        }
+        if matches!(
+            word,
+            b"else" | b"elsif" | b"when" | b"rescue" | b"ensure" | b"end"
+        ) {
+            while let Some((_, assignment)) =
+                conditional.pop_if(|(depth, _)| *depth == blocks.len())
+            {
+                program.budget.spend(1)?;
+                shape.ruby_assignment_ends.insert(assignment, index);
+            }
+        }
+        if matches!(blocks.last(), Some(Block::Other | Block::Loop(_)))
+            && program.text(index + 1) == b"="
+            && matches!(program.text(index + 2), b"OpenSSL" | b"::")
+        {
+            program.budget.spend(32)?;
+            conditional.push((blocks.len(), index));
         }
         let begins = !program.ends_value(index.wrapping_sub(1));
         match word {

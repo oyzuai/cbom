@@ -93,6 +93,207 @@ fn php_is_read_as_php_reads_it() {
     has("$a = \"{$b[md5(1)]}\";", &["MD5"]);
 }
 
+fn php_identity_report(case: &str, code: &str) -> Vec<Value> {
+    use std::{fs, path::Path, process::Command};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("php-identity-{case}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("choices.php"), code).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(&folder)
+        .args(["scan", "--format", "json", "--source", "choices.php"])
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    std::mem::take(report["records"].as_array_mut().unwrap())
+}
+
+#[test]
+fn php_source_identity_resolves_openssl_within_one_namespace_block() {
+    let answer = php_identity_report(
+        "scope",
+        r#"<?php
+namespace One {
+    UsE FuNcTiOn openssl_pkey_new AS make;
+    use CoNsT OPENSSL_KEYTYPE_X25519 AS KEY_KIND;
+    use Vendor\{CoNsT CBC as MODE, Clazz aS KEY_KIND, FuNcTiOn action As md5};
+    function first() {
+        make(['private_key_type' => KEY_KIND]);
+        $type = OPENSSL_KEYTYPE_X25519;
+        make(['private_key_type' => $type]);
+        md5('different function');
+    }
+}
+namespace Two {
+    function make($options) {}
+    function second() { make(['private_key_type' => OPENSSL_KEYTYPE_X25519]); }
+    function control() { \openssl_pkey_new(['private_key_bits' => 2048]); }
+}
+"#,
+    );
+    assert_eq!(answer[0]["coverage"], "covered", "{answer:?}");
+    assert_eq!(
+        php_sites(&answer),
+        [
+            ("RSA-2048", 16, "Two\\control"),
+            ("X25519", 7, "One\\first"),
+            ("X25519", 9, "One\\first"),
+        ]
+    );
+}
+
+#[test]
+fn php_source_identity_keeps_an_adjacent_literal_options_array() {
+    for (case, array) in [
+        (
+            "adjacent",
+            "['private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048]",
+        ),
+        (
+            "array",
+            "array('private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048)",
+        ),
+    ] {
+        let code = format!("<?php\n$options = {array};\n$key = openssl_pkey_new($options);");
+        let answer = php_identity_report(case, &code);
+        assert_eq!(php_sites(&answer), [("DSA-2048", 3, "")], "{answer:?}");
+        assert_eq!(answer[0]["coverage"], "covered");
+    }
+}
+
+#[test]
+fn php_source_identity_withholds_options_after_a_possible_write() {
+    let answer = php_identity_report(
+        "mutated-options",
+        r#"<?php
+$options = ['private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048];
+mutate($options);
+$key = openssl_pkey_new($options);
+\md5('control');"#,
+    );
+    assert_eq!(php_sites(&answer), [("MD5", 5, "")], "{answer:?}");
+    assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+    assert!(
+        answer.iter().any(|record| record["unread"]
+            .as_str()
+            .is_some_and(|text| text.contains("its settings choose"))),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn php_source_identity_follows_the_imported_define_function() {
+    for (case, owner, function) in [
+        ("define-alias", "define", "register"),
+        ("define-direct", "define", "\\define"),
+        ("define-foreign", "Foreign\\define", "register"),
+    ] {
+        let code = format!(
+            r#"<?php
+namespace Example;
+use function {owner} as register;
+{function}('Example\OPENSSL_KEYTYPE_X25519', 0);
+openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+\md5('control');"#
+        );
+        let answer = php_identity_report(case, &code);
+        if case == "define-foreign" {
+            assert_eq!(
+                php_sites(&answer),
+                [("MD5", 6, ""), ("X25519", 5, "")],
+                "{answer:?}"
+            );
+            assert_eq!(answer[0]["coverage"], "covered", "{answer:?}");
+        } else {
+            assert_eq!(php_sites(&answer), [("MD5", 6, "")], "{answer:?}");
+            assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+            assert!(
+                answer.iter().any(|record| record["unread"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(CHOSEN))),
+                "{answer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn php_source_identity_withholds_unproven_openssl_key_options() {
+    for (case, setup, options) in [
+        ("define", r#"\define('OPENSSL_KEYTYPE_X25519', 0);"#, "['private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("define-named", r#"\define(value: 0, constant_name: 'OPENSSL_KEYTYPE_X25519');"#, "['private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("duplicate", "", "['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_type' => OPENSSL_KEYTYPE_X25519]"),
+        ("mutation", "$type = OPENSSL_KEYTYPE_X25519;", "['private_key_type' => $type, 'digest_alg' => mutate($type)]"),
+        ("unpacked", "", "[...$options]"),
+        ("computed-key", "", "[$option => OPENSSL_KEYTYPE_X25519]"),
+        ("computed", "", "$options"),
+    ] {
+        let code = format!("<?php\n{setup}\nopenssl_pkey_new({options});\n\\md5('unchanged');");
+        let answer = php_identity_report(case, &code);
+        assert_eq!(php_sites(&answer), [("MD5", 4, "")], "{case}: {answer:?}");
+        assert_eq!(answer[0]["coverage"], "partial", "{case}: {answer:?}");
+        let reason = if case == "computed" { "its settings choose" } else { CHOSEN };
+        assert!(answer.iter().any(|record| record["unread"].as_str().is_some_and(|text| text.contains(reason))), "{case}: {answer:?}");
+    }
+}
+
+#[test]
+fn php_source_identity_keeps_grouped_constant_imports_separate() {
+    let answer = php_identity_report(
+        "group-constant",
+        r#"<?php
+namespace Grouped {
+    uSe Vendor\{CoNsT ForeignType aS OPENSSL_KEYTYPE_X25519, Service AS choice, FuNcTiOn action as choice};
+    function first() {
+        \openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+    }
+}
+namespace Next {
+    function second() {
+        \openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_X25519]);
+    }
+}
+"#,
+    );
+    assert_eq!(answer[0]["coverage"], "partial", "{answer:?}");
+    assert!(
+        answer.iter().any(|record| record["unread"]
+            .as_str()
+            .is_some_and(|text| text.contains(CHOSEN))),
+        "{answer:?}"
+    );
+    assert_eq!(
+        php_sites(&answer),
+        [("X25519", 10, "Next\\second")],
+        "{answer:?}"
+    );
+}
+
+fn php_sites(records: &[Value]) -> Vec<(&str, u64, &str)> {
+    let mut sites = Vec::new();
+    for record in records {
+        let Some(name) = record["name"].as_str() else {
+            continue;
+        };
+        assert_eq!(record["evidence"], "source", "{records:?}");
+        assert_eq!(record["location"], "choices.php", "{records:?}");
+        sites.push((
+            name,
+            record["line"].as_u64().unwrap(),
+            record["caller"].as_str().unwrap(),
+        ));
+    }
+    sites.sort_unstable();
+    sites
+}
+
 #[test]
 fn ruby_is_read_as_ruby_reads_it() {
     let has = |text: &str, expected: &[&str]| has("a.rb", text, expected);
@@ -115,6 +316,102 @@ fn ruby_is_read_as_ruby_reads_it() {
         "module A\n module Digest\n  class MD5\n  end\n end\n Digest::MD5.new\nend",
     ] {
         has(text, &[]);
+    }
+}
+
+#[test]
+fn ruby_tls_groups_belong_to_the_local_context() {
+    let new = "ctx = OpenSSL::SSL::SSLContext.new";
+    for unrelated in [
+        "",
+        "class Other; def self.new; super; end; end",
+        "class << Other; def new; super; end; end",
+        "class Other; def ecdh_curves=(choices); end; end",
+    ] {
+        let text =
+            format!("require 'openssl'\n{unrelated}\n{new}\nctx.ecdh_curves = 'X448:X25519'\n");
+        let answer = scan("tls.rb", text.as_bytes());
+        assert_eq!(
+            names(&answer),
+            ["TLS", "X25519", "X448"],
+            "{text}: {answer}"
+        );
+        assert_eq!(state(&answer), "covered");
+        for group in &answer["findings"]["cryptography"].as_array().unwrap()[1..] {
+            let places = group["occurrences"].as_array().unwrap();
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0]["line"], 4);
+            assert_eq!(places[0]["symbol"], "OpenSSL::SSL::SSLContext.ecdh_curves=");
+        }
+    }
+    has(
+        "listener.rb",
+        "def listener\nctx = ::OpenSSL::SSL::SSLContext.new(); ctx.ecdh_curves = \"X448\"\nend",
+        &["TLS", "X448"],
+    );
+    has(
+        "listener.rb",
+        "prefs = Preferences.new\nprefs.ecdh_curves = 'X448'\n",
+        &[],
+    );
+    for value in [
+        "env",
+        "'X448:unknown'",
+        "'X448:'",
+        r"'X448\:X25519'",
+        "'X448' + more",
+        "settings()",
+    ] {
+        let text = format!("{new}\nctx.ecdh_curves = {value}\n");
+        says("tls.rb", &text, "TLS groups");
+        assert_eq!(names(&scan("tls.rb", text.as_bytes())), ["TLS"]);
+    }
+}
+
+#[test]
+fn ruby_tls_groups_require_the_same_receiver_after_a_branch() {
+    let before = "ctx = Preferences.new\nif enabled\nctx = OpenSSL::SSL::SSLContext.new";
+    for end in ["end", "else", "elsif other"] {
+        let suffix = if end == "end" { "" } else { "\nend" };
+        let code = format!("{before}\n{end}\nctx.ecdh_curves = 'X448'{suffix}\n");
+        let answer = scan("tls.rb", code.as_bytes());
+        assert_eq!(names(&answer), ["TLS"], "{code}: {answer}");
+    }
+    has(
+        "tls.rb",
+        &format!("{before}\nctx.ecdh_curves = 'X448'\nend"),
+        &["TLS", "X448"],
+    );
+}
+
+#[test]
+fn ruby_tls_groups_stop_when_the_constructor_or_setter_changes() {
+    for before in [
+        "class << OpenSSL::SSL::SSLContext; def new; Preferences.new; end; end",
+        "def (OpenSSL::SSL::SSLContext).new; Preferences.new; end",
+        "def (::OpenSSL::SSL::SSLContext)::new; Preferences.new; end",
+        "OpenSSL::SSL::SSLContext = Preferences",
+        "class OpenSSL::SSL::SSLContext; def ecdh_curves=(groups); end; end",
+    ] {
+        let text=format!("require 'openssl'\n{before}\nctx = OpenSSL::SSL::SSLContext.new\nctx.ecdh_curves = 'X448'\n");
+        assert!(
+            !names(&scan("tls.rb", text.as_bytes())).contains(&"X448"),
+            "{text}"
+        );
+    }
+    for between in [
+        "ctx = Preferences.new",
+        "ctx, other = users",
+        "prepare(ctx)",
+        "def ctx.ecdh_curves=(groups); end",
+        "class << ctx; attr_writer :ecdh_curves; end",
+    ] {
+        let text =
+            format!("ctx = OpenSSL::SSL::SSLContext.new\n{between}\nctx.ecdh_curves = 'X448'\n");
+        assert!(
+            !names(&scan("tls.rb", text.as_bytes())).contains(&"X448"),
+            "{text}"
+        );
     }
 }
 
