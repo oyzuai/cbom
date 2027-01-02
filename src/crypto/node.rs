@@ -2556,6 +2556,7 @@ impl Reader<'_> {
         let values = self.argument(asked, index).unwrap_or_default();
         let is_left = values.known.contains(&Value::Null);
         let mut is_told = false;
+        let mut pss_padding = None;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
                 self.hit(algorithm.for_signature(), asked);
@@ -2564,7 +2565,9 @@ impl Reader<'_> {
         for text in texts(&values) {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
-                if let Some(algorithm) = named("RSASSA-PKCS1") {
+                if let Some(algorithm) = named("RSASSA-PKCS1")
+                    .filter(|_| !*pss_padding.get_or_insert_with(|| self.has_pss_padding(asked)))
+                {
                     self.hit(algorithm.for_signature(), asked);
                 }
             }
@@ -2572,6 +2575,61 @@ impl Reader<'_> {
         if !is_told {
             self.missed.insert(BY_KEY.to_owned());
         }
+    }
+
+    fn has_pss_padding(&self, asked: &Asked) -> bool {
+        if asked.is_open || !matches!(asked.symbol.as_str(), "crypto.sign" | "crypto.verify") {
+            return false;
+        }
+        let Some(arguments) = asked.arguments else {
+            return false;
+        };
+        let Some(&(options, end)) = arguments.get(2) else {
+            return false;
+        };
+        if self.program.text(options) != b"{"
+            || self.program.pair(options) + 1 != end
+            || has_spread(&self.program, arguments, 2)
+        {
+            return false;
+        }
+        // Use the strict property reader so an escaped key or later spread can
+        // override the apparent padding, just as with TLS options.
+        let (padding, overridden) = self.program.tls_property(options, b"padding");
+        let Some((start, end)) = padding.filter(|_| !overridden) else {
+            return false;
+        };
+        // Leave the alias evidence alone unless key() can report the explicit
+        // padding too. That reader needs the ordinary property and constant spelling.
+        let key = start.saturating_sub(2);
+        let name = match self.program.kind(key) {
+            Some(Kind::Text) => self.program.quoted(key),
+            _ => self.program.text(key),
+        };
+        if name != b"padding"
+            || self.program.text(key + 1) != b":"
+            || !matches!(self.program.before(key), b"{" | b",")
+            || self.program.value_end(start) != end
+            || self.program.text(end.saturating_sub(1)) != b"RSA_PKCS1_PSS_PADDING"
+        {
+            return false;
+        }
+        let mut is_pss = false;
+        self.program.visit(start, &mut |value| {
+            let padding = &value.callee;
+            is_pss |= value.arguments.is_none()
+                && value.last + 1 == end
+                && !padding.open
+                && padding.known.len() == 1
+                && padding.modules().any(|(module, path)| {
+                    module.as_ref() == "crypto"
+                        && path
+                            .iter()
+                            .map(|part| part.as_ref())
+                            .eq(["constants", "RSA_PKCS1_PSS_PADDING"])
+                });
+        });
+        is_pss
     }
 
     fn derived(&mut self, name: &str, index: usize, asked: &Asked) {

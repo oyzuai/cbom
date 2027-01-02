@@ -11054,6 +11054,62 @@ fn script(name: &str, code: &str) -> (Vec<String>, String) {
 }
 
 #[test]
+fn node_rsa_pss_padding_overrides_the_signature_digest_alias() {
+    let program = "import * as crypto from 'node:crypto';
+crypto.sign('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING});
+crypto.verify('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING}, proof);";
+    let answer = scan("a.mjs", program.as_bytes(), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let places = |name| {
+        findings
+            .iter()
+            .filter(move |finding| finding["name"] == name)
+            .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+            .map(|place| {
+                (
+                    place["line"].as_u64().unwrap(),
+                    place["symbol"].as_str().unwrap(),
+                )
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        places("SHA-256"),
+        BTreeSet::from([(2, "crypto.sign"), (3, "crypto.verify")])
+    );
+    assert_eq!(
+        places("RSASSA-PSS"),
+        BTreeSet::from([(2, "RSA_PKCS1_PSS_PADDING"), (3, "RSA_PKCS1_PSS_PADDING")])
+    );
+    assert!(places("RSASSA-PKCS1").is_empty(), "{answer}");
+}
+
+#[test]
+fn node_rsa_pss_padding_leaves_other_signature_calls_intact() {
+    let imported = "import * as crypto from 'node:crypto';\n";
+    let pss = "crypto.constants.RSA_PKCS1_PSS_PADDING";
+    let pkcs1 = "crypto.constants.RSA_PKCS1_PADDING";
+    let (found, unread) = script(
+        "a.mjs",
+        &format!("{imported}crypto.sign('sha256', payload, {{key, padding: {pss}}});"),
+    );
+    assert_eq!(found, ["RSASSA-PSS", "SHA-256"]);
+    assert!(unread.contains("its kind is not told"), "{unread}");
+    for code in [
+        format!("crypto.sign('RSA-SHA256', payload, {{key, padding: {pkcs1}}});"),
+        format!("const unused = {{key, padding: {pss}}}; crypto.sign('RSA-SHA256', payload, {{key, padding: {pkcs1}}});"),
+        format!("crypto.sign('RSA-SHA256', payload, {{key, ...options, padding: {pkcs1}}});"),
+        format!("crypto.verify('RSA-SHA256', payload, {{key, padding: {pss}, padding: {pkcs1}}}, proof);"),
+        format!("crypto.verify('RSA-SHA256', payload, {{key, padding: {pss}, '\\u0070adding': {pkcs1}}}, proof);"),
+        format!("crypto.createSign('RSA-SHA256').sign({{key, padding: {pkcs1}}}); crypto.createVerify('RSA-SHA256').verify({{key, padding: {pkcs1}}}, proof);"),
+    ] {
+        let (found, _) = script("a.mjs", &format!("{imported}{code}"));
+        assert!(found.iter().any(|name| name == "RSASSA-PKCS1"), "{code}: {found:?}");
+        assert!(found.iter().any(|name| name == "SHA-256"), "{code}: {found:?}");
+    }
+}
+
+#[test]
 fn names_in_scripts_are_followed_to_what_they_stand_for() {
     for (code, expected) in [
         // Every way to get to the module.
