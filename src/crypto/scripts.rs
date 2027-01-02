@@ -843,7 +843,6 @@ fn code(
             }
         }
         if language == Language::Ruby {
-            use super::SourceCall;
             use program::ruby_context::CONTEXT;
             match contexts.read(&program, index, |root| reader.is_own(CONTEXT, "new", root)) {
                 SourceCall::Resolved(groups) => {
