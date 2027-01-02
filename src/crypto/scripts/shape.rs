@@ -45,6 +45,9 @@ pub(super) struct Class {
 pub(super) struct Shape<'a> {
     pub functions: Vec<Function<'a>>,
     pub classes: Vec<Class>,
+    /// A conditional Ruby assignment cannot establish a context after
+    /// this branch ends or a sibling branch starts.
+    pub ruby_assignment_ends: HashMap<u32, u32>,
     php_namespaces: Vec<PhpNamespace>,
     php_functions: HashSet<String>,
     /// The names of all classes, as they are compared.
@@ -429,6 +432,7 @@ enum Block {
 
 fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut conditional = Vec::new();
     // Behind the word `private`, by the class it is in.
     let mut private_from = NONE;
     for index in 0..program.count() {
@@ -446,6 +450,24 @@ fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> 
             && !(program.text(index + 1) == b":" && !program.is_spaced(index + 1));
         if !is_word {
             continue;
+        }
+        if matches!(
+            word,
+            b"else" | b"elsif" | b"when" | b"rescue" | b"ensure" | b"end"
+        ) {
+            while let Some((_, assignment)) =
+                conditional.pop_if(|(depth, _)| *depth == blocks.len())
+            {
+                program.budget.spend(1)?;
+                shape.ruby_assignment_ends.insert(assignment, index);
+            }
+        }
+        if matches!(blocks.last(), Some(Block::Other | Block::Loop(_)))
+            && program.text(index + 1) == b"="
+            && matches!(program.text(index + 2), b"OpenSSL" | b"::")
+        {
+            program.budget.spend(32)?;
+            conditional.push((blocks.len(), index));
         }
         let begins = !program.ends_value(index.wrapping_sub(1));
         match word {

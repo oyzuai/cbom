@@ -2554,6 +2554,9 @@ impl Reader<'_> {
     }
 
     fn signature(&mut self, index: usize, asked: &Asked) {
+        if self.program.replaced_signature(asked.token, asked.last) {
+            return;
+        }
         // `sign(null, …)` leaves the digest to the key too.
         let values = self.argument(asked, index).unwrap_or_default();
         let is_left = values.known.contains(&Value::Null);
@@ -2584,26 +2587,43 @@ impl Reader<'_> {
         }
     }
 
-    /// For one-shot signatures, the option wins over the digest alias. Its
-    /// occurrence belongs at the property, even when the call spans lines.
+    /// The effective key option wins over the digest alias. Its occurrence
+    /// belongs at the property, even when the call spans lines.
     fn signature_padding(&self, asked: &Asked) -> SourceCall<Option<u32>> {
         const UNKNOWN: &str = "sets signature padding that could not be read";
-        if asked.is_open || !matches!(asked.symbol.as_str(), "crypto.sign" | "crypto.verify") {
-            return SourceCall::Unrelated;
-        }
-        let Some(arguments) = asked.arguments else {
-            return SourceCall::Unrelated;
-        };
-        let Some(&(start, end)) = arguments.get(2) else {
-            return SourceCall::Unrelated;
-        };
         let p = &self.program;
-        let (options, end) = p.without_groups(start, end);
-        if p.text(options) != b"{" || p.pair(options) + 1 != end {
+        let Some(mut arguments) = asked.arguments.filter(|_| !asked.is_open) else {
             return SourceCall::Unrelated;
+        };
+        let stream;
+        let position = match asked.symbol.as_str() {
+            "crypto.sign" | "crypto.verify" => 2,
+            "crypto.createSign" | "crypto.createVerify" => {
+                let method = if asked.symbol == "crypto.createSign" {
+                    b"sign".as_slice()
+                } else {
+                    b"verify"
+                };
+                let Some(found) = p.signature_arguments(asked.token, asked.last, method) else {
+                    return SourceCall::Unrelated;
+                };
+                stream = found;
+                arguments = &stream;
+                0
+            }
+            _ => return SourceCall::Unrelated,
+        };
+        let Some(&(start, end)) = arguments.get(position) else {
+            return SourceCall::Unrelated;
+        };
+        if end == start + 1 && p.kind(start) == Some(Kind::Text) {
+            return SourceCall::Resolved(None);
         }
+        let Some(options) = p.signature_options(start, end) else {
+            return SourceCall::Unresolved(UNKNOWN);
+        };
         let (padding, overridden) = p.tls_property(options, b"padding");
-        if overridden || has_spread(p, arguments, 2) || self.budget.is_spent() {
+        if overridden || has_spread(p, arguments, position) || self.budget.is_spent() {
             return SourceCall::Unresolved(UNKNOWN);
         }
         let Some((start, end)) = padding else {

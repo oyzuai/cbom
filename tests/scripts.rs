@@ -294,6 +294,22 @@ fn ruby_tls_groups_belong_to_the_local_context() {
 }
 
 #[test]
+fn ruby_tls_groups_require_the_same_receiver_after_a_branch() {
+    let before = "ctx = Preferences.new\nif enabled\nctx = OpenSSL::SSL::SSLContext.new";
+    for end in ["end", "else", "elsif other"] {
+        let suffix = if end == "end" { "" } else { "\nend" };
+        let code = format!("{before}\n{end}\nctx.ecdh_curves = 'X448'{suffix}\n");
+        let answer = scan("tls.rb", code.as_bytes());
+        assert_eq!(names(&answer), ["TLS"], "{code}: {answer}");
+    }
+    has(
+        "tls.rb",
+        &format!("{before}\nctx.ecdh_curves = 'X448'\nend"),
+        &["TLS", "X448"],
+    );
+}
+
+#[test]
 fn ruby_tls_groups_stop_when_the_constructor_or_setter_changes() {
     for before in [
         "class << OpenSSL::SSL::SSLContext; def new; Preferences.new; end; end",

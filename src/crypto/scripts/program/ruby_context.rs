@@ -11,7 +11,7 @@ const GROUPS: &str = "sets TLS groups that could not be read";
 #[derive(Default)]
 pub(in crate::crypto::scripts) struct Contexts<'a> {
     // A block argument must never inherit a local of the same name.
-    locals: HashMap<(u32, &'a [u8]), u32>,
+    locals: HashMap<(u32, &'a [u8]), (u32, u32)>,
     replaced: bool,
     shadowed: BTreeSet<&'a str>,
 }
@@ -105,11 +105,17 @@ impl<'a> Contexts<'a> {
                 return Unrelated;
             }
             if self.locals.len() < super::MAX_NAMES {
-                self.locals.insert(key, root);
+                let end = p
+                    .shape
+                    .ruby_assignment_ends
+                    .get(&at)
+                    .copied()
+                    .unwrap_or(u32::MAX);
+                self.locals.insert(key, (root, end));
             }
             return Unrelated;
         }
-        let Some(&root) = self.locals.get(&key) else {
+        let Some(&(root, until)) = self.locals.get(&key) else {
             return Unrelated;
         };
         if !begins
@@ -122,6 +128,9 @@ impl<'a> Contexts<'a> {
         }
         if !p.is_sign(at + 3, b"=") {
             return Unrelated;
+        }
+        if at >= until {
+            return Unresolved("sets TLS groups on a context that depends on a branch");
         }
         let Some(value) = p.ruby_group_literal(at + 4) else {
             self.locals.remove(&key);

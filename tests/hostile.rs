@@ -11133,6 +11133,42 @@ fn node_rsa_pss_padding_leaves_other_signature_calls_intact() {
 }
 
 #[test]
+fn node_padding_needs_an_unchanged_operation_and_options() {
+    let source = "const c = require('node:crypto'); const {constants} = require('node:crypto');";
+    let call = "c.sign('RSA-SHA256', payload, {key,padding:(constants).RSA_PKCS1_PSS_PADDING});";
+    let (found, _) = script("changed.cjs", &format!("{source} c.sign=()=>0; {call}"));
+    assert!(found.is_empty(), "{found:?}");
+    let options = "const options = { key, padding:c.constants.RSA_PKCS1_PSS_PADDING };";
+    let call = "c.sign('RSA-SHA256', payload, options);";
+    let (found, _) = script("opts.cjs", &format!("{source} {options} {call}"));
+    assert_eq!(found, ["RSASSA-PSS", "SHA-256"]);
+    for mutation in ["replace(options);", "options.padding = other;"] {
+        let (found, gaps) = script("opts.cjs", &format!("{source} {options} {mutation} {call}"));
+        assert_eq!(found, ["SHA-256"], "{mutation}");
+        assert!(gaps.contains("signature padding"), "{mutation}: {gaps}");
+    }
+}
+
+#[test]
+fn node_padding_at_the_streaming_signature_overrides_the_digest_alias() {
+    for operation in [
+        "createSign('RSA-SHA256').sign(options);",
+        "createVerify('RSA-SHA256').update(bytes).verify(options, proof);",
+        "const s = createSign('RSA-SHA256'); s.update(bytes); s.sign(options);",
+        "const v = createVerify('RSA-SHA256'); v.verify(options, proof);",
+    ] {
+        let call = operation.replace(
+            "options",
+            "{key, padding:(constants).RSA_PKCS1_PSS_PADDING}",
+        );
+        let source =
+            format!("const {{createSign, createVerify, constants}} = require('crypto');\n{call}");
+        let (names, _) = script("stream.cjs", &source);
+        assert_eq!(names, ["RSASSA-PSS", "SHA-256"], "{operation}");
+    }
+}
+
+#[test]
 fn node_padding_follows_the_bound_constants_object_through_groups() {
     for (file, imports, receiver) in [
         (
@@ -11206,6 +11242,7 @@ fn node_padding_follows_the_bound_constants_object_through_groups() {
 fn node_padding_requires_the_original_loader_and_constants() {
     for setup in [
         "require = other; const {constants: opts} = require('node:crypto');",
+        "((require)) = other; const {constants: opts} = require('node:crypto');",
         "function require() { return other; } const opts = require('crypto').constants;",
         "const opts = crypto.constants;",
         "const {constants: opts} = require('other');",

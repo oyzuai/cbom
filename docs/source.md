@@ -111,10 +111,12 @@ Other choices on the same line can still be known.
 
 In JavaScript and TypeScript, `crypto.sign` and `crypto.verify` can select
 PSS in their third argument. The reader checks the effective `padding` of
-an inline object and follows a direct import or a single literal CommonJS
-load. Parentheses around the options, constants object or value do not
+an inline object or a local initialized with one unchanged object. The
+reader follows a direct import or a single literal CommonJS load. Parentheses around the options, constants object or value do not
 change this choice. A trailing comma after the module name is allowed.
 
+For streaming signatures, the reader also follows a direct `createSign`
+or `createVerify` to its matching method, through updates or a single local.
 The digest stays at the call. A recognized PSS choice appears at the
 property. An unresolved explicit option, including a constant obtained
 from a replaced loader, leaves a gap instead of supplying a padding
@@ -129,6 +131,8 @@ a connection negotiated.
 
 The receiver must still be the local object. A new assignment, an escape to
 another call or a replacement constructor or setter can end that proof.
+A context created in just one branch cannot establish the receiver after
+that branch ends.
 The reader does not infer a receiver from a block parameter. A dynamic,
 escaped or partly unknown list on a known context leaves a coverage gap.
 

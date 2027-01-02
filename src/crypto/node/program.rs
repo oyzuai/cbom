@@ -272,6 +272,7 @@ pub(super) struct Program<'a> {
     /// First member write or escape by binding, so later writes cannot
     /// invalidate a constant already selected at an earlier call.
     changed_at: HashMap<u32, u32>,
+    signature_writes: HashMap<(u32, &'a [u8]), u32>,
     /// Whether anything can give the generator of `Math`.
     draws: bool,
     /// The generator call that a function gives back, once it was looked for.
@@ -319,6 +320,7 @@ impl<'a> Program<'a> {
             math_changed: false,
             require_write: None,
             changed_at: HashMap::new(),
+            signature_writes: HashMap::new(),
             draws: false,
             returned: RefCell::new(HashMap::new()),
         };
@@ -945,7 +947,8 @@ impl<'a> Program<'a> {
             }
         }
         let mut loose = Vec::new();
-        let padding = self.words.contains_key(b"RSA_PKCS1_PSS_PADDING".as_slice())
+        let padding = self.words.contains_key(b"padding".as_slice())
+            || self.words.contains_key(b"RSA_PKCS1_PSS_PADDING".as_slice())
             || self.words.contains_key(b"RSA_PKCS1_PADDING".as_slice());
         let mut changes = Vec::new();
         // A name that is loose makes these loose too.
@@ -972,8 +975,18 @@ impl<'a> Program<'a> {
                 continue;
             }
             let (end, last) = self.members(index)?;
-            if let Some(id) = name.filter(|_| padding) {
-                if self.may_change(index, end, &inside)? {
+            if let Some(id) = name {
+                if let Last::Name(member) = last {
+                    let method = self.member_name(member);
+                    if matches!(
+                        method,
+                        b"sign" | b"verify" | b"createSign" | b"createVerify"
+                    ) && self.given_by(end).is_some()
+                    {
+                        self.signature_writes.entry((id, method)).or_insert(index);
+                    }
+                }
+                if padding && self.may_change(index, end, &inside)? {
                     changes.push((id, index));
                 }
             }
@@ -1413,6 +1426,18 @@ impl<'a> Program<'a> {
         if self.declared.contains(&index) {
             return Some(());
         }
+        if self.text(index) == b"require" && sign == b")" {
+            let (mut start, mut end) = (index, index + 1);
+            while self.is_group(start, end, self.count()) {
+                self.budget.spend(1)?;
+                start = self.pair(end);
+                end += 1;
+            }
+            if self.given_by(end).is_some() {
+                self.later.push((index, OPEN));
+                return Some(());
+            }
+        }
         let is_each = matches!(sign, b"of" | b"in") && self.before(index) == b"(";
         let base = match self.given_by(index + 1) {
             Some(Base::Open) if sign == b"+=" => Base::Append(index + 2, self.value_end(index + 2)),
@@ -1705,6 +1730,83 @@ impl<'a> Program<'a> {
                     && path[0].as_ref() == "constants"
                     && path[1].as_bytes() == self.text(end - 1)
             })
+    }
+
+    pub fn replaced_signature(&self, root: u32, last: u32) -> bool {
+        root != last
+            && self.resolve(root).is_some_and(|id| {
+                self.signature_writes
+                    .get(&(id, self.member_name(last)))
+                    .is_some_and(|at| *at < root)
+            })
+    }
+
+    /// A direct local initialized to one object and unchanged until use.
+    pub fn signature_options(&self, start: u32, end: u32) -> Option<u32> {
+        let (mut from, mut to) = self.without_groups(start, end);
+        if from + 1 == to && self.kind(from) == Some(Kind::Name) {
+            let id = self.resolve(from)?;
+            let [source] = self.names[id as usize].as_slice() else {
+                return None;
+            };
+            let Base::Value(first, last) = source.base else {
+                return None;
+            };
+            if last > from
+                || !source.path.is_empty()
+                || source.default.is_some()
+                || self.changed_at.get(&id).is_some_and(|at| *at < from)
+            {
+                return None;
+            }
+            (from, to) = self.without_groups(first, last);
+        }
+        (self.is_open(from, b"{") && self.pair(from) + 1 == to).then_some(from)
+    }
+
+    /// Follow a directly created Sign or Verify, either chained or stored
+    /// in a single local. Only updates to the stream can precede its use.
+    pub fn signature_arguments(
+        &self,
+        start: u32,
+        last: u32,
+        method: &[u8],
+    ) -> Option<Vec<(u32, u32)>> {
+        if !self.is_open(last + 1, b"(") {
+            return None;
+        }
+        let after = self.next(last + 1);
+        let mut at = after;
+        let mut uses = [].iter();
+        if start >= 2 && self.text(start - 1) == b"=" && self.declared.contains(&(start - 2)) {
+            let binding = self.resolve(start - 2)?;
+            let [source] = self.names[binding as usize].as_slice() else {
+                return None;
+            };
+            if matches!(source.base, Base::Value(from, to) if from == start && to == after)
+                && source.path.is_empty()
+            {
+                uses = self.uses.get(&binding)?.iter();
+                at = *uses.next()? + 1;
+            }
+        }
+        loop {
+            self.budget.spend(1)?;
+            if at < after || self.text(at) != b"." || !self.is_open(at + 2, b"(") {
+                return None;
+            }
+            let name = self.text(at + 1);
+            if name == method {
+                return Some(self.parts(at + 3, self.pair(at + 2)));
+            }
+            if !matches!(name, b"update" | b"end") {
+                return None;
+            }
+            at = self.next(at + 2);
+            if self.text(at) != b"." {
+                at = *uses.next()? + 1;
+            }
+        }
     }
 
     /// The declaration that a direct call can reach, if the name has no other value.
