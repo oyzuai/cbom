@@ -1,6 +1,6 @@
 //! Direct client constructors, address arguments and explicit TLS settings.
 //! Match a library's header and receiver or namespace together.
-use super::{place, Checks, Evidence, Kind::*, Reader, Value, ADDRESS};
+use super::{bindings, place, tls, Checks, Evidence, Kind::*, Reader, SourceCall, Value, ADDRESS};
 
 #[derive(Default)]
 pub(super) struct Headers {
@@ -56,7 +56,6 @@ impl Headers {
 
     pub(super) fn receiver(&self, word: &str) -> bool {
         match word {
-            "QNetworkAccessManager" => self.qt,
             "QSslSocket" => self.socket,
             "QWebSocket" => self.web,
             "websocket_client" => self.rest,
@@ -146,6 +145,84 @@ impl<'a> Reader<'a, '_> {
 }
 
 impl Reader<'_, '_> {
+    pub(super) fn manager(&mut self, at: usize, word: &str, caller: Option<&str>) -> Option<bool> {
+        use bindings::Value::{Manager, ManagerPointer, UncertainManager, Unknown};
+        if !self.clients.qt
+            || self.names.inactive(at)
+            || !matches!(
+                word,
+                "connectToHostEncrypted"
+                    | "get"
+                    | "post"
+                    | "put"
+                    | "head"
+                    | "deleteResource"
+                    | "sendCustomRequest"
+            )
+        {
+            return Some(false);
+        }
+        let kind = |i| self.all.get(i).map(|token: &super::Token| &token.kind);
+        let pointer = kind(at - 1) == Some(&Sign(b'>'));
+        let Some(mut receiver) = at.checked_sub(if pointer { 3 } else { 2 }) else {
+            return Some(false);
+        };
+        if kind(receiver) == Some(&Sign(b']')) {
+            let Some(base) = self.names.pair(receiver).and_then(|i| i.checked_sub(1)) else {
+                return Some(false);
+            };
+            receiver = base;
+        }
+        let Some(Word(name)) = kind(receiver) else {
+            return Some(false);
+        };
+        if receiver > 0
+            && (kind(receiver - 1) == Some(&Sign(b'.'))
+                || receiver > 1
+                    && matches!(
+                        (kind(receiver - 2), kind(receiver - 1)),
+                        (Some(Sign(b'-')), Some(Sign(b'>'))) | (Some(Sign(b':')), Some(Sign(b':')))
+                    ))
+        {
+            return Some(false);
+        }
+        let decision = match self.names.get(name).map(|b| b.value) {
+            _ if self.names.limited => SourceCall::Unresolved(ADDRESS),
+            Some(UncertainManager | Unknown) => SourceCall::Unresolved(ADDRESS),
+            Some(Manager | ManagerPointer)
+                if self.names.uncertain(at)
+                    || self.names.replaced(name)
+                    || self.names.replaced(word)
+                    || self.names.pair(at + 1).is_none_or(|close| close == at + 2) =>
+            {
+                SourceCall::Unresolved(ADDRESS)
+            }
+            Some(ty @ (Manager | ManagerPointer)) if (ty == ManagerPointer) == pointer => {
+                if word != "connectToHostEncrypted" {
+                    let site = place(
+                        self.file,
+                        Evidence::Source,
+                        self.all[at].line,
+                        &format!("QNetworkAccessManager::{word}"),
+                        caller,
+                    );
+                    self.cpp_address(at, 0, site)?;
+                    return Some(true);
+                }
+                SourceCall::Resolved((tls(), None))
+            }
+            Some(Manager | ManagerPointer) => SourceCall::Unrelated,
+            _ => return Some(false),
+        };
+        self.record_call(
+            decision,
+            at,
+            &format!("QNetworkAccessManager::{word}"),
+            caller,
+        );
+        Some(true)
+    }
+
     pub(super) fn client(&mut self, at: usize, word: &str, caller: Option<&str>) -> Option<()> {
         let h = &self.clients;
         let kind = |at: usize| self.all.get(at).map(|t| &t.kind);

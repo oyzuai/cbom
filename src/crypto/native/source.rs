@@ -5,9 +5,11 @@
 //! This doesn't compile anything. Which side of an `#ifdef` is built depends on
 //! who builds it, so both are read, and macros are followed within one file.
 
+mod bindings;
 mod clients;
 mod evp;
 mod headers;
+mod setup;
 pub(super) use headers::{finish, Later};
 
 use super::{
@@ -15,8 +17,8 @@ use super::{
         address::{self, ADDRESS},
         algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters,
-        WorkValue,
+        ended, marks, Cryptography, Evidence, File, Occurrence, SourceCall, TlsVersions,
+        WorkParameters, WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -567,7 +569,11 @@ fn read_as(
     let Some((local, changed)) = system_bindings(&all, &values, into, file) else {
         return Some((reasons, None));
     };
+    let Some(names) = bindings::Names::new(&all, source, file.budget) else {
+        return Some((reasons, None));
+    };
     let mut reader = Reader {
+        names,
         into,
         file,
         source,
@@ -803,6 +809,7 @@ struct Reader<'a, 'b> {
     source: &'a str,
     all: &'a [Token<'a>],
     values: Values<'a>,
+    names: bindings::Names<'a>,
     /// Its headers give short names to its functions.
     nettle: bool,
     headers: headers::Direct,
@@ -853,6 +860,14 @@ impl<'a> Reader<'a, '_> {
         let mut at = 0;
         while at < self.all.len() {
             let token = &self.all[at];
+            self.names.step(
+                at,
+                around
+                    .as_ref()
+                    .is_some_and(|inside| inside.function.is_some()),
+                self.client_receivers.len(),
+                self.file.budget,
+            )?;
             match &token.kind {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
@@ -877,10 +892,12 @@ impl<'a> Reader<'a, '_> {
                                     self.client_macros.get(name)
                                 {
                                     self.clients.include(path);
+                                    self.names.include(at, path);
                                 }
                             }
                             if let Some(path) = header {
                                 self.clients.include(&path);
+                                self.names.include(at, &path);
                                 self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
                                 self.wolf |=
                                     path.starts_with("wolfssl/wolfcrypt/") && path.ends_with(".h");
@@ -972,6 +989,12 @@ impl<'a> Reader<'a, '_> {
                         scope => scope,
                     };
                     if matches!(scope, Scope::Function(_)) {
+                        self.names.parameters(
+                            head,
+                            at,
+                            self.client_receivers.len(),
+                            self.file.budget,
+                        )?;
                         for index in head..at {
                             self.file.budget.spend(1)?;
                             if matches!(self.all[index].kind,Word(ty) if self.clients.receiver(ty))
@@ -1064,7 +1087,7 @@ impl<'a> Reader<'a, '_> {
                     let innermost = around.as_deref();
                     let caller = innermost.and_then(|inside| inside.function.clone());
                     if let (Some(forward), Some(caller)) = (&evp, caller.as_deref()) {
-                        forward.record(self, head, at, caller)?;
+                        forward.record(self, at, caller)?;
                     }
                     // Outside of functions, what has a type in front of it is a
                     // declaration.
@@ -1495,6 +1518,29 @@ impl<'a> Reader<'a, '_> {
             _ => None,
         };
         if let Some(namespace) = namespace {
+            if namespace == "Botan" {
+                let nested = self.is_inside(at)
+                    && matches!(previous(3), Some(Word(owner)) if !STATEMENTS.contains(owner));
+                if nested || self.names.inactive(at) {
+                    return Some(());
+                }
+                let owner = if self.is_inside(at) {
+                    self.names.root_botan
+                } else {
+                    self.names.get(namespace).map(|b| b.value)
+                };
+                if qualified
+                    && (owner == Some(bindings::Value::Unknown)
+                        || self.names.replaced(namespace)
+                        || self.names.uncertain(at))
+                {
+                    self.record_call(SourceCall::Unresolved(system::BOTAN), at, word, caller);
+                    return Some(());
+                }
+                if owner.is_some() {
+                    return Some(());
+                }
+            }
             let uses_namespace =
                 previous(1) == Some(&Word("namespace")) && previous(2) == Some(&Word("using"));
             let aliases_namespace =
@@ -1568,11 +1614,23 @@ impl<'a> Reader<'a, '_> {
         if !runs {
             return Some(());
         }
-        self.client(at, word, caller)?;
         let is_call = next == Some(&Sign(b'('));
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        if is_call && member && self.manager(at, word, caller)? {
+            return Some(());
+        }
+        self.client(at, word, caller)?;
+        if matches!(
+            word,
+            "psa_key_derivation_setup" | "BCryptOpenAlgorithmProvider" | "NCryptCreatePersistedKey"
+        ) {
+            if is_call && !member && !self.is_inside(at) {
+                return self.setup(at, word, caller);
+            }
+            return Some(());
+        }
         if plain && is_call {
             if let Some(&clients::Alias::Forward(operation)) = self.client_macros.get(word) {
                 let first = self.written(at + 1, 0)?;
@@ -1754,26 +1812,6 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             return self.cpp_address(at, argument, place(&format!("cpr::{word}")));
-        }
-        if is_call
-            && self.clients.qt
-            && member
-            && matches!(
-                word,
-                "get" | "post" | "put" | "head" | "deleteResource" | "sendCustomRequest"
-            )
-        {
-            let receiver = previous(if previous(1) == Some(&Sign(b'.')) {
-                2
-            } else {
-                3
-            });
-            let first = self.all.get(at + 2).map(|token| &token.kind);
-            if first == Some(&Word("QNetworkRequest"))
-                || matches!(receiver, Some(Word(name)) if self.client_receivers.iter().any(|(_, manager,ty)| manager == name && *ty=="QNetworkAccessManager"))
-            {
-                return self.cpp_address(at, 0, place(&format!("QNetworkAccessManager::{word}")));
-            }
         }
         if is_call && matches!(word, "curl_easy_setopt" | "curl_url_set") {
             return self.curl(at, caller);
@@ -2170,6 +2208,32 @@ impl<'a> Reader<'a, '_> {
                 caller,
             )
         };
+        if namespace == "Botan" && method.is_none() {
+            if let Some(Meaning::Uses(known)) = &meaning {
+                // sizeof(T), T *p and T make() mention a class but do not
+                // construct an object. Keep the site on the qualified name.
+                let constructs = match kind(open) {
+                    Some(Sign(b'(' | b'{')) => true,
+                    Some(Word(_)) => match kind(open + 1) {
+                        Some(Sign(b';' | b'{' | b'=' | b',')) => true,
+                        Some(Sign(b'(')) => kind(open + 2) != Some(&Sign(b')')),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                for &choice in known {
+                    let decision = if !constructs || self.names.hidden(class) && at == class_at {
+                        SourceCall::Unrelated
+                    } else if self.names.uncertain(at) {
+                        SourceCall::Unresolved(system::BOTAN)
+                    } else {
+                        SourceCall::Resolved(choice)
+                    };
+                    self.record_call(decision, at, &format!("Botan::{class}"), caller);
+                }
+                return Some(());
+            }
+        }
         match meaning {
             Some(Meaning::Uses(all)) => {
                 for (algorithm, operation) in all {
@@ -2340,7 +2404,7 @@ impl<'a> Reader<'a, '_> {
             name => name,
         };
         if let Some(Word(name)) = name {
-            if self.client_receivers.len() < 32 {
+            if self.client_receivers.len() + self.names.clients < 32 {
                 if let Word(ty) = self.all[at].kind {
                     self.client_receivers.push((depth, name, ty));
                 }

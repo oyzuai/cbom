@@ -113,6 +113,8 @@ fn merge_rejects_oversized_and_deep_documents() {
 
 mod limit;
 mod made;
+#[path = "hostile/native.rs"]
+mod native;
 #[path = "hostile/policy.rs"]
 mod policy;
 #[path = "hostile/portable.rs"]

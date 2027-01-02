@@ -951,19 +951,58 @@ each side starts with the braces that were open before it. Functions are named a
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
+For PSA Crypto, Windows CNG, OpenSSL forwarding, Qt network managers
+and Botan constructors, the reader tracks visible declarations as it
+moves through the file. A local callable can hide a library function.
+A C tag, record member or label in an unrelated declaration cannot.
+A condition's names last through its statement and its `else`. A range
+variable takes effect after the range expression. The reader follows up to
+64 nested statements when locating the end of a condition and keeps up to
+10,000 active declarations. Uncertain preprocessing and exhausted limits
+leave relevant calls partially read.
+
+With `<psa/crypto.h>`, a local `psa_key_derivation_operation_t`
+initialized with `PSA_KEY_DERIVATION_OPERATION_INIT` can establish
+`HKDF-SHA-256` at `psa_key_derivation_setup` when the second argument
+is `PSA_ALG_HKDF(PSA_ALG_SHA_256)`.
+
+With `<bcrypt.h>`, the second argument of `BCryptOpenAlgorithmProvider`
+can identify ML-DSA or ML-KEM through `BCRYPT_MLDSA_ALGORITHM` or
+`BCRYPT_MLKEM_ALGORITHM`, or the literal strings `L"ML-DSA"` and
+`L"ML-KEM"`. This needs the address of a local algorithm
+handle, the default provider and zero flags. With `<ncrypt.h>`,
+`NCryptCreatePersistedKey` uses argument three. It needs a local key
+handle, a direct default `NCryptOpenStorageProvider` on the same local
+provider handle, and zero key specification and flags. The reader follows
+up to four direct local initializers for a named selector. For these
+CNG and PSA choices it checks 256 tokens back from the call for setup
+and 256 forward for arguments. An intervening write or a handle passed
+by address can invalidate setup. Earlier declarations can still hide a
+name outside that window.
+
+With the Qt network manager header, a direct `connectToHostEncrypted`
+on a local `QNetworkAccessManager` object, pointer or reference selects
+TLS even when the host is unknown. The reader follows up to 32 live
+clients. Requests such as `get(request)` still need a known address.
+Globals and arrays leave an address warning. The reader does not infer
+a manager through another object's members. A nested `Botan` namesake or
+an alias of another namespace does not establish a Botan constructor.
+
 A direct `<openssl/evp.h>` or `<openssl/ssl.h>` include can establish a
 single one-argument macro forwarding to `EVP_get_digestbyname` or
 `EVP_get_cipherbyname`, or between two `NULL` arguments to `EVP_MD_fetch`
-or `EVP_CIPHER_fetch`. Any other directive except includes or a second
-selector spelling rules out this extra evidence. The call must stand
+or `EVP_CIPHER_fetch`. Reading or comparing the selector leaves the
+forward in place. An active declaration hiding the selector blocks a
+use in its scope. An `#undef`, redefinition or unsupported directive
+ends the forward. Inactive `#if 0` code is ignored. The call must stand
 alone or be returned directly in a named function, with one ordinary
 string literal. The reader checks up to 512 bytes of each spelling and
 looks back 128 tokens for the function and balanced delimiters. A
 semicolon inside a `for` clause does not start a statement. The function
 must be at file level, outside linkage blocks such as `extern "C" { ... }`.
-The nearest opening brace must start its body, so a call inside or after
-a nested block gets no extra attribution. Existing library-name evidence
-and unresolved-choice notes remain.
+The call itself must be at function-body level. A completed nested block
+no longer hides the outer declaration. Existing library-name evidence and
+unresolved-choice notes remain.
 
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key
