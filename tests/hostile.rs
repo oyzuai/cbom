@@ -11056,8 +11056,15 @@ fn script(name: &str, code: &str) -> (Vec<String>, String) {
 #[test]
 fn node_rsa_pss_padding_overrides_the_signature_digest_alias() {
     let program = "import * as crypto from 'node:crypto';
+import {constants as opts, verify as check} from 'node:crypto';
 crypto.sign('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING});
-crypto.verify('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING}, proof);";
+crypto.verify('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING}, proof);
+crypto.sign('RSA-SHA256', payload, ({key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING}));
+check('RSA-SHA256', payload, ((({key, padding: (((opts.RSA_PKCS1_PSS_PADDING)))}))), proof);
+crypto.sign('RSA-SHA256', payload, {key, padding: (crypto.constants.RSA_PKCS1_PSS_PADDING)});
+crypto.verify('RSA-SHA256', payload, {key, padding: opts.RSA_PKCS1_PADDING}, proof);
+crypto.verify('RSA-SHA256', payload, ({key, padding: (opts.RSA_PKCS1_PSS_PADDING), padding: opts.RSA_PKCS1_PADDING}), proof);
+const unrelated = {padding: (opts.RSA_PKCS1_PSS_PADDING)};";
     let answer = scan("a.mjs", program.as_bytes(), Limits::default());
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     let places = |name| {
@@ -11075,13 +11082,27 @@ crypto.verify('RSA-SHA256', payload, {key, padding: crypto.constants.RSA_PKCS1_P
     };
     assert_eq!(
         places("SHA-256"),
-        BTreeSet::from([(2, "crypto.sign"), (3, "crypto.verify")])
+        BTreeSet::from([
+            (3, "crypto.sign"),
+            (4, "crypto.verify"),
+            (5, "crypto.sign"),
+            (6, "crypto.verify"),
+            (7, "crypto.sign"),
+            (8, "crypto.verify"),
+            (9, "crypto.verify"),
+        ])
     );
     assert_eq!(
         places("RSASSA-PSS"),
-        BTreeSet::from([(2, "RSA_PKCS1_PSS_PADDING"), (3, "RSA_PKCS1_PSS_PADDING")])
+        (3..=7)
+            .map(|line| (line, "RSA_PKCS1_PSS_PADDING"))
+            .collect()
     );
-    assert!(places("RSASSA-PKCS1").is_empty(), "{answer}");
+    assert_eq!(
+        places("RSASSA-PKCS1"),
+        BTreeSet::from([(8, "crypto.verify"), (9, "crypto.verify")]),
+        "{answer}"
+    );
 }
 
 #[test]

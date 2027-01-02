@@ -2566,7 +2566,7 @@ impl Reader<'_> {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
                 if let Some(algorithm) = named("RSASSA-PKCS1")
-                    .filter(|_| !*pss_padding.get_or_insert_with(|| self.has_pss_padding(asked)))
+                    .filter(|_| !*pss_padding.get_or_insert_with(|| self.note_pss_padding(asked)))
                 {
                     self.hit(algorithm.for_signature(), asked);
                 }
@@ -2577,16 +2577,17 @@ impl Reader<'_> {
         }
     }
 
-    fn has_pss_padding(&self, asked: &Asked) -> bool {
+    fn note_pss_padding(&mut self, asked: &Asked) -> bool {
         if asked.is_open || !matches!(asked.symbol.as_str(), "crypto.sign" | "crypto.verify") {
             return false;
         }
         let Some(arguments) = asked.arguments else {
             return false;
         };
-        let Some(&(options, end)) = arguments.get(2) else {
+        let Some(&(start, end)) = arguments.get(2) else {
             return false;
         };
+        let (options, end) = self.without_groups(start, end);
         if self.program.text(options) != b"{"
             || self.program.pair(options) + 1 != end
             || has_spread(&self.program, arguments, 2)
@@ -2599,8 +2600,7 @@ impl Reader<'_> {
         let Some((start, end)) = padding.filter(|_| !overridden) else {
             return false;
         };
-        // Leave the alias evidence alone unless key() can report the explicit
-        // padding too. That reader needs the ordinary property and constant spelling.
+        // Keep the ordinary property spelling that key() uses for evidence.
         let key = start.saturating_sub(2);
         let name = match self.program.kind(key) {
             Some(Kind::Text) => self.program.quoted(key),
@@ -2610,12 +2610,15 @@ impl Reader<'_> {
             || self.program.text(key + 1) != b":"
             || !matches!(self.program.before(key), b"{" | b",")
             || self.program.value_end(start) != end
-            || self.program.text(end.saturating_sub(1)) != b"RSA_PKCS1_PSS_PADDING"
         {
             return false;
         }
+        let (constant, end) = self.without_groups(start, end);
+        if self.program.text(end.saturating_sub(1)) != b"RSA_PKCS1_PSS_PADDING" {
+            return false;
+        }
         let mut is_pss = false;
-        self.program.visit(start, &mut |value| {
+        self.program.visit(constant, &mut |value| {
             let padding = &value.callee;
             is_pss |= value.arguments.is_none()
                 && value.last + 1 == end
@@ -2629,7 +2632,26 @@ impl Reader<'_> {
                             .eq(["constants", "RSA_PKCS1_PSS_PADDING"])
                 });
         });
+        // key() can report an ungrouped value, but sees a closing parenthesis
+        // for a grouped value. Record the same evidence at the property here.
+        if is_pss && constant != start {
+            let Some(algorithm) = named("RSASSA-PSS") else {
+                return false;
+            };
+            self.add(algorithm, None, "RSA_PKCS1_PSS_PADDING".to_owned(), key);
+        }
         is_pss
+    }
+
+    fn without_groups(&self, mut start: u32, mut end: u32) -> (u32, u32) {
+        while self.program.text(start) == b"("
+            && self.program.pair(start) + 1 == end
+            && self.budget.spend(1).is_some()
+        {
+            start += 1;
+            end -= 1;
+        }
+        (start, end)
     }
 
     fn derived(&mut self, name: &str, index: usize, asked: &Asked) {
